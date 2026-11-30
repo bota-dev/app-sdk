@@ -5,6 +5,7 @@ import { afterEach, test } from 'node:test';
 const require = createRequire(import.meta.url);
 const { DeviceManager } = require('../lib/commonjs/managers/DeviceManager.js');
 const {
+  backgroundBleOwners,
   reportCompatibilityDisconnection,
   setCompatibilityClientForTesting,
 } = require(
@@ -275,6 +276,96 @@ test('internal DeviceManager preserves recording grant overloads and pending sta
     ['requestStopRecording', connectedDevice, `stop-grant:${'cd'.repeat(16)}`],
   ]);
   assert.deepEqual(fake.controlCalls.at(-1), ['readAuthNonce', connectedDevice]);
+});
+
+for (const action of ['Start', 'Stop']) {
+  test(`${action} returns its ACK while the recording-state read is still pending`, async () => {
+    const fake = createFakeClient();
+    const read = deferred();
+    const received = { success: true };
+    fake[`${action.toLowerCase()}RecordingResult`] = Promise.resolve(received);
+    fake.recordingState = read.promise;
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    const device = await manager.connect(discoveredDevice);
+
+    let result;
+    const command = manager[`request${action}Recording`](device, 'grant')
+      .then(value => { result = value; });
+    const status = manager.getRecordingState(device);
+    await tick();
+    try {
+      assert.deepEqual(result, received);
+      assert.equal(fake.recordingStateReadCalls, 1);
+    } finally {
+      read.reject(new Error('Operation was rejected'));
+      await Promise.allSettled([command, status]);
+    }
+    assert.deepEqual(await status, { active: false, initiatedBy: 'local' });
+    assert.equal(fake.recordingControlCalls.length, 1);
+  });
+
+  test(`${action} preserves the device rejection and original command transport error`, async () => {
+    const fake = createFakeClient();
+    const rejected = { success: false, error: 'invalid_grant' };
+    fake[`${action.toLowerCase()}RecordingResult`] = Promise.resolve(rejected);
+    fake.recordingStateError = new Error('Operation was rejected');
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    const device = await manager.connect(discoveredDevice);
+    const request = () => manager[`request${action}Recording`](device, 'grant');
+    assert.deepEqual(await request(), rejected);
+    const disconnected = new Error('disconnected during grant write');
+    fake[`${action.toLowerCase()}RecordingResult`] = Promise.reject(disconnected);
+    await assert.rejects(request(), error => error === disconnected);
+    assert.equal(fake.recordingStateReadCalls, 0);
+    assert.equal(fake.recordingControlCalls.length, 2);
+  });
+}
+
+test('a delayed Start read cannot replace the state cached by a later Stop', async () => {
+  const fake = createFakeClient();
+  const firstRead = deferred();
+  fake.recordingState = firstRead.promise;
+  fake.stopRecordingResult = Promise.resolve({ success: true });
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new DeviceManager();
+  const device = await manager.connect(discoveredDevice);
+  const start = manager.requestStartRecording(device, 'grant');
+  const afterStart = manager.getRecordingState(device);
+  await tick();
+  const stopped = { active: false, initiatedBy: 'remote' };
+  fake.recordingState = stopped;
+  await manager.requestStopRecording(device, 'grant');
+  assert.deepEqual(await manager.getRecordingState(device), stopped);
+  firstRead.resolve(recordingState);
+  await Promise.all([start, afterStart]);
+  fake.recordingStateError = new Error('read failed');
+  assert.deepEqual(await manager.getRecordingState(device), stopped);
+});
+
+test('a recording-state read remains scoped to the connection that started it', async () => {
+  const fake = createFakeClient();
+  fake.client.devices.connect = async () => ({ ...connectedDevice });
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new DeviceManager();
+  const original = await manager.connect(discoveredDevice);
+  assert.deepEqual(await manager.getRecordingState(original), recordingState);
+  const delayed = deferred();
+  fake.recordingState = delayed.promise;
+  await manager.requestStartRecording(original, 'grant');
+  const originalRead = manager.getRecordingState(original);
+  await tick();
+
+  reportCompatibilityDisconnection(fake.client, new Error('disconnected'));
+  const replacement = await manager.connect(discoveredDevice);
+  const stopped = { active: false, initiatedBy: 'remote' };
+  fake.recordingState = stopped;
+  assert.deepEqual(await manager.getRecordingState(replacement), stopped);
+  delayed.reject(new Error('old link closed'));
+  assert.deepEqual(await originalRead, recordingState);
+  fake.recordingStateError = new Error('read failed');
+  assert.deepEqual(await manager.getRecordingState(replacement), stopped);
 });
 
 test('internal DeviceManager caches recording state and falls back to frozen idle state', async () => {
@@ -761,3 +852,52 @@ test('invalid plaintext provisioning rejects without dispatching a provider or B
   assert.deepEqual(fake.provisioningCalls, []);
   manager.destroy();
 });
+
+for (const cancel of [false, true]) {
+  test(`bound session joins a screen retry and fences notifications (cancel=${cancel})`, async () => {
+    const fake = createFakeClient();
+    const pending = deferred();
+    const requests = [], monitors = [], statuses = [];
+    fake.client.devices.subscribeToStatus = async callback => {
+      monitors.push(callback);
+      return { async remove() {} };
+    };
+    backgroundBleOwners.set(fake.client, {
+      setActive() {},
+      connect(serial, id, signal) {
+        requests.push([serial, id]);
+        signal.addEventListener('abort', () => pending.reject(new Error('cancelled')), { once: true });
+        return pending.promise;
+      },
+    });
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    try {
+      const original = await manager.connect(discoveredDevice);
+      manager.enableAutoReconnect(original.serialNumber);
+      manager.subscribeToStatus(original, value => statuses.push(value));
+      monitors[0](deviceStatus);
+      let joined;
+      manager.on('deviceDisconnected', () => { joined = manager.reconnect(original.serialNumber); });
+      reportCompatibilityDisconnection(fake.client, new Error('out of range'));
+      await tick();
+      assert.deepEqual(requests, [[original.serialNumber, original.id]]);
+      assert.deepEqual(fake.reconnectCalls, []);
+      monitors[0]({ batteryLevel: 0 });
+      if (cancel) {
+        const stopped = assert.rejects(joined, /cancelled/);
+        await manager.pauseAutoReconnect();
+        await stopped;
+        assert.deepEqual(manager.getConnectedDevices(), []);
+        assert.equal(monitors.length, 1);
+      } else {
+        pending.resolve({ ...original });
+        await joined;
+        assert.equal(monitors.length, 2);
+        monitors[0]({ batteryLevel: 0 });
+        monitors[1]({ batteryLevel: 1 });
+      }
+      assert.deepEqual(statuses, cancel ? [deviceStatus] : [deviceStatus, { batteryLevel: 1 }]);
+    } finally { manager.destroy(); }
+  });
+}
