@@ -11,6 +11,12 @@ The customer chooses a recipient key for a recording and retains its private key
 
 For HPKE use RFC 9180 Base mode with the listed suites. The EC curves are secp256r1 and secp384r1. SEC1 points have prefix 04 and fixed-width big-endian coordinates. RSA accepts a 2048-bit modulus, exponent 65537 and canonical rsaEncryption SPKI with NULL parameters. Use RSAES-OAEP with SHA-256, MGF1 with SHA-256, and the empty label. An RSA envelope contains the single ciphertext. The zero tuple has meaning only with key format 3. Reject other tuples and lengths. P-521 and JOSE signature identifiers are outside this contract.
 
+## Project selection and device admission
+
+The customer selects the envelope profile for a Project storage configuration revision. The upload hook supplies only the corresponding public key. A recording retains its original storage revision, including the selected profile, across grant renewal. Bota checks the key representation before it signs the authorization.
+
+The 24-byte batch capability document reserves flag `0x0800` for the three additional ordinary recipient suites. Advertise it with generic-target flag `0x0400` only when the device implements the suites end to end. The maximum signed-blob and manifest sizes at offsets 8 and 10 must also fit the selected profile. Refuse an unsupported profile before requesting its upload URL. A relay must carry the device capabilities and the exact signed documents intact.
+
 ## Wire layout
 
 Both documents retain version 2, with actual little-endian total length at offset 10. In BOTAAUT2, KEM/KDF/AEAD are at offsets 20/22/24 and recipient key format is at 28. The customer public key starts at 152. Its end determines the positions of the following five existing 32-byte digest fields. The last 64 bytes are Bota's existing P-256 low-S signature over every preceding byte. New profiles require an ordinary external-target grant. The recipient key is Base64url without padding in the existing customer grant field `data.public_key`.
