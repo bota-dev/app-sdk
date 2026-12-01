@@ -63,13 +63,6 @@ jobs:
             - 'sdk-version.toml'
             - 'tools/release/**'
             - 'tools/xtask/**'
-          # Inputs of the four jobs that build the native C ABI and the speech
-          # companions: Android, Apple, React Native Apple and Flutter.
-          NATIVE_PATHS: |
-            - 'bindings/device-sdk-ffi/**'
-            - 'frameworks/shared/**'
-            - 'platforms/apple-speech-livekit/**'
-            - 'tools/speech/**'
           REACT_NATIVE_RUNTIME_PATHS: |
             - 'bindings/device-sdk-js/**'
             - 'frameworks/react-native-runtime/**'
@@ -78,8 +71,11 @@ jobs:
             - 'tools/hermes/**'
             - 'tools/react-native/**'
           ANDROID_NATIVE_PATHS: |
+            - 'bindings/device-sdk-ffi/**'
             - 'frameworks/react-native/**'
+            - 'frameworks/shared/**'
             - 'platforms/android/**'
+            - 'platforms/apple-speech-livekit/**'
             - 'tests/conformance/android-consumer/**'
             - 'tests/conformance/android-legacy-consumer/**'
             - 'tests/conformance/react-native-android-adapter/**'
@@ -87,16 +83,24 @@ jobs:
             - 'tests/consumers/react-native-speech/**'
             - 'tools/android/**'
             - 'tools/react-native/**'
+            - 'tools/speech/**'
           REACT_NATIVE_APPLE_PATHS: |
             - 'Package.swift'
+            - 'bindings/device-sdk-ffi/**'
             - 'frameworks/react-native/**'
+            - 'frameworks/shared/**'
             - 'platforms/android/speech-companion/**'
+            - 'platforms/apple-speech-livekit/**'
             - 'platforms/apple/**'
             - 'tests/consumers/react-native-speech/**'
             - 'tools/apple/**'
             - 'tools/react-native/**'
+            - 'tools/speech/**'
           APPLE_PATHS: |
             - 'Package.swift'
+            - 'bindings/device-sdk-ffi/**'
+            - 'frameworks/shared/**'
+            - 'platforms/apple-speech-livekit/**'
             - 'platforms/apple/**'
             - 'platforms/watch/**'
             - 'tests/conformance/apple-consumer/**'
@@ -104,17 +108,22 @@ jobs:
             - 'tests/consumers/watch-control/**'
             - 'tools/apple/**'
             - 'tools/ffi-smoke/**'
+            - 'tools/speech/**'
             - 'tools/uniffi-bindgen/**'
           FLUTTER_PATHS: |
             - 'Package.swift'
             - 'Specs/**'
+            - 'bindings/device-sdk-ffi/**'
             - 'frameworks/flutter/**'
+            - 'frameworks/shared/**'
             - 'platforms/android/**'
+            - 'platforms/apple-speech-livekit/**'
             - 'platforms/apple/**'
             - 'tests/consumers/flutter-speech/**'
             - 'tools/android/**'
             - 'tools/apple/**'
             - 'tools/flutter/**'
+            - 'tools/speech/**'
           OWNED_COCOAPODS_PATHS: |
             - 'Specs/**'
             - 'frameworks/flutter/**'
@@ -143,61 +152,65 @@ jobs:
             - 'tools/web/**'
         run: |
           set -euo pipefail
-          matches() {
-            local pattern
+          # Succeeds when a changed path matches an entry of the list.
+          changed() {
+            local pattern file
             while IFS= read -r pattern; do
               pattern=${pattern#"- '"}
               pattern=${pattern%"'"}
               [[ -n "$pattern" ]] || continue
-              # Unquoted on purpose: the entry is a glob.
-              [[ "$1" == $pattern ]] && return 0
-            done <<<"$2"
+              while IFS= read -r file; do
+                # Unquoted on purpose: the entry is a glob.
+                [[ "$file" == $pattern ]] && return 0
+              done <<<"$paths"
+            done <<<"$1"
             return 1
           }
-          runtime=false android=false rn_apple=false apple=false flutter=false specs=false
-          select_all() {
-            runtime=true android=true rn_apple=true apple=true flutter=true specs=true
-          }
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            select_all
-          # A failed or incomplete file list selects every job; it never skips one.
-          elif listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
-              --jq '.[] | "new " + .filename, (select(.previous_filename != null) | "old " + .previous_filename)') &&
-              [[ "$(grep -c '^new ' <<<"$listed" || true)" == "$CHANGED_FILES" ]]; then
-            # Both sides of a rename count as changed.
+          # Succeeds when a changed path matches no entry of the list.
+          unlisted() {
+            local pattern file listed
             while IFS= read -r file; do
               [[ -n "$file" ]] || continue
-              if matches "$file" "$SHARED_PATHS"; then
-                select_all
-                break
-              fi
-              known=false
-              if matches "$file" "$NATIVE_PATHS"; then
-                android=true rn_apple=true apple=true flutter=true known=true
-              fi
-              if matches "$file" "$REACT_NATIVE_RUNTIME_PATHS"; then runtime=true known=true; fi
-              if matches "$file" "$ANDROID_NATIVE_PATHS"; then android=true known=true; fi
-              if matches "$file" "$REACT_NATIVE_APPLE_PATHS"; then rn_apple=true known=true; fi
-              if matches "$file" "$APPLE_PATHS"; then apple=true known=true; fi
-              if matches "$file" "$FLUTTER_PATHS"; then flutter=true known=true; fi
-              if matches "$file" "$OWNED_COCOAPODS_PATHS"; then specs=true known=true; fi
-              if [[ "$known" == false ]] && ! matches "$file" "$ALWAYS_RUN_ONLY_PATHS"; then
+              listed=false
+              while IFS= read -r pattern; do
+                pattern=${pattern#"- '"}
+                pattern=${pattern%"'"}
+                [[ -n "$pattern" ]] || continue
+                [[ "$file" == $pattern ]] && listed=true
+              done <<<"$1"
+              if [[ "$listed" == false ]]; then
                 echo "A changed path is in no list; every job is selected: $file" | tee -a "$GITHUB_STEP_SUMMARY"
-                select_all
-                break
+                return 0
               fi
-            done < <(cut -d' ' -f2- <<<"$listed")
-          else
-            echo 'The changed-file list is unavailable or incomplete; every job is selected.' | tee -a "$GITHUB_STEP_SUMMARY"
-            select_all
+            done <<<"$paths"
+            return 1
+          }
+          # Main pushes, manual runs, and a failed or incomplete file list
+          # select every job; only a complete list can leave a job out.
+          runtime=true android=true rn_apple=true apple=true flutter=true specs=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
+                --jq '.[] | "new " + .filename, (select(.previous_filename != null) | "old " + .previous_filename)') &&
+                [[ "$(grep -c '^new ' <<<"$listed" || true)" == "$CHANGED_FILES" ]]; then
+              # Both sides of a rename count as changed.
+              paths=$(cut -d' ' -f2- <<<"$listed")
+              every=$(printf '%s\n' "$SHARED_PATHS" "$REACT_NATIVE_RUNTIME_PATHS" "$ANDROID_NATIVE_PATHS" "$REACT_NATIVE_APPLE_PATHS" "$APPLE_PATHS" "$FLUTTER_PATHS" "$OWNED_COCOAPODS_PATHS" "$ALWAYS_RUN_ONLY_PATHS")
+              if ! changed "$SHARED_PATHS"; then
+                if ! unlisted "$every"; then
+                  changed "$REACT_NATIVE_RUNTIME_PATHS" || runtime=false
+                  changed "$ANDROID_NATIVE_PATHS" || android=false
+                  changed "$REACT_NATIVE_APPLE_PATHS" || rn_apple=false
+                  changed "$APPLE_PATHS" || apple=false
+                  changed "$FLUTTER_PATHS" || flutter=false
+                  changed "$OWNED_COCOAPODS_PATHS" || specs=false
+                fi
+              fi
+            else
+              echo 'The changed-file list is unavailable or incomplete; every job is selected.' | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
           fi
-          printf '%s=%s\n' \
-            react-native-runtime "$runtime" \
-            android-native "$android" \
-            react-native-apple "$rn_apple" \
-            apple "$apple" \
-            flutter "$flutter" \
-            owned-cocoapods "$specs" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+          printf 'react-native-runtime=%s\nandroid-native=%s\nreact-native-apple=%s\napple=%s\nflutter=%s\nowned-cocoapods=%s\n' \
+            "$runtime" "$android" "$rn_apple" "$apple" "$flutter" "$specs" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
 
   owned-cocoapods:
     name: Bota Specs Apple and Flutter consumers
@@ -1119,7 +1132,7 @@ jobs:
           report 'Bota Specs Apple and Flutter consumers' "$SPECS_RESULT" "$(expected "$SPECS_SELECTED")"
           # The inventory needs every payload, so it runs only with all three.
           inventory=skipped
-          if [[ "$ANDROID_SELECTED $APPLE_SELECTED $FLUTTER_SELECTED" == 'true true true' ]]; then
+          if [[ "$ANDROID_SELECTED $APPLE_SELECTED $FLUTTER_SELECTED" == "true true true" ]]; then
             inventory=success
           fi
           report 'Release candidate inventory' "$INVENTORY_RESULT" "$inventory"
