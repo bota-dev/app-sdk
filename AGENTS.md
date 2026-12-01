@@ -420,6 +420,7 @@ use a stable code/operation description when detail is empty. See
 
 - Never add CI-skip markers or bypass required checks. Local verification supplements CI; it never replaces it.
 - Run CI and License Gate for the exact pushed revision, using their existing manual dispatch when a feature-branch push has no automatic trigger. Require successful CI before merge or release.
+- Pull-request CI always ends in `pr-gate` and runs the slower jobs only when their listed inputs changed; main pushes and manual runs run every job. Keep the `pr-gate` name, never add a workflow-level path filter to CI, and extend a job's input list when it starts to read a new path. See [CI build time](CONTRIBUTING.md#ci-build-time).
 - A version bump must regenerate the Flutter archive inventory in the matching
   release example, not only replace version strings. Use the canonical packager
   with LF source bytes; Windows archive export needs `core.autocrlf=false`.

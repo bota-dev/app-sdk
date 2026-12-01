@@ -359,6 +359,54 @@ fn verification_workflows_cover_pull_requests_and_main_without_cancelling_main()
         workflow["concurrency"]["cancel-in-progress"].as_str(),
         Some("${{ github.event_name == 'pull_request' }}")
     );
+    assert!(
+        workflow["on"]["pull_request"].is_null(),
+        "ci.yml must report on every pull request; select jobs with job-level conditions"
+    );
+}
+
+#[test]
+fn ci_gate_reports_on_every_run_and_waits_for_every_job() {
+    let contents = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(&contents).unwrap();
+    let gate = &workflow["jobs"]["pr-gate"];
+
+    assert_eq!(gate["name"].as_str(), Some("pr-gate"));
+    assert_eq!(gate["if"].as_str(), Some("always()"));
+    let needed = gate["needs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|job| job.as_str())
+        .collect::<Vec<_>>();
+    for (id, job) in workflow["jobs"].as_mapping().unwrap() {
+        let id = id.as_str().unwrap();
+        if id != "pr-gate" {
+            assert!(needed.contains(&id), "pr-gate must wait for {id}");
+            assert_ne!(job["name"].as_str(), Some("pr-gate"), "{id}");
+        }
+    }
+
+    assert!(workflow["jobs"]["changes"]["if"].is_null());
+    for id in ["quality", "react-native", "web"] {
+        let job = &workflow["jobs"][id];
+        assert!(job["if"].is_null(), "{id} must run on every pull request");
+        assert!(job["needs"].is_null(), "{id} must not wait for selection");
+    }
+    for id in [
+        "react-native-runtime",
+        "android-native",
+        "react-native-apple",
+        "apple",
+        "flutter",
+        "owned-cocoapods",
+    ] {
+        let job = &workflow["jobs"][id];
+        let condition =
+            format!("github.event_name != 'pull_request' || needs.changes.outputs.{id} == 'true'");
+        assert_eq!(job["needs"].as_str(), Some("changes"), "{id}");
+        assert_eq!(job["if"].as_str(), Some(condition.as_str()), "{id}");
+    }
 }
 
 #[test]
