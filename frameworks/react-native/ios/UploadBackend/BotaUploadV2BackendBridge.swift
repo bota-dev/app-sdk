@@ -96,7 +96,7 @@ public final class BotaUploadV2BackendBridge: NSObject, @unchecked Sendable {
           try await operation.submitMarkers(documents, evidence: Self.evidence(evidence))
         }
       } else { submitMarkers = nil }
-      let material = EncryptedUploadV2Material(
+      var material = EncryptedUploadV2Material(
         materialID: UUID().uuidString.lowercased(), recordingID: operation.input.recording.uuid,
         uploadSessionID: sessionId, ownerRevision: prepared.session.owner_revision, policy: policy,
         authorization: prepared.authorization,
@@ -113,6 +113,7 @@ public final class BotaUploadV2BackendBridge: NSObject, @unchecked Sendable {
         reconcileStaging: { try await operation.reconcileStaging($0, evidence: Self.evidence($1)) },
         submitMarkers: submitMarkers
       )
+      material.onResumeAuthorizationExpired = { try await operation.retainedAuthorizationExpired() }
       return BotaDeviceSDKEncryptedUploadV2Materials.register(material)
     }, unregister: { id in _ = BotaDeviceSDKEncryptedUploadV2Materials.remove(id) })
     self.coordinator = coordinator

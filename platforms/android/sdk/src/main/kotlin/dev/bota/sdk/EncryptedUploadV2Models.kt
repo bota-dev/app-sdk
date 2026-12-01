@@ -104,6 +104,8 @@ public class EncryptedUploadV2Material(
     internal val submitMarkers: (suspend (List<ByteArray>, EncryptedUploadV2TransferEvidence) -> Unit)? = null,
     internal val reconcileStaging: (suspend (ByteArray, EncryptedUploadV2TransferEvidence) -> Boolean)? = null,
 ) {
+    /** Optional notification of a correlated device expiry for this exact authorization. */
+    public var onResumeAuthorizationExpired: (() -> Unit)? = null
     private val storedAuthorization: ByteArray = authorization.copyOf()
     internal val authorization: ByteArray get() = storedAuthorization.copyOf()
     private val cancelled = AtomicBoolean(false)

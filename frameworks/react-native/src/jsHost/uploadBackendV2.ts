@@ -67,6 +67,7 @@ interface Journal {
   entry?: Entry;
   phase: string;
   authorizationNonceSha256?: string;
+  retainedAuthorizationExpired?: true;
   recoveryNonceBase64?: string;
   [key: string]: unknown;
 }
@@ -95,6 +96,7 @@ interface Slot {
   uploadCiphertext: boolean;
   needsManifest: boolean;
   externalTarget?: boolean;
+  retryAcceptedAuthorization?: boolean;
   release?: Promise<void>;
   completion?: Promise<void>;
 }
@@ -144,15 +146,18 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   // A drain may persist an already-dispatched create response after cancellation. It
   // retains the exact captured namespace and operation identity, with a fresh IO signal.
   const persistenceContext = (slot: Slot): JsHostContext => ({ ...slot.context, signal: new AbortController().signal });
-  const save = async (slot: Slot, entry: Entry | undefined, phase = 'ready', extra: Record<string, unknown> = {}) => {
+  const persist = async (slot: Slot, record: Journal) => {
     if (options.persistence.namespace !== namespace) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    const record = reduce(slot.input, { type: 'SaveJournal', previous: slot.journal, entry: entry ?? null, phase, ...extra }).record;
     const context = persistenceContext(slot);
     await options.persistence.save(slot.key, record as JsValue, context);
     const proof = await options.persistence.load(slot.key, context);
     if (canonical(proof) !== canonical(record)) throw failure('BOTA_UPLOAD_JOURNAL');
     slot.journal = record;
-    slot.entry = entry;
+    slot.entry = record.entry ?? undefined;
+  };
+  const save = async (slot: Slot, entry: Entry | undefined, phase = 'ready', extra: Record<string, unknown> = {}) => {
+    const record = reduce(slot.input, { type: 'SaveJournal', previous: slot.journal, entry: entry ?? null, phase, ...extra }).record;
+    await persist(slot, record);
   };
   const remove = async (slot: Slot) => {
     if (options.persistence.namespace !== namespace) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
@@ -293,6 +298,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       visited.push(parent.sessionId!);
       const text = hop === 0 ? status : await retry(slot, () => http(slot, sessionPath(slot)));
       let next = reduce(slot.input, { type: 'RestoreDecision', entry: parent, responseJson: text,
+        retainedAuthorizationRejected: slot.journal?.retainedAuthorizationExpired === true,
         nowMs: String(now()), authorizationNonceSha256: slot.journal?.authorizationNonceSha256 ?? null,
         recoveryNonceBase64: slot.journal?.recoveryNonceBase64 ?? null, nonce: null, hop });
       let bytes: Uint8Array | undefined;
@@ -300,10 +306,14 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         if (next.checkNonce) {
           bytes = next.nonce ? Uint8Array.from(next.nonce) : await nonce(slot);
           next = reduce(slot.input, { type: 'RestoreDecision', entry: parent, responseJson: text,
+            retainedAuthorizationRejected: slot.journal?.retainedAuthorizationExpired === true,
             nowMs: String(now()), authorizationNonceSha256: slot.journal?.authorizationNonceSha256 ?? null,
             recoveryNonceBase64: slot.journal?.recoveryNonceBase64 ?? null, nonce: Array.from(bytes), hop });
         }
-        if (!next.recover) return text;
+        if (!next.recover) {
+          slot.retryAcceptedAuthorization = next.retryAcceptedAuthorization === true;
+          return text;
+        }
         const plan = reduce(slot.input, { type: 'RecoverSession', entry: parent, nonce: Array.from(bytes!), expired: next.expired });
         await save(slot, parent, 'ready', { recoveryNonceBase64: plan.recoveryNonceBase64 });
         await retry(slot, async () => {
@@ -327,6 +337,16 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   };
   const material = (slot: Slot): JsEncryptedUploadV2Material => ({
     async authorization(context) { check(slot, context); return slot.authorization!.slice(); },
+    ...(slot.retryAcceptedAuthorization ? {
+      async retainedAuthorizationExpired(context: JsHostContext) {
+        check(slot, context);
+        if (!slot.retryAcceptedAuthorization || !slot.entry?.sessionId) return;
+        slot.retryAcceptedAuthorization = false;
+        const record = reduce(slot.input, { type: 'MarkRetainedAuthorizationExpired',
+          record: slot.journal, entry: slot.entry }).record;
+        await track(slot, persist(slot, record));
+      },
+    } : {}),
     async localWifiRecovery(checkpoint, context) {
       check(slot, context);
       return reduce(slot.input, { type: 'LocalWifiRecovery', record: slot.journal, checkpoint }).recovery;

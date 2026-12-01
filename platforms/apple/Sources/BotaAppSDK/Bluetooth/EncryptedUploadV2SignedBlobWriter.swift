@@ -178,7 +178,10 @@ actor EncryptedUploadV2SignedBlobWriter {
                 abort: nil,
                 timeoutNanoseconds: cleanupTimeoutNanoseconds
             )
-            guard result.result == 0 else {
+            // Expiry of an ordinary or marked authorization can trigger owner recovery.
+            // Report it only after the subscription for this write has been released.
+            let expiredAuthorization = (kind == 1 || kind == 5) && result.result == 0x0006
+            if result.result != 0 && (cleaned || !expiredAuthorization) {
                 throw Self.error(
                     code: .protocolRejected,
                     protocolStatus: result.result,

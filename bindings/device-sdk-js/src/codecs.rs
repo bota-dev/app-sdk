@@ -1114,6 +1114,7 @@ fn native_status(status: DeviceStatus) -> Value {
 
 fn metadata() -> Value {
     let mut result = object!({"recordingStopDelayMs":50,"findAckTimeoutMs": 3000,
+        "uploadAuthorizationExpiredStatus":wire::ENCRYPTED_UPLOAD_V2_RESULT_EXPIRED,
         "operationTimeoutMs":30000,"contextTimeoutMs":30000,"contextPollIntervalMs":150,"protocolRevision":wire::PROTOCOL_REVISION,"firmwareRecoveryTimeoutMs":bota_device_sdk_core::workflow::RECONNECT_TIMEOUT_MS,"mtuObservationAttempts":crate::host_policy::BLE_MTU_OBSERVATION_ATTEMPTS,"mtuObservationDelayMs":crate::host_policy::BLE_MTU_OBSERVATION_DELAY_MS});
     macro_rules! constants { ($($name:ident),* $(,)?) => { $(result[stringify!($name)]=object!(wire::$name);)* }; }
     constants!(

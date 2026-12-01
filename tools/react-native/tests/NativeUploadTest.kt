@@ -111,7 +111,7 @@ class NativeUploadTest {
 
   private fun checkpoint(id: String = sessionId, owner: Int = 1) = JSONObject()
     .put("version", 1).put("uploadSessionId", id).put("ownerRevision", owner).put("revision", 1).put("nextCiphertextOffset", "512")
-    .put("prefixSha256", "00".repeat(32)).put("transportSessionId", "18446744073709551615")
+    .put("prefixSha256", "00".repeat(32)).put("highestContiguousSequence", 7).put("transportSessionId", "18446744073709551615")
     .put("sinkRegistrationId", "native-sink").put("windowPackets", 8).put("dataPayloadBytes", 128)
 
   private fun context(state: String = "pending", id: String = sessionId) = JSONObject()
@@ -335,6 +335,109 @@ class NativeUploadTest {
       }
       assertEquals(3, h.requests.size)
     } finally { h.directory.deleteRecursively() }
+  }
+
+  @Test fun rotatedNoncePreservesTheOriginalSessionOnlyForItsPositiveCheckpoint() = runBlocking {
+    for (state in listOf("staging", "staged")) {
+      val h = harness()
+      try {
+        val request = input().put("checkpoint", checkpoint())
+        val parsed = UploadInput.parse(request.toString())
+        val prior = JournalEntry(parsed.identitySha256, UploadPointer("rec_a", sessionId, 1),
+          authorizationNonceSha256 = digest(ByteArray(16) { 3 }))
+        h.journal.save(parsed, prior)
+        val originalAuth = authorization.copyOf().apply { ByteArray(16) { 3 }.copyInto(this, 136) }
+        h.response = { session(state).put("authorization_base64", encoded(originalAuth)).put("authorization_sha256", digest(originalAuth)) }
+        val adapter = h.adapter(now, 4)
+        val selected = adapter.prepare(request.toString())
+        assertEquals(sessionId, selected["uploadSessionId"])
+        assertEquals(1L, selected["ownerRevision"])
+        val material = BotaDeviceSDKEncryptedUploadV2Materials.remove(selected["materialRegistrationId"] as String)!!
+        assertArrayEquals(originalAuth, material.authorization)
+        assertNotNull(material.uploadContext)
+        assertEquals(listOf("GET"), h.requests.map { it.method })
+        assertEquals(prior, h.journal.load(parsed))
+        material.onResumeAuthorizationExpired!!()
+        assertEquals(prior.copy(retainedAuthorizationExpired = true), h.journal.load(parsed))
+        adapter.cancel("operation-a")
+        expectFailure("BOTA_UPLOAD_CANCELLED") { material.onResumeAuthorizationExpired!!() }
+      } finally { h.directory.deleteRecursively() }
+    }
+  }
+
+  @Test fun deviceExpiredParentCannotResumeOrRecoverAfterLeavingPreManifestStates() = runBlocking {
+    for (state in listOf("ready", "processing", "published", "failed", "cancelled")) {
+      val h = harness()
+      try {
+        val request = input().put("checkpoint", checkpoint())
+        val parsed = UploadInput.parse(request.toString())
+        val prior = JournalEntry(parsed.identitySha256, UploadPointer("rec_a", sessionId, 1),
+          authorizationNonceSha256 = digest(ByteArray(16) { 3 }), retainedAuthorizationExpired = true)
+        h.journal.save(parsed, prior)
+        h.response = { session(state) }
+        expectFailure("BOTA_UPLOAD_EXPIRED") { h.adapter(now, 4).prepare(request.toString()) }
+        assertEquals(listOf("GET"), h.requests.map { it.method })
+        assertEquals(prior, h.journal.load(parsed))
+      } finally { h.directory.deleteRecursively() }
+    }
+  }
+
+  @Test fun zeroOffsetAndExpiredOrUnresolvedSessionsStillRecoverWithCheckpoint() = runBlocking {
+    val successor = "30000000-0000-0000-0000-000000000001"
+    for (scenario in listOf("zeroOffset", "missingSequence", "expired", "pending", "deviceExpired")) {
+      val h = harness()
+      try {
+        val cp = checkpoint()
+        if (scenario == "zeroOffset") cp.put("nextCiphertextOffset", "0")
+        if (scenario == "missingSequence") cp.remove("highestContiguousSequence")
+        val request = input().put("checkpoint", cp)
+        val parsed = UploadInput.parse(request.toString())
+        val nonce = encoded(ByteArray(16) { 4 })
+        val prior = JournalEntry(parsed.identitySha256, UploadPointer("rec_a", sessionId, 1),
+          authorizationNonceSha256 = digest(ByteArray(16) { 3 }),
+          recoveryNonceBase64 = nonce.takeIf { scenario == "pending" },
+          retainedAuthorizationExpired = scenario == "deviceExpired")
+        h.journal.save(parsed, prior)
+        h.response = {
+          when {
+            it.path.endsWith("/recover") -> {
+              assertEquals(nonce, it.body!!.getString("auth_nonce_base64"))
+              session("staging", successor, 2)
+            }
+            it.path.endsWith(successor) -> session("staging", successor, 2)
+            else -> session("staging").apply {
+              if (scenario == "expired") put("expires_at", "2026-09-24T11:59:59Z")
+            }
+          }
+        }
+        val adapter = h.adapter(now, 4)
+        val selected = adapter.prepare(request.toString())
+        assertEquals(successor, selected["uploadSessionId"])
+        assertEquals(listOf("GET", "POST", "GET"), h.requests.map { it.method })
+        adapter.cancel("operation-a")
+      } finally { h.directory.deleteRecursively() }
+    }
+  }
+
+  @Test fun retainedAdmissionRequiresMatchingGrantEvidenceAndContextCapability() = runBlocking {
+    for ((scenario, error) in listOf("oldNonceMismatch" to "IDENTITY_CONFLICT", "badDigest" to "INVALID_DOCUMENT",
+        "noContextCapability" to "EXPIRED", "zeroRevision" to "INVALID_INPUT")) {
+      val h = harness()
+      try {
+        val cp = checkpoint()
+        if (scenario == "zeroRevision") cp.put("revision", 0)
+        val request = input().put("checkpoint", cp)
+        if (scenario == "noContextCapability") request.getJSONObject("capability").put("flags", 0x7f)
+        val parsed = UploadInput.parse(request.toString())
+        val prior = JournalEntry(parsed.identitySha256, UploadPointer("rec_a", sessionId, 1),
+          authorizationNonceSha256 = digest(ByteArray(16) { 3 }))
+        h.journal.save(parsed, prior)
+        h.response = { session("staging").apply { if (scenario == "badDigest") put("authorization_sha256", "00".repeat(32)) } }
+        expectFailure("BOTA_UPLOAD_$error") { h.adapter(now, 4).prepare(request.toString()) }
+        assertTrue(h.requests.none { it.method != "GET" })
+        assertEquals(prior, h.journal.load(parsed))
+      } finally { h.directory.deleteRecursively() }
+    }
   }
 
   @Test fun changedNonceRecoversUnexpiredSessionAndPersistsSuccessorBeforeRestart() = runBlocking {

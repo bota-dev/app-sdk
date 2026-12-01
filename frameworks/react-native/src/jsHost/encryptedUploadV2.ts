@@ -36,6 +36,8 @@ export interface JsEncryptedUploadV2MarkerDocument {
 /** App-scoped HTTP/material registrations. These callbacks do not verify signatures or decrypt. */
 export interface JsEncryptedUploadV2Material {
   authorization(context: JsHostContext): Promise<Uint8Array>;
+  /** A correlated device RESULT expired the exact retained authorization on the current link. */
+  retainedAuthorizationExpired?(context: JsHostContext): Promise<void>;
   /** Ephemeral HTTPS key response, never persisted or surfaced to application state. */
   localWifiControlGrant?(sessionId: string, context: JsHostContext): Promise<string>;
   /** Rust-validated durable recovery lineage, scoped to this managed upload. */
@@ -220,8 +222,8 @@ export class JsUploadContextExchange {
   refresh(provider: NonNullable<JsEncryptedUploadV2Material['uploadContext']>, context: JsHostContext): Promise<void> {
     return this.enqueue(context, () => this.refreshContext(provider, context));
   }
-  sendSignedBlob(blobKind: number, bytes: Uint8Array, context: JsHostContext): Promise<void> {
-    return this.enqueue(context, () => this.sendBlob(blobKind, bytes, context));
+  sendSignedBlob(blobKind: number, bytes: Uint8Array, context: JsHostContext, onExpired?: () => Promise<void>): Promise<void> {
+    return this.enqueue(context, () => this.sendBlob(blobKind, bytes, context, onExpired));
   }
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
@@ -286,7 +288,7 @@ export class JsUploadContextExchange {
     return number;
   }
 
-  private async sendBlob(blobKind: number, value: Uint8Array, context: JsHostContext): Promise<void> {
+  private async sendBlob(blobKind: number, value: Uint8Array, context: JsHostContext, onExpired?: () => Promise<void>): Promise<void> {
     const writeId = await this.randomId(context);
     const plan = object(this.codec('planEncryptedUploadV2SignedBlob', { blobKind, writeId, bytes: publicMetadataBytes(value),
       capacity: this.options.maximumWriteBytes!, maximumBlobBytes: this.options.maximumSignedBlobBytes }));
@@ -295,6 +297,7 @@ export class JsUploadContextExchange {
     let accepting = false;
     let began = false;
     let accepted = false;
+    let expiredResult: unknown;
     let primary: unknown;
     let failed = false;
     let transportFailed = false;
@@ -302,11 +305,17 @@ export class JsUploadContextExchange {
     const subscription = await this.options.gatt!(context, () => this.options.ports.ble!.subscribe(
       this.address('CHAR_TRANSFER_SIGNED_BLOB_V2'), notification => {
         if (!accepting) return;
+        try { this.requireOwner(context); } catch (error) { done.reject(error); return; }
         try {
-          this.requireOwner(context);
           const result = this.codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind, writeId, bytes: publicMetadataBytes(notification) });
           if (result === 'accepted') { accepted = true; done.resolve(result); }
-        } catch (error) { done.reject(error); }
+        } catch (error) {
+          // The codec checks kind and write ID before interpreting the terminal device status.
+          const rejection = error as { code?: string; protocolStatus?: number } | null;
+          if (rejection?.code === 'protocol_rejected' && rejection.protocolStatus !== undefined &&
+              rejection.protocolStatus === this.metadata.uploadAuthorizationExpiredStatus) expiredResult = error;
+          done.reject(error);
+        }
       }, context, error => { transportFailed = true; transportError = error; done.reject(error); }));
     try {
       this.requireOwner(context);
@@ -338,7 +347,13 @@ export class JsUploadContextExchange {
     }
     try { await this.removeSubscription(subscription, context); }
     catch (error) { primary = error; failed = true; this.markCleanupFailure(error, context); }
-    if (failed) throw primary;
+    if (failed) {
+      if (onExpired && expiredResult && primary === expiredResult && !accepted && !transportFailed && !this.poisoned) {
+        this.requireOwner(context);
+        await onExpired();
+      }
+      throw primary;
+    }
   }
 
   private timeout(): number {
@@ -689,7 +704,9 @@ export class JsEncryptedUploadV2Host {
       this.authorizationSha256 = admitted.sha256 ?? null;
       this.authorization?.fill(0);
       this.authorization = authorization.slice();
-      await this.sendSignedBlob(number(admitted.blobKind), authorization, context);
+      const material = this.options.material!;
+      await this.contextExchange().sendSignedBlob(number(admitted.blobKind), authorization, context,
+        material.retainedAuthorizationExpired ? () => material.retainedAuthorizationExpired!(context) : undefined);
       return event('SessionPrepared', { authorization_sha256: this.authorizationSha256 });
     } finally { authorization.fill(0); }
   }

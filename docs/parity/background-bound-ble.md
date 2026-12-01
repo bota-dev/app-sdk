@@ -42,8 +42,30 @@ returns, a host with automatic reconnection enabled can observe `bluetoothReady`
 on `devices` and wait for `deviceConnected` before retrying the same recording.
 An explicit disconnect requires the user to request reconnection.
 
-After a durable `WINDOW_ACK`, an eligible retry uses `RESUME_REQUEST` with the
-original upload session, transport ID and confirmed byte offset. A new connection
-still performs the bound-device security and identity checks. Before the first
-checkpoint the transfer starts at byte zero. If the server selects a successor
-session, its authorization governs the next transfer.
+After a durable `WINDOW_ACK`, disconnecting releases the transfer while preserving
+the confirmed checkpoint on both peers. The next BLE connection still rotates its
+nonce and performs bound-device security and identity checks.
+
+For a nonzero checkpoint, the managed host reads the original cloud session. If it
+is still eligible for upload, unexpired, and matches the recording, upload session
+and owner revision, the host can present the original signed authorization again.
+The device must first accept the fresh upload-context exchange (kinds 3 and 4),
+then acknowledge the exact authorization (kind 1, or the complete kind 5 for a
+marked recording). Firmware can acknowledge an already admitted authorization
+only when its trusted record and current device, credential, binding and recording
+still agree. A checkpoint alone cannot authorize reading ciphertext.
+
+The host then sends `RESUME_REQUEST` with the original transport ID, revision,
+confirmed offset and prefix digest. Transfer continues after the matching device
+response. Before the first durable checkpoint a retry starts at byte zero. Expiry
+or an already pending recovery uses the existing cloud recovery process. A
+successor session has its own authorization and cannot inherit the old offset.
+An unknown authorization write outcome, a bad signature or a different device
+must never be treated as permission to replace the session.
+
+For the BLE-only device check, acknowledge a nonzero window, disconnect before
+the next window has been acknowledged, reconnect with a fresh nonce and request
+the same recording. Check the original upload ID and owner revision, successful
+authorization admission, and `0x22` at the acknowledged offset. Repeat with an
+expired authorization and verify that a successor cannot use the predecessor's
+checkpoint.

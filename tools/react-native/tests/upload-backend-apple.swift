@@ -32,6 +32,7 @@ private struct AppleUploadTests {
     try await prepareAndResume()
     try await reconnectJournalIdentity()
     try await nonceRecovery()
+    try await retainedAuthorizationRecovery()
     try await cancellationDrain()
     try await documentsAndExpiry()
     try await contextsAndBounds()
@@ -48,7 +49,7 @@ private struct AppleUploadTests {
     try await markedAdmissionRecovery()
     try await markedSuccessorCompletionFences()
     try await markedPostManifestAdmissionFences()
-    print("PASS Apple upload: 22 suites including protected streaming status and marked recovery fences")
+    print("PASS Apple upload: 23 suites including retained authorization recovery")
   }
 
   @MainActor private static func protectedStreamingStatus() async throws {
@@ -388,6 +389,71 @@ private struct AppleUploadTests {
     let count = http.requests.count
     try await rejects(.pending) { _ = try await operation(input, UploadJournal(root: unknownRoot), http, credentials).prepare() }
     try expect(http.requests.count == count, "Ambiguous initial create is never reissued after restart")
+  }
+
+  @MainActor private static func retainedAuthorizationRecovery() async throws {
+    let (input, journal, root, http, credentials) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let child = "33333333-3333-3333-3333-333333333333"
+    var mismatchedAuthorization = false
+    var terminal = false
+    http.handler = { request in
+      if request.url!.path.hasSuffix("/recordings") { return try json(["id": "rec_one"]) }
+      var result = session()
+      if terminal { result["state"] = "published" }
+      if request.url!.path.hasSuffix("/recover") || request.url!.path.hasSuffix(child) {
+        result["session_id"] = child
+        result["owner_revision"] = 2
+        if request.url!.path.hasSuffix("/recover") {
+          let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+          try expect(body["auth_nonce_base64"] as? String == Data(repeating: 4, count: 16).base64EncodedString(),
+                     "Replacement uses the nonce of the retry connection")
+        }
+      }
+      var auth = Data(repeating: 1, count: 408)
+      let mintedNonce: UInt8 = result["session_id"] as? String == child ? 4 : 2
+      auth.replaceSubrange(136..<152, with: Data(repeating: mismatchedAuthorization ? 9 : mintedNonce, count: 16))
+      result["authorization_base64"] = auth.base64EncodedString()
+      result["authorization_sha256"] = UploadValidation.hash(auth)
+      return try json(result)
+    }
+    let first = operation(input, journal, http, credentials)
+    let original = try await first.prepare()
+    first.cancel()
+    var retry = input
+    retry.checkpoint = .init(version: 1, uploadSessionId: sessionID, ownerRevision: 1,
+      revision: 12, nextCiphertextOffset: "216", prefixSha256: String(repeating: "b", count: 64),
+      highestContiguousSequence: 1, transportSessionId: "7", sinkRegistrationId: "sink",
+      windowPackets: 16, dataPayloadBytes: 216)
+    mismatchedAuthorization = true
+    try await rejects(.identityConflict) { _ = try await operation(retry, journal, http, credentials, nonceByte: 3).prepare() }
+    mismatchedAuthorization = false
+    let rotated = operation(retry, journal, http, credentials, nonceByte: 3)
+    let retained = try await rotated.prepare()
+    try expect(retained.session.session_id == sessionID && retained.authorization == original.authorization,
+               "A durable same-owner checkpoint re-presents the exact signed document")
+    rotated.cancel()
+    let afterUnknown = operation(retry, UploadJournal(root: root), http, credentials, nonceByte: 3)
+    try expect(try await afterUnknown.prepare().session.session_id == sessionID,
+               "An unknown radio outcome cannot replace retained permission")
+    try expect(!http.requests.contains { $0.url!.path.hasSuffix("/recover") }, "No speculative recovery")
+    try afterUnknown.retainedAuthorizationExpired()
+    try expect(try journal.recoveryNonceBase64(input) == nil, "Rejection did not journal a recovery dispatch")
+    afterUnknown.cancel()
+    try await rejects(.expired) {
+      _ = try await operation(retry, journal, http, credentials, nonceByte: 2).prepare()
+    }
+    try expect(!http.requests.contains { $0.url!.path.hasSuffix("/recover") },
+               "A device-expired grant is not retried or replaced with its original nonce")
+    terminal = true
+    try await rejects(.expired) { _ = try await operation(retry, journal, http, credentials, nonceByte: 4).prepare() }
+    try expect(!http.requests.contains { $0.url!.path.hasSuffix("/recover") }, "A terminal upload cannot replace a device-expired authorization")
+    terminal = false
+    let replacement = operation(retry, UploadJournal(root: root), http, credentials, nonceByte: 4)
+    let next = try await replacement.prepare()
+    try expect(next.session.session_id == child && next.session.owner_revision == 2,
+               "Explicit device rejection permits a fresh owner on the next attempt")
+    try expect(try !journal.retainedAuthorizationRejected(input), "Parent rejection never leaks to a successor")
   }
 
   @MainActor private static func nonceRecovery() async throws {

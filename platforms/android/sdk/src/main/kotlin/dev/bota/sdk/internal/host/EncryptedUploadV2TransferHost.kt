@@ -326,7 +326,16 @@ internal class EncryptedUploadV2TransferHost(
         val materialId = requiredText(effect, 12)
         val prepared = services.materialRegistry.preparedMaterial(materialId)
         services.materialRegistry.refreshUploadContext(materialId, prepared.lease, services.refreshUploadContext)
-        services.sendSignedDocument(if (prepared.authorization.size == 864) 5u else 1u, nonzeroWriteId(), prepared.authorization, prepared.authorization.size.toUShort())
+        try {
+            services.sendSignedDocument(if (prepared.authorization.size == 864) 5u else 1u, nonzeroWriteId(), prepared.authorization, prepared.authorization.size.toUShort())
+        } catch (error: EncryptedUploadV2HostException) {
+            // The blob writer attaches uncertain cleanup to the device rejection.
+            if (error.errorCode == 17u && error.protocolStatus == 0x0006.toUShort() && error.suppressed.isEmpty()) {
+                currentCoroutineContext().ensureActive()
+                services.materialRegistry.resumeAuthorizationExpired(materialId, prepared.lease)
+            }
+            throw error
+        }
         markersRequired = prepared.authorization.size == 864
         preparedMaterialId = materialId
         preparedAuthorizationSha256 = prepared.authorizationSha256

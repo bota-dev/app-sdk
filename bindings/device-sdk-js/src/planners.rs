@@ -22,6 +22,9 @@ use sha2::{Digest, Sha256};
 // a separate status namespace whose success is zero.
 const RECEIPT_VERIFIED_RESULT: u8 = 1;
 
+// CONTROL_V2 ABORT closes the live transfer while retaining the checkpoint.
+const CLEANUP_ABORT_REASON: u16 = 0x000E;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -206,7 +209,7 @@ pub(crate) fn execute(name: &str, value: Value) -> Result<Vec<u8>, DeviceSdkErro
             output(&encode_encrypted_upload_v2_transfer(
                 &EncryptedUploadV2Transfer::Abort {
                     common: common(&request.request, wire::ENCRYPTED_UPLOAD_V2_ABORT),
-                    reason: wire::ENCRYPTED_UPLOAD_V2_RESULT_INTERNAL,
+                    reason: CLEANUP_ABORT_REASON,
                 },
             )?)
         }
@@ -1658,7 +1661,10 @@ mod tests {
             panic!()
         };
         assert_eq!(common.transport_session_id, u64::MAX);
-        assert_eq!(reason, wire::ENCRYPTED_UPLOAD_V2_RESULT_INTERNAL);
+        assert_eq!(
+            reason, 0x000E,
+            "ordinary ABORT must retain the device checkpoint"
+        );
         let failure = call(
             "encryptedUploadV2Failure",
             object!({"code":"protocol_rejected","protocolStatus":4,"detail":"device rejected"}),
