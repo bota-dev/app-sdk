@@ -19,8 +19,203 @@ permissions:
   contents: read
 
 jobs:
+  # On a pull request, the jobs that need this one run only when a file in
+  # their input lists changed; the other jobs always run. Main pushes and
+  # manual runs run every job. `pr-gate` reports on every run, so never
+  # replace these conditions with a workflow-level path filter.
+  changes:
+    name: Select changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      react-native-runtime: ${{ steps.areas.outputs.react-native-runtime }}
+      android-native: ${{ steps.areas.outputs.android-native }}
+      react-native-apple: ${{ steps.areas.outputs.react-native-apple }}
+      apple: ${{ steps.areas.outputs.apple }}
+      flutter: ${{ steps.areas.outputs.flutter }}
+      owned-cocoapods: ${{ steps.areas.outputs.owned-cocoapods }}
+    steps:
+      - id: areas
+        name: Match the changed files against each job's inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          # Inputs of every conditional job: this workflow, toolchains, root
+          # manifests, the shared Rust core, protocol data and release tooling.
+          SHARED_PATHS: |
+            - '.cargo/**'
+            - '.github/workflows/**'
+            - '.nvmrc'
+            - 'Cargo.lock'
+            - 'Cargo.toml'
+            - 'LICENSE'
+            - 'core/**'
+            - 'package-lock.json'
+            - 'package.json'
+            - 'protocol/**'
+            - 'release/**'
+            - 'rust-toolchain.toml'
+            - 'scripts/check-license-allowlist.json'
+            - 'scripts/check-licenses.mjs'
+            - 'sdk-version.toml'
+            - 'tools/release/**'
+            - 'tools/xtask/**'
+          REACT_NATIVE_RUNTIME_PATHS: |
+            - 'bindings/device-sdk-js/**'
+            - 'frameworks/react-native-runtime/**'
+            - 'frameworks/react-native/**'
+            - 'frameworks/shared/**'
+            - 'tools/hermes/**'
+            - 'tools/react-native/**'
+          ANDROID_NATIVE_PATHS: |
+            - 'bindings/device-sdk-ffi/**'
+            - 'frameworks/react-native/**'
+            - 'frameworks/shared/**'
+            - 'platforms/android/**'
+            - 'platforms/apple-speech-livekit/**'
+            - 'tests/conformance/android-consumer/**'
+            - 'tests/conformance/android-legacy-consumer/**'
+            - 'tests/conformance/react-native-android-adapter/**'
+            - 'tests/conformance/react-native-local-wifi-android/**'
+            - 'tests/consumers/react-native-speech/**'
+            - 'tools/android/**'
+            - 'tools/react-native/**'
+            - 'tools/speech/**'
+          REACT_NATIVE_APPLE_PATHS: |
+            - 'Package.swift'
+            - 'bindings/device-sdk-ffi/**'
+            - 'frameworks/react-native/**'
+            - 'frameworks/shared/**'
+            - 'platforms/android/speech-companion/**'
+            - 'platforms/apple-speech-livekit/**'
+            - 'platforms/apple/**'
+            - 'tests/consumers/react-native-speech/**'
+            - 'tools/apple/**'
+            - 'tools/react-native/**'
+            - 'tools/speech/**'
+          APPLE_PATHS: |
+            - 'Package.swift'
+            - 'bindings/device-sdk-ffi/**'
+            - 'frameworks/shared/**'
+            - 'platforms/apple-speech-livekit/**'
+            - 'platforms/apple/**'
+            - 'platforms/watch/**'
+            - 'tests/conformance/apple-consumer/**'
+            - 'tests/conformance/native/**'
+            - 'tests/consumers/watch-control/**'
+            - 'tools/apple/**'
+            - 'tools/ffi-smoke/**'
+            - 'tools/speech/**'
+            - 'tools/uniffi-bindgen/**'
+          FLUTTER_PATHS: |
+            - 'Package.swift'
+            - 'Specs/**'
+            - 'bindings/device-sdk-ffi/**'
+            - 'frameworks/flutter/**'
+            - 'frameworks/shared/**'
+            - 'platforms/android/**'
+            - 'platforms/apple-speech-livekit/**'
+            - 'platforms/apple/**'
+            - 'tests/consumers/flutter-speech/**'
+            - 'tools/android/**'
+            - 'tools/apple/**'
+            - 'tools/flutter/**'
+            - 'tools/speech/**'
+          OWNED_COCOAPODS_PATHS: |
+            - 'Specs/**'
+            - 'frameworks/flutter/**'
+            - 'tools/flutter/**'
+          # Read only by the jobs that always run, or by no job. A changed
+          # path that is in no list at all selects every job.
+          ALWAYS_RUN_ONLY_PATHS: |
+            - '.github/dependabot.yml'
+            - '.github/sast-reviewed-findings.json'
+            - '.superpowers/**'
+            - 'AGENTS.md'
+            - 'ARCHITECTURE.md'
+            - 'CHANGELOG.md'
+            - 'CLAUDE.md'
+            - 'CONTRIBUTING.md'
+            - 'FIRMWARE_PROTOCOL.md'
+            - 'README.md'
+            - 'SECURITY.md'
+            - 'bindings/device-sdk-wasm/**'
+            - 'deny.toml'
+            - 'docs/**'
+            - 'frameworks/web/**'
+            - 'scripts/**'
+            - 'tests/consumers/web-vite/**'
+            - 'tools/baseline/**'
+            - 'tools/web/**'
+        run: |
+          set -euo pipefail
+          # Succeeds when a changed path matches an entry of the list.
+          changed() {
+            local pattern file
+            while IFS= read -r pattern; do
+              pattern=${pattern#"- '"}
+              pattern=${pattern%"'"}
+              [[ -n "$pattern" ]] || continue
+              while IFS= read -r file; do
+                # Unquoted on purpose: the entry is a glob.
+                [[ "$file" == $pattern ]] && return 0
+              done <<<"$paths"
+            done <<<"$1"
+            return 1
+          }
+          # Succeeds when a changed path matches no entry of the list.
+          unlisted() {
+            local pattern file listed
+            while IFS= read -r file; do
+              [[ -n "$file" ]] || continue
+              listed=false
+              while IFS= read -r pattern; do
+                pattern=${pattern#"- '"}
+                pattern=${pattern%"'"}
+                [[ -n "$pattern" ]] || continue
+                [[ "$file" == $pattern ]] && listed=true
+              done <<<"$1"
+              if [[ "$listed" == false ]]; then
+                echo "A changed path is in no list; every job is selected: $file" | tee -a "$GITHUB_STEP_SUMMARY"
+                return 0
+              fi
+            done <<<"$paths"
+            return 1
+          }
+          # Main pushes, manual runs, and a failed or incomplete file list
+          # select every job; only a complete list can leave a job out.
+          runtime=true android=true rn_apple=true apple=true flutter=true specs=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
+                --jq '.[] | "new " + .filename, (select(.previous_filename != null) | "old " + .previous_filename)') &&
+                [[ "$(grep -c '^new ' <<<"$listed" || true)" == "$CHANGED_FILES" ]]; then
+              # Both sides of a rename count as changed.
+              paths=$(cut -d' ' -f2- <<<"$listed")
+              every=$(printf '%s\n' "$SHARED_PATHS" "$REACT_NATIVE_RUNTIME_PATHS" "$ANDROID_NATIVE_PATHS" "$REACT_NATIVE_APPLE_PATHS" "$APPLE_PATHS" "$FLUTTER_PATHS" "$OWNED_COCOAPODS_PATHS" "$ALWAYS_RUN_ONLY_PATHS")
+              if ! changed "$SHARED_PATHS"; then
+                if ! unlisted "$every"; then
+                  changed "$REACT_NATIVE_RUNTIME_PATHS" || runtime=false
+                  changed "$ANDROID_NATIVE_PATHS" || android=false
+                  changed "$REACT_NATIVE_APPLE_PATHS" || rn_apple=false
+                  changed "$APPLE_PATHS" || apple=false
+                  changed "$FLUTTER_PATHS" || flutter=false
+                  changed "$OWNED_COCOAPODS_PATHS" || specs=false
+                fi
+              fi
+            else
+              echo 'The changed-file list is unavailable or incomplete; every job is selected.' | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          printf 'react-native-runtime=%s\nandroid-native=%s\nreact-native-apple=%s\napple=%s\nflutter=%s\nowned-cocoapods=%s\n' \
+            "$runtime" "$android" "$rn_apple" "$apple" "$flutter" "$specs" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
   owned-cocoapods:
     name: Bota Specs Apple and Flutter consumers
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.owned-cocoapods == 'true'
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -193,6 +388,8 @@ jobs:
 
   react-native-runtime:
     name: React Native JavaScript runtime
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.react-native-runtime == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -318,6 +515,8 @@ jobs:
 
   android-native:
     name: Android AAR, React Native, and API 26/35 consumers
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.android-native == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -475,6 +674,8 @@ jobs:
 
   react-native-apple:
     name: React Native Apple lifecycle adapter
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.react-native-apple == 'true'
     runs-on: macos-15
     env:
       BOTA_EXPECTED_RUBY_VERSION: "3.3.13"
@@ -553,6 +754,8 @@ jobs:
 
   apple:
     name: Apple package and consumer
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.apple == 'true'
     runs-on: macos-15
     steps:
       - name: Share Apple Cargo compilation only within this job
@@ -683,6 +886,8 @@ jobs:
 
   flutter:
     name: Flutter package candidate
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.flutter == 'true'
     runs-on: macos-15
     outputs:
       candidate-ready: ${{ steps.package.outputs.candidate-ready }}
@@ -862,3 +1067,73 @@ jobs:
             target/release-candidate-files.json
             target/release-candidate-files.json.sha256
           if-no-files-found: error
+
+  pr-gate:
+    name: pr-gate
+    needs:
+      - changes
+      - quality
+      - react-native
+      - web
+      - react-native-runtime
+      - android-native
+      - react-native-apple
+      - apple
+      - flutter
+      - owned-cocoapods
+      - release-candidate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected job
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          REACT_NATIVE_RESULT: ${{ needs.react-native.result }}
+          WEB_RESULT: ${{ needs.web.result }}
+          RUNTIME_SELECTED: ${{ needs.changes.outputs.react-native-runtime }}
+          RUNTIME_RESULT: ${{ needs.react-native-runtime.result }}
+          ANDROID_SELECTED: ${{ needs.changes.outputs.android-native }}
+          ANDROID_RESULT: ${{ needs.android-native.result }}
+          RN_APPLE_SELECTED: ${{ needs.changes.outputs.react-native-apple }}
+          RN_APPLE_RESULT: ${{ needs.react-native-apple.result }}
+          APPLE_SELECTED: ${{ needs.changes.outputs.apple }}
+          APPLE_RESULT: ${{ needs.apple.result }}
+          FLUTTER_SELECTED: ${{ needs.changes.outputs.flutter }}
+          FLUTTER_RESULT: ${{ needs.flutter.result }}
+          SPECS_SELECTED: ${{ needs.changes.outputs.owned-cocoapods }}
+          SPECS_RESULT: ${{ needs.owned-cocoapods.result }}
+          INVENTORY_RESULT: ${{ needs.release-candidate.result }}
+        run: |
+          # A skip passes only for a job that the selection left out.
+          # A selection that is neither true nor false matches no result.
+          expected() {
+            case "$1" in
+              true) echo success ;;
+              false) echo skipped ;;
+              *) echo "a recorded selection for this job, got '$1'" ;;
+            esac
+          }
+          failed=0
+          report() {
+            echo "$1: $2 (expected $3)"
+            [[ "$2" == "$3" ]] || failed=1
+          }
+          report 'Select changed areas' "$CHANGES_RESULT" success
+          report 'Rust and tooling' "$QUALITY_RESULT" success
+          report 'React Native package foundation' "$REACT_NATIVE_RESULT" success
+          report 'Web SDK package and Vite consumer' "$WEB_RESULT" success
+          report 'React Native JavaScript runtime' "$RUNTIME_RESULT" "$(expected "$RUNTIME_SELECTED")"
+          report 'Android AAR, React Native, and API 26/35 consumers' "$ANDROID_RESULT" "$(expected "$ANDROID_SELECTED")"
+          report 'React Native Apple lifecycle adapter' "$RN_APPLE_RESULT" "$(expected "$RN_APPLE_SELECTED")"
+          report 'Apple package and consumer' "$APPLE_RESULT" "$(expected "$APPLE_SELECTED")"
+          report 'Flutter package candidate' "$FLUTTER_RESULT" "$(expected "$FLUTTER_SELECTED")"
+          report 'Bota Specs Apple and Flutter consumers' "$SPECS_RESULT" "$(expected "$SPECS_SELECTED")"
+          # The inventory needs every payload, so it runs only with all three.
+          inventory=skipped
+          if [[ "$ANDROID_SELECTED $APPLE_SELECTED $FLUTTER_SELECTED" == "true true true" ]]; then
+            inventory=success
+          fi
+          report 'Release candidate inventory' "$INVENTORY_RESULT" "$inventory"
+          exit "$failed"

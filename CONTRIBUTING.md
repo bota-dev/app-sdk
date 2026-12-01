@@ -55,6 +55,18 @@ CI and the dependency license gate run on pull requests and main-branch pushes.
 Superseded pull-request CI runs are cancelled, while every main-branch release
 candidate run finishes. Tag-triggered release automation remains enabled.
 
+Every CI run ends in the `pr-gate` job, which reports on every pull request.
+`Rust and tooling`, `React Native package foundation` and `Web SDK package and
+Vite consumer` run on every pull request. The JavaScript runtime, Android,
+Apple, React Native Apple, Flutter and Bota Specs jobs run on a pull request
+only when a file in their input lists changed. The lists are in the `Select
+changed areas` job of `.github/workflows/ci.yml`; a changed path that is in no
+list, or a file list that cannot be read completely, selects every job.
+`pr-gate` fails when a selected job fails, is cancelled or is skipped.
+Main-branch pushes and manual runs always run every job, so use the manual
+dispatch for a full run on a branch. When a job starts to read a new path, add
+the path to its list in the same change.
+
 Rust jobs cache dependencies using the pinned toolchain and save the cache even
 when a later check fails. Caches remain scoped by job. Android's npm cache key
 includes both the repository and React Native lockfiles. Apple XCFramework
