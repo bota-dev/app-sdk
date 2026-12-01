@@ -107,9 +107,11 @@ internal class NativeUpload(
     private fun sessions() = "$base/recordings/${pointer!!.recordingId}/encrypted-upload-v2/sessions"
     private fun sessionPath() = "${sessions()}/${pointer!!.sessionId}"
 
-    private fun save(value: UploadPointer, nonceHash: String? = authorizationNonceSha256, recoveryNonce: String? = null) {
+    private fun save(value: UploadPointer, nonceHash: String? = authorizationNonceSha256,
+      recoveryNonce: String? = null, retainedAuthorizationExpired: Boolean = false) {
       journal.save(input, JournalEntry(input.identitySha256, value, importedPriorSha256 = importedPriorSha256,
-        authorizationNonceSha256 = nonceHash, recoveryNonceBase64 = recoveryNonce))
+        authorizationNonceSha256 = nonceHash, recoveryNonceBase64 = recoveryNonce,
+        retainedAuthorizationExpired = retainedAuthorizationExpired))
       pointer = value
       authorizationNonceSha256 = nonceHash
       recoveryNonceBase64 = recoveryNonce
@@ -258,7 +260,7 @@ internal class NativeUpload(
             .put("capabilities_base64", encoded(input.capability))
           if (!expired) body.put("reason", "nonce_changed")
           // Retrying a lost response must use the nonce of the original request.
-          save(parent, recoveryNonce = authNonce)
+          save(parent, recoveryNonce = authNonce, retainedAuthorizationExpired = deviceExpired)
           retry {
             withContext(NonCancellable) {
               val recovered = responsePointer(request(path, body, true))

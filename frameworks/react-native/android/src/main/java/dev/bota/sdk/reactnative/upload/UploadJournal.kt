@@ -69,7 +69,7 @@ internal class UploadJournal(private val root: File, private val durability: Jou
     }
     val retainedExpired = json.has("retainedAuthorizationExpired")
     if (retainedExpired) demand(json.opt("retainedAuthorizationExpired") == true && phase == "ready" &&
-      pointer?.sessionId != null && nonceHash != null && recoveryNonce == null, "JOURNAL")
+      pointer?.sessionId != null && nonceHash != null, "JOURNAL")
     JournalEntry(input.identitySha256, pointer, phase, imported, nonceHash, recoveryNonce, retainedExpired).also {
       if (version == 1L) save(input, it)
     }

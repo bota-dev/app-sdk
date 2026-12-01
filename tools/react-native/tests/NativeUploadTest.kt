@@ -382,6 +382,27 @@ class NativeUploadTest {
     }
   }
 
+  @Test fun lostRecoveryResponseKeepsDeviceExpiryWhenParentReachesReady() = runBlocking {
+    val h = harness()
+    try {
+      val request = input().put("checkpoint", checkpoint()).toString()
+      val parsed = UploadInput.parse(request)
+      val parent = JournalEntry(parsed.identitySha256, UploadPointer("rec_a", sessionId, 1),
+        authorizationNonceSha256 = digest(ByteArray(16) { 3 }), retainedAuthorizationExpired = true)
+      h.journal.save(parsed, parent)
+      h.response = { if (it.path.endsWith("/recover")) throw UploadFailure("BOTA_UPLOAD_TRANSPORT") else session("staging") }
+      expectFailure("BOTA_UPLOAD_TRANSPORT") { h.adapter(now, 4).prepare(request) }
+      val pending = parent.copy(recoveryNonceBase64 = encoded(ByteArray(16) { 4 }))
+      assertEquals(pending, h.journal.load(parsed))
+
+      h.requests.clear()
+      h.response = { session("ready") }
+      expectFailure("BOTA_UPLOAD_EXPIRED") { h.adapter(now, 5).prepare(request) }
+      assertEquals(listOf("GET"), h.requests.map { it.method })
+      assertEquals(pending, h.journal.load(parsed))
+    } finally { h.directory.deleteRecursively() }
+  }
+
   @Test fun zeroOffsetAndExpiredOrUnresolvedSessionsStillRecoverWithCheckpoint() = runBlocking {
     val successor = "30000000-0000-0000-0000-000000000001"
     for (scenario in listOf("zeroOffset", "missingSequence", "expired", "pending", "deviceExpired")) {
