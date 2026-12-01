@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -56,6 +56,11 @@ const run = (fixture) =>
     { cwd: process.cwd(), encoding: 'utf8' }
   );
 
+const lockedVersion = (name) =>
+  JSON.parse(readFileSync('package-lock.json', 'utf8')).packages[
+    `node_modules/${name}`
+  ].version;
+
 test('rejects a dependency whose only license is forbidden', () => {
   const result = run('forbidden.json');
   const output = `${result.stdout}${result.stderr}`;
@@ -104,5 +109,9 @@ test('normal repository scan reports the pinned Android release tooling dependen
   });
 
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-  assert.match(result.stdout, /release tooling: fast-xml-parser@5\.12\.0, fflate@0\.8\.3/);
+  const expected = `release tooling: fast-xml-parser@${lockedVersion('fast-xml-parser')}, fflate@${lockedVersion('fflate')}`;
+  assert.ok(
+    result.stdout.includes(expected),
+    `expected "${expected}" in: ${result.stdout}`
+  );
 });
