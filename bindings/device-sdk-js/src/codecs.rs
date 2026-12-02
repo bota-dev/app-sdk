@@ -251,6 +251,34 @@ struct ReceiverEvent {
 impl CodecState {
     #[inline(never)]
     pub(crate) fn execute(&mut self, name: &str, value: Value) -> Result<Vec<u8>, DeviceSdkError> {
+        if name == "prepareCloudCommandEnvelope" {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Envelope {
+                grant_blob: String,
+                maximum_blob_bytes: u16,
+            }
+            let envelope: Envelope = input(value)?;
+            let limit = usize::from(envelope.maximum_blob_bytes)
+                .min(wire::CLOUD_COMMAND_ENVELOPE_MAX_LENGTH);
+            if envelope.grant_blob.is_empty() || envelope.grant_blob.len() > limit.div_ceil(3) * 4 {
+                return Err(invalid(
+                    "cloud command envelope exceeds signed blob capacity",
+                ));
+            }
+            let bytes = STANDARD
+                .decode(&envelope.grant_blob)
+                .map_err(|_| invalid("invalid cloud command envelope encoding"))?;
+            if bytes.is_empty()
+                || bytes.len() > limit
+                || STANDARD.encode(&bytes) != envelope.grant_blob
+            {
+                return Err(invalid("invalid cloud command envelope"));
+            }
+            return public_output(
+                object!({"bytes":bytes,"blobKind":wire::ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND}),
+            );
+        }
         if name == "prepareCountryConfiguration" {
             return crate::country_config::prepare(value);
         }

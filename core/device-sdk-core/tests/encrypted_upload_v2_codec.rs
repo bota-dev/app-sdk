@@ -588,3 +588,49 @@ fn generic_target_capability_preserves_ordinary_bounds() {
     assert_eq!(cap.flags, 0x77f);
     assert_eq!(cap.maximum_manifest_bytes, 1024);
 }
+
+#[test]
+fn cloud_command_envelope_uses_bounded_variable_length_with_exact_assembly() {
+    for total in [0, 1, 900, 4096, 4097] {
+        let document = vec![0xab; total as usize];
+        let begin = EncryptedUploadV2SignedBlob::Begin {
+            kind: 9,
+            write_id: 17,
+            total_length: total,
+            sha256: Sha256::digest(&document).into(),
+        };
+        let frame = encode_encrypted_upload_v2_signed_blob(&begin);
+        if total == 0 || total > 4096 {
+            assert!(frame.is_err());
+            assert!(SignedBlobAssemblerV2::from_begin(&begin).is_err());
+            continue;
+        }
+        let frame = frame.unwrap();
+        assert_eq!(&frame[..4], &[0x60, 2, 9, 0]);
+        let mut assembly = SignedBlobAssemblerV2::from_begin(
+            &decode_encrypted_upload_v2_signed_blob(&frame).unwrap(),
+        )
+        .unwrap();
+        for (index, chunk) in document.chunks(52).enumerate() {
+            let data = EncryptedUploadV2SignedBlob::Data {
+                kind: 9,
+                write_id: 17,
+                offset: (index * 52) as u16,
+                data: chunk,
+            };
+            let frame = encode_encrypted_upload_v2_signed_blob(&data).unwrap();
+            assembly
+                .push(&decode_encrypted_upload_v2_signed_blob(&frame).unwrap())
+                .unwrap();
+        }
+        assert_eq!(
+            assembly
+                .finish(&EncryptedUploadV2SignedBlob::Commit {
+                    kind: 9,
+                    write_id: 17
+                })
+                .unwrap(),
+            document
+        );
+    }
+}

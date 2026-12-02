@@ -1,0 +1,95 @@
+import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
+import type { BotaDeviceSDKClient, BotaDeviceSDKControlClient } from '../client';
+import type { ConnectedDevice } from '../models/Device';
+import { DeviceError } from '../utils/errors';
+
+export interface OwnedCommandControls {
+  nonce(): Promise<string | null>;
+  record(action: 'start' | 'stop', grant: string): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
+  relay(envelope: CloudCommandEnvelope): Promise<void>;
+}
+
+export type GrantControlLease = <T>(device: ConnectedDevice, attempt: AuthorizationAttempt,
+  work: (controls: OwnedCommandControls) => Promise<T>) => Promise<T>;
+
+// Only the generated JS host can reserve the complete low-level GATT lease.
+export const grantControlLeases = new WeakMap<BotaDeviceSDKClient, GrantControlLease>();
+
+export interface AuthorizationAttempt {
+  readonly signal: AbortSignal;
+  cancel(): void;
+  fetch<T>(request: () => Promise<T>): Promise<T>;
+  submit<T>(write: () => Promise<T>): Promise<T>;
+}
+
+/** One FIFO for a ConnectedDevice generation. Never abandon an in-flight GATT effect. */
+export class ConnectionAuthorization {
+  private tail: Promise<unknown> = Promise.resolve();
+  private readonly pending = new Set<() => void>();
+  private closed = false;
+
+  constructor(private readonly deviceId: string) {}
+
+  close(): void {
+    this.closed = true;
+    for (const cancel of this.pending) cancel();
+  }
+
+  reopen(): void {
+    // Failed disconnect: the same physical link and its pending I/O still own the FIFO.
+    this.closed = false;
+  }
+
+  run<T>(task: (attempt: AuthorizationAttempt) => Promise<T>, parent?: AbortSignal): Promise<T> {
+    if (this.closed) return Promise.reject(DeviceError.notConnected(this.deviceId));
+    const controller = new AbortController();
+    let failure: DeviceError | undefined;
+    let rejectCancelled!: (error: DeviceError) => void;
+    const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
+    const stop = (error: DeviceError) => {
+      if (failure) return;
+      failure = error;
+      controller.abort();
+      rejectCancelled(error);
+    };
+    const cancel = () => stop(new DeviceError('Device authorization cancelled', 'OPERATION_CANCELLED', this.deviceId));
+    const timeout = () => stop(new DeviceError('Device authorization timed out', 'OPERATION_TIMEOUT', this.deviceId));
+    let deadline = Date.now() + 15_000;
+    const check = () => {
+      if (Date.now() >= deadline) timeout(); // Timers can be delayed when the app is backgrounded.
+      if (failure) throw failure;
+    };
+    // Includes time waiting for the preceding command and its RESULT.
+    let timer = setTimeout(timeout, 15_000);
+    this.pending.add(cancel);
+    parent?.addEventListener('abort', cancel, { once: true });
+    if (parent?.aborted) cancel();
+
+    const work = this.tail.then(() => {
+      check();
+      return task({
+        signal: controller.signal, cancel,
+        fetch: request => {
+          check();
+          // An HTTP client can ignore abort. It must never resume a write.
+          return Promise.race([request(), cancelled]);
+        },
+        submit: write => {
+          check();
+          clearTimeout(timer);
+          // A pending platform effect keeps the physical turn through cleanup even
+          // if the caller has timed out. The signed-blob exchange has its own RESULT deadline.
+          deadline = Date.now() + 60_000;
+          timer = setTimeout(timeout, 60_000);
+          return write();
+        },
+      });
+    });
+    this.tail = work.catch(() => undefined);
+    return Promise.race([work, cancelled]).finally(() => {
+      clearTimeout(timer);
+      this.pending.delete(cancel);
+      parent?.removeEventListener('abort', cancel);
+    });
+  }
+}

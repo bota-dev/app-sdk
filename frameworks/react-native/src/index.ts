@@ -1,3 +1,4 @@
+export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 import NativeBotaDeviceSDK from './specs/NativeBotaDeviceSDK';
 export { createRecordingEditClient } from './recordingEdits';
