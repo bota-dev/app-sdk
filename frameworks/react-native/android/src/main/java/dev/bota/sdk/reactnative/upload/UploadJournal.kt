@@ -13,12 +13,13 @@ import org.json.JSONObject
 
 internal data class JournalEntry(val identitySha256: String, val pointer: UploadPointer?, val phase: String = "ready",
   val importedPriorSha256: String? = null, val authorizationNonceSha256: String? = null,
-  val recoveryNonceBase64: String? = null) {
+  val recoveryNonceBase64: String? = null, val retainedAuthorizationExpired: Boolean = false) {
   fun json(): JSONObject = (pointer?.json() ?: JSONObject()).put("version", 2)
     .put("identitySha256", identitySha256).put("phase", phase).apply {
       if (importedPriorSha256 != null) put("importedPriorSha256", importedPriorSha256)
       if (authorizationNonceSha256 != null) put("authorizationNonceSha256", authorizationNonceSha256)
       if (recoveryNonceBase64 != null) put("recoveryNonceBase64", recoveryNonceBase64)
+      if (retainedAuthorizationExpired) put("retainedAuthorizationExpired", true)
     }
 }
 
@@ -45,7 +46,7 @@ internal class UploadJournal(private val root: File, private val durability: Jou
     if (!Files.exists(file.toPath(), NOFOLLOW_LINKS)) return@sanitized null
     demand(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && file.length() <= 4096, "JOURNAL")
     val json = JSONObject(file.readText(Charsets.UTF_8))
-    val allowed = setOf("version", "identitySha256", "phase", "recordingId", "sessionId", "ownerRevision", "importedPriorSha256", "authorizationNonceSha256", "recoveryNonceBase64")
+    val allowed = setOf("version", "identitySha256", "phase", "recordingId", "sessionId", "ownerRevision", "importedPriorSha256", "authorizationNonceSha256", "recoveryNonceBase64", "retainedAuthorizationExpired")
     demand(json.keys().asSequence().all { it in allowed }, "JOURNAL")
     val version = json.integer("version", 1, 2)
     val identity = hashString(json.string("identitySha256"))
@@ -66,9 +67,18 @@ internal class UploadJournal(private val root: File, private val durability: Jou
           (input.prior.sessionId == pointer.sessionId && input.prior.ownerRevision == pointer.ownerRevision)),
         "IDENTITY_CONFLICT")
     }
-    JournalEntry(input.identitySha256, pointer, phase, imported, nonceHash, recoveryNonce).also {
+    val retainedExpired = json.has("retainedAuthorizationExpired")
+    if (retainedExpired) demand(json.opt("retainedAuthorizationExpired") == true && phase == "ready" &&
+      pointer?.sessionId != null && nonceHash != null, "JOURNAL")
+    JournalEntry(input.identitySha256, pointer, phase, imported, nonceHash, recoveryNonce, retainedExpired).also {
       if (version == 1L) save(input, it)
     }
+  }
+
+  @Synchronized fun markRetainedAuthorizationExpired(input: UploadInput, candidate: UploadPointer) {
+    val entry = load(input) ?: fail("IDENTITY_CONFLICT")
+    demand(entry.phase == "ready" && entry.pointer == candidate && entry.recoveryNonceBase64 == null, "IDENTITY_CONFLICT")
+    save(input, entry.copy(retainedAuthorizationExpired = true))
   }
 
   @Synchronized fun save(input: UploadInput, entry: JournalEntry) = sanitized("JOURNAL") {

@@ -12,7 +12,7 @@ actor EncryptedUploadV2TransferControl {
 
     private static let startMessageType: UInt8 = 0x20
     private static let resumeRequestMessageType: UInt8 = 0x22
-    private static let cleanupAbortReason: UInt16 = 0x00FF
+    private static let cleanupAbortReason: UInt16 = 0x000E
     private static let defaultReplyTimeoutNanoseconds: UInt64 = 10_000_000_000
     private static let defaultCleanupTimeoutNanoseconds: UInt64 = 1_000_000_000
 
@@ -352,7 +352,7 @@ actor EncryptedUploadV2TransferControl {
 
     func abortActiveTransfer(
         transportSessionID: UInt64,
-        reason: UInt16,
+        reason: UInt16 = cleanupAbortReason,
         cleanupTimeoutNanoseconds: UInt64 = defaultCleanupTimeoutNanoseconds
     ) async throws {
         guard !exchangeActive else {

@@ -26,6 +26,7 @@ struct UploadContext: Sendable {
   private var session: UploadSession?
   private var authorizationNonceSHA256: String?
   private var recoveryNonceBase64: String?
+  private var retainedAuthorizationCandidate: UploadJournalEntry?
   private var externalTarget = false
   private var uploadCiphertext = true
   private var needsManifest = true
@@ -242,6 +243,13 @@ struct UploadContext: Sendable {
     }
   }
 
+  func retainedAuthorizationExpired() throws {
+    try check()
+    if let candidate = retainedAuthorizationCandidate {
+      try journal.markRetainedAuthorizationRejected(input, entry: candidate)
+    }
+  }
+
   private func restore() async throws -> UploadSession {
     var visited = Set<String>()
     for hop in 0...3 {
@@ -252,13 +260,36 @@ struct UploadContext: Sendable {
       let expiry = try UploadValidation.date(status.expires_at)
       let preManifest = ["created", "staging", "staged"].contains(status.state ?? "")
       let expired = status.state == "expired" || (preManifest && expiry <= now())
+      let retainedAuthorizationRejected = try journal.retainedAuthorizationRejected(input)
+      if retainedAuthorizationRejected && !preManifest && !expired { throw UploadFailure.expired }
       if recoveryNonceBase64 == nil && !expired && !(preManifest && authorizationNonceSHA256 != nil) { return status }
       let nonce: String
       if let pending = recoveryNonceBase64 { nonce = pending }
       else { nonce = try await self.nonce() }
       let nonceHash = UploadValidation.hash(try UploadValidation.document(nonce, size: 16))
       let nonceChanged = authorizationNonceSHA256 != nil && nonceHash != authorizationNonceSHA256
-      if recoveryNonceBase64 == nil && !expired && !nonceChanged { return status }
+      if recoveryNonceBase64 == nil && !expired {
+        if !nonceChanged {
+          guard !retainedAuthorizationRejected else { throw UploadFailure.expired }
+          return status
+        }
+        // A fresh connection nonce cannot say whether the device still owns its
+        // original authorization. The signed-document result gates RESUME.
+        if ["staging", "staged"].contains(status.state ?? ""),
+           input.capability.flags & 0x17f == 0x17f, let checkpoint = input.checkpoint,
+           checkpoint.uploadSessionId == id, checkpoint.ownerRevision == revision,
+           checkpoint.revision > 0, checkpoint.highestContiguousSequence != nil,
+           try UploadValidation.integer(checkpoint.nextCiphertextOffset, maximum: .max) > 0,
+           !retainedAuthorizationRejected {
+          let original = try UploadValidation.document(status.authorization_base64, hash: status.authorization_sha256, size: 408)
+          // UploadAuthorizationV2.auth_nonce occupies bytes 136..<152.
+          guard UploadValidation.hash(original.subdata(in: 136..<152)) == authorizationNonceSHA256 else {
+            throw UploadFailure.identityConflict
+          }
+          retainedAuthorizationCandidate = parent
+          return status
+        }
+      }
       guard input.capability.flags & 0x37f == 0x37f, hop < 3 else { throw UploadFailure.expired }
       var body: [String: Any] = ["owner_revision": revision, "auth_nonce_base64": nonce,
         "capabilities_base64": try UploadValidation.bytes(input.capability.rawValueHex).base64EncodedString()]

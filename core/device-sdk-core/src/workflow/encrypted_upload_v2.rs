@@ -10,7 +10,7 @@ use crate::{
         DeviceSerialNumber, HostMaterialId, RecordingSinkId, RecordingUploadProfile, RecordingUuid,
         UploadProfileSelection, UploadProfileSelectionEvidence, validate_upload_profile_selection,
     },
-    protocol::EncryptedUploadV2Capabilities,
+    protocol::{EncryptedUploadV2Capabilities, EncryptedUploadV2ReceiverCheckpoint},
     workflow::{WorkflowContext, WorkflowReducer},
 };
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,9 @@ pub enum EncryptedUploadV2BatchEvent {
     },
     TransferStarted,
     ResumeRejected,
+    ResumeReconciled {
+        checkpoint: EncryptedUploadV2Checkpoint,
+    },
     WindowStaged {
         checkpoint: EncryptedUploadV2Checkpoint,
         missing_sequences: Vec<u32>,
@@ -151,6 +154,7 @@ enum Phase {
     LoadingCheckpoint,
     Truncating,
     RestartTruncating,
+    SavingReconciledCheckpoint,
     Preparing,
     Starting,
     Transferring,
@@ -168,6 +172,7 @@ enum Phase {
 pub struct EncryptedUploadV2BatchCoordinator {
     request: EncryptedUploadV2BatchRequest,
     phase: Phase,
+    reconciled: bool,
     selected_checkpoint: Option<EncryptedUploadV2Checkpoint>,
     pending_checkpoint: Option<EncryptedUploadV2Checkpoint>,
     authorization_sha256: Option<[u8; 32]>,
@@ -371,6 +376,9 @@ impl EncryptedUploadV2Workflow {
             EncryptedUploadV2HostEvent::ResumeRejected => {
                 EncryptedUploadV2BatchEvent::ResumeRejected
             }
+            EncryptedUploadV2HostEvent::ResumeReconciled { checkpoint } => {
+                EncryptedUploadV2BatchEvent::ResumeReconciled { checkpoint }
+            }
             EncryptedUploadV2HostEvent::WindowStaged {
                 checkpoint,
                 missing_sequences,
@@ -438,6 +446,7 @@ impl EncryptedUploadV2BatchCoordinator {
         Ok(Self {
             request,
             phase: Phase::Ready,
+            reconciled: false,
             selected_checkpoint: None,
             pending_checkpoint: None,
             authorization_sha256: None,
@@ -526,31 +535,62 @@ impl EncryptedUploadV2BatchCoordinator {
             EncryptedUploadV2BatchEvent::SinkTruncated
                 if self.phase == Phase::RestartTruncating =>
             {
-                self.phase = Phase::Starting;
-                Ok(vec![EncryptedUploadV2Action::StartTransfer {
-                    checkpoint: None,
-                    authorization_sha256: self
-                        .authorization_sha256
-                        .expect("restart retains prepared authorization digest"),
-                }])
+                Ok(self.open_transfer())
             }
             EncryptedUploadV2BatchEvent::SessionPrepared {
                 authorization_sha256,
             } if self.phase == Phase::Preparing => {
                 self.authorization_sha256 = Some(authorization_sha256);
-                self.phase = Phase::Starting;
-                Ok(vec![EncryptedUploadV2Action::StartTransfer {
-                    checkpoint: self.selected_checkpoint.clone(),
-                    authorization_sha256,
-                }])
+                Ok(self.open_transfer())
             }
             EncryptedUploadV2BatchEvent::TransferStarted if self.phase == Phase::Starting => {
                 self.phase = Phase::Transferring;
                 Ok(Vec::new())
             }
+            EncryptedUploadV2BatchEvent::ResumeReconciled { checkpoint }
+                if self.phase == Phase::Starting =>
+            {
+                if self.reconciled
+                    || !self.checkpoint_is_usable(&checkpoint)
+                    || !self.selected_checkpoint.as_ref().is_some_and(|old| {
+                        checkpoint.checkpoint_revision < old.checkpoint_revision
+                            && checkpoint.next_ciphertext_offset < old.next_ciphertext_offset
+                    })
+                    || (checkpoint.checkpoint_revision == 0)
+                        != (checkpoint.next_ciphertext_offset == 0)
+                    || (checkpoint.next_ciphertext_offset == 0 && !canonical_empty(&checkpoint))
+                {
+                    return Ok(
+                        self.fail(protocol_failure("encrypted_upload_v2_checkpoint_mismatch"))
+                    );
+                }
+                self.reconciled = true;
+                self.pending_checkpoint = Some(checkpoint.clone());
+                self.phase = Phase::SavingReconciledCheckpoint;
+                Ok(vec![EncryptedUploadV2Action::SaveCheckpoint { checkpoint }])
+            }
+            EncryptedUploadV2BatchEvent::CheckpointSaved
+                if self.phase == Phase::SavingReconciledCheckpoint =>
+            {
+                let lower = self
+                    .pending_checkpoint
+                    .take()
+                    .expect("saving a proved prefix");
+                let next_ciphertext_offset = lower.next_ciphertext_offset;
+                self.selected_checkpoint = Some(lower);
+                self.phase = Phase::RestartTruncating;
+                Ok(vec![EncryptedUploadV2Action::TruncateSink {
+                    next_ciphertext_offset,
+                }])
+            }
             EncryptedUploadV2BatchEvent::ResumeRejected
                 if self.phase == Phase::Starting && self.selected_checkpoint.is_some() =>
             {
+                if self.reconciled {
+                    return Ok(
+                        self.fail(protocol_failure("encrypted_upload_v2_checkpoint_mismatch"))
+                    );
+                }
                 self.selected_checkpoint = None;
                 self.pending_checkpoint = None;
                 self.phase = Phase::RestartTruncating;
@@ -665,6 +705,21 @@ impl EncryptedUploadV2BatchCoordinator {
         }
     }
 
+    fn open_transfer(&mut self) -> Vec<EncryptedUploadV2Action> {
+        self.phase = Phase::Starting;
+        vec![EncryptedUploadV2Action::StartTransfer {
+            // An empty proved journal can outlive a crash before the zero-offset START.
+            checkpoint: self
+                .selected_checkpoint
+                .as_ref()
+                .filter(|point| !canonical_empty(point))
+                .cloned(),
+            authorization_sha256: self
+                .authorization_sha256
+                .expect("opening retains prepared authorization"),
+        }]
+    }
+
     fn checkpoint_is_usable(&self, checkpoint: &EncryptedUploadV2Checkpoint) -> bool {
         checkpoint.device == self.request.device
             && checkpoint.recording == self.request.recording
@@ -741,6 +796,7 @@ impl WorkflowReducer for EncryptedUploadV2Workflow {
             &host_event,
             EncryptedUploadV2HostEvent::TransferCompleted(_)
                 | EncryptedUploadV2HostEvent::ResumeRejected
+                | EncryptedUploadV2HostEvent::ResumeReconciled { .. }
                 | EncryptedUploadV2HostEvent::MixedProfile
                 | EncryptedUploadV2HostEvent::Failed { .. }
         );
@@ -796,6 +852,12 @@ impl WorkflowReducer for EncryptedUploadV2Workflow {
     fn cancellation_id(&self) -> CancellationId {
         self.cancellation_id
     }
+}
+
+fn canonical_empty(point: &EncryptedUploadV2Checkpoint) -> bool {
+    point.checkpoint_revision == 0
+        && point.next_ciphertext_offset == 0
+        && point.prefix_sha256 == EncryptedUploadV2ReceiverCheckpoint::initial().prefix_sha256
 }
 
 fn strictly_increasing(values: &[u32]) -> bool {

@@ -53,13 +53,19 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
   const connected = new Map<string, Peripheral>();
   const connectionGenerations = new Map<string, bigint>();
   const linkLossObservers = new Set<(peripheralId: string, generation: bigint, reason?: string) => void>();
-  // PLX's native disconnection event carries only the peripheral ID. After
-  // synthesizing a power-off loss, an old native event can reach a new listener.
+  // PLX routes disconnects by peripheral ID, including delayed duplicate
+  // notifications delivered to the listener of a replacement connection.
   const verifyNativeLoss = new Set<string>();
   let connectionGeneration = 0n;
   const uncertainConnections = new Set<string>();
+  let poweredOff = false;
+  let radioEpoch = 0n;
+  let radioObservers = 0;
+  type PendingConnect = { retired: boolean; retire(): void; cancellation?: Promise<void>; cancellationFailed: boolean };
+  const pendingConnects = new Map<string, PendingConnect>();
   const retireLink = (peripheralId: string, generation: bigint, reason?: string) => {
     if (connectionGenerations.get(peripheralId) !== generation) return;
+    verifyNativeLoss.add(peripheralId);
     connected.delete(peripheralId);
     connectionGenerations.delete(peripheralId);
     uncertainConnections.delete(peripheralId);
@@ -80,7 +86,6 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
         try { lost = await manager.state?.() === 'PoweredOff'; } catch { return; }
       }
       if (lost && connectionGenerations.get(peripheralId) === generation) {
-        verifyNativeLoss.add(peripheralId);
         retireLink(peripheralId, generation, 'Bluetooth link disconnected');
       }
     })();
@@ -145,18 +150,29 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
       let removal: Promise<void> | undefined;
       const subscription = manager.onStateChange!(value => {
         if (!active || context.signal.aborted) return;
+        if (value === 'PoweredOff') {
+          poweredOff = true;
+          radioEpoch++;
+          for (const [peripheralId, attempt] of pendingConnects) {
+            verifyNativeLoss.add(peripheralId);
+            attempt.retire();
+          }
+        } else if (value === 'PoweredOn') {
+          poweredOff = false;
+        }
         onState(value);
         // Power loss invalidates every GATT link even when Android omits the
         // peripheral-specific notification. Each observer checks its generation.
         if (value === 'PoweredOff') {
           for (const [peripheralId, generation] of connectionGenerations) {
-            verifyNativeLoss.add(peripheralId);
             retireLink(peripheralId, generation, 'Bluetooth is powered off');
           }
         }
       }, false);
+      radioObservers++;
       const remove = () => {
         if (removed) return Promise.resolve();
+        if (active && --radioObservers === 0) poweredOff = false;
         active = false; context.signal.removeEventListener('abort', abort);
         removal ??= Promise.resolve().then(() => subscription.remove()).then(
           () => { removed = true; }, error => { removal = undefined; throw cleanupFailure(error); });
@@ -246,24 +262,51 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
     },
     async connect(peripheralId, context, mode) {
       check(context);
+      const radioLoss = () => Object.assign(new Error('Bluetooth powered off during connection'), {
+        code: 'connection_failed', retryable: true,
+      });
+      const epoch = radioEpoch;
+      const busy = () => Object.assign(new Error('Peripheral connection already pending'), {
+        code: 'operation_in_progress', retryable: true,
+      });
+      if (poweredOff) throw radioLoss();
+      // PLX cancels by peripheral ID. Acquire ownership only after the previous
+      // owner's exact native cancellation has acknowledged. If it fails, the
+      // old connect still owns any later result and the caller can retry.
+      let previous: PendingConnect | undefined;
+      while ((previous = pendingConnects.get(peripheralId))) {
+        const cancellation = previous.cancellation;
+        if (!previous.retired || !cancellation) throw busy();
+        await cancellation;
+        check(context);
+        if (poweredOff || epoch !== radioEpoch) throw radioLoss();
+        if (pendingConnects.get(peripheralId) !== previous || cancellation !== previous.cancellation) continue;
+        if (previous.cancellationFailed) throw busy();
+        break;
+      }
       if (uncertainConnections.has(peripheralId)) throw cleanupFailure('Connection cleanup pending');
-      let cancellation: Promise<void> | undefined;
-      let cancellationFailed = false;
       let cancellationError: unknown;
       let connectionSettled = false;
       let cancellationBeforeConnection = false;
-      const abort = () => {
-        if (cancellation) return;
-        try {
-          cancellation = Promise.resolve(manager.cancelDeviceConnection(peripheralId)).then(
-            () => { cancellationBeforeConnection = !connectionSettled; },
-            error => { cancellationFailed = true; cancellationError = error; });
-        } catch (error) {
-          cancellationFailed = true;
-          cancellationError = error;
-          cancellation = Promise.resolve();
-        }
+      const cancelNative = () => {
+        attempt.cancellation = (async () => {
+          try {
+            await manager.cancelDeviceConnection(peripheralId);
+            if (attempt.retired) attempt.cancellationFailed = false;
+            cancellationBeforeConnection = !connectionSettled;
+          } catch (error) {
+            attempt.cancellationFailed = true;
+            cancellationError ??= error;
+          }
+        })();
+        return attempt.cancellation;
       };
+      const abort = () => {
+        if (!attempt.cancellation && pendingConnects.get(peripheralId) === attempt) void cancelNative();
+      };
+      const attempt: PendingConnect = { retired: false, cancellationFailed: false,
+        retire() { attempt.retired = true; abort(); } };
+      pendingConnects.set(peripheralId, attempt);
       context.signal.addEventListener('abort', abort, { once: true });
       try {
         let device: Peripheral | undefined;
@@ -271,29 +314,31 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
         try { device = await manager.connectToDevice(peripheralId, { requestMTU: policy.MAX_MTU,
           ...(mode === 'known' ? { autoConnect: true } : {}) }); }
         catch (error) { connectionError = error; }
-        if (device) {
-          connected.set(peripheralId, device);
-          connectionGenerations.set(peripheralId, ++connectionGeneration);
-        }
         connectionSettled = true;
-        if (context.signal.aborted) {
+        if (context.signal.aborted || attempt.retired) {
           abort();
-          // Join the first cancellation after Connect itself has actually settled.
-          await cancellation;
-          if (device && (cancellationBeforeConnection || cancellationFailed)) {
-            try { await manager.cancelDeviceConnection(peripheralId); }
-            catch (error) { cancellationError ??= error; cancellationFailed = true; }
+          await attempt.cancellation;
+          if (device && pendingConnects.get(peripheralId) === attempt && (cancellationBeforeConnection || attempt.cancellationFailed)) {
+            await cancelNative();
           }
-          if (cancellationFailed) {
-            uncertainConnections.add(peripheralId);
-            throw cleanupFailure(cancellationError);
+          if (pendingConnects.get(peripheralId) === attempt) {
+            if (attempt.cancellationFailed && (!attempt.retired || device)) {
+              uncertainConnections.add(peripheralId);
+              throw cleanupFailure(cancellationError);
+            }
+            connected.delete(peripheralId);
+            connectionGenerations.delete(peripheralId);
           }
-          connected.delete(peripheralId);
-          connectionGenerations.delete(peripheralId);
           check(context);
+          throw radioLoss();
         }
         if (!device) throw connectionError;
-      } finally { context.signal.removeEventListener('abort', abort); }
+        connected.set(peripheralId, device);
+        connectionGenerations.set(peripheralId, ++connectionGeneration);
+      } finally {
+        context.signal.removeEventListener('abort', abort);
+        if (pendingConnects.get(peripheralId) === attempt) pendingConnects.delete(peripheralId);
+      }
     },
     async discoverServices(peripheralId, context) {
       check(context);
@@ -325,6 +370,7 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
     } } : {}),
     async disconnect(peripheralId) {
       if (!connected.has(peripheralId) && !uncertainConnections.has(peripheralId)) return;
+      const generation = connectionGenerations.get(peripheralId);
       try { await manager.cancelDeviceConnection(peripheralId); }
       catch (error) {
         // PLX may already have removed a link lost during identity reads.
@@ -334,12 +380,15 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
       // PLX can acknowledge cancellation before the native connection state changes.
       if (manager.isDeviceConnected) {
         for (let retry = 0; await manager.isDeviceConnected(peripheralId); retry++) {
+          if (connectionGenerations.get(peripheralId) !== generation) return;
           if (retry === 10) {
             throw Object.assign(new Error('Bluetooth connection is still active'), { code: 'connection_failed' });
           }
           await new Promise<void>(resolve => setTimeout(resolve, 100));
         }
       }
+      if (connectionGenerations.get(peripheralId) !== generation) return;
+      verifyNativeLoss.add(peripheralId);
       connected.delete(peripheralId);
       connectionGenerations.delete(peripheralId);
       uncertainConnections.delete(peripheralId);

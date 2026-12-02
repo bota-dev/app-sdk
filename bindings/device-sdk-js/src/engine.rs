@@ -517,6 +517,7 @@ fn callback_matches(effect: &Effect, event: &HostEventKind) -> bool {
             HostEventKind::EncryptedUploadV2(
                 EncryptedUploadV2HostEvent::TransferStarted
                 | EncryptedUploadV2HostEvent::ResumeRejected
+                | EncryptedUploadV2HostEvent::ResumeReconciled { .. }
                 | EncryptedUploadV2HostEvent::WindowStaged { .. }
                 | EncryptedUploadV2HostEvent::TransferCompleted(_),
             ),
@@ -591,6 +592,7 @@ fn callback_finishes_request(event: &HostEventKind) -> bool {
         ) | HostEventKind::EncryptedUploadV2(
             EncryptedUploadV2HostEvent::TransferCompleted(_)
                 | EncryptedUploadV2HostEvent::ResumeRejected
+                | EncryptedUploadV2HostEvent::ResumeReconciled { .. }
                 | EncryptedUploadV2HostEvent::MixedProfile
                 | EncryptedUploadV2HostEvent::Failed { .. }
         )
@@ -868,27 +870,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_core_command_uses_the_same_initial_effects_through_rpc() {
+    fn encrypted_request(
+        device: &DeviceSerialNumber,
+        recording: bota_device_sdk_core::model::RecordingUuid,
+        sink: &RecordingSinkId,
+    ) -> bota_device_sdk_core::workflow::EncryptedUploadV2BatchRequest {
         use bota_device_sdk_core::{
             generated::protocol,
-            model::{
-                FirmwareImage, RecordingUploadProfile, RecordingUuid, UploadProfileSelection,
-                UploadSecurityPolicy,
-            },
+            model::{RecordingUploadProfile, UploadProfileSelection, UploadSecurityPolicy},
             protocol::decode_encrypted_upload_v2_capabilities,
             workflow::EncryptedUploadV2BatchRequest,
         };
-        let device = DeviceSerialNumber::new("C8SU2XXWHI").unwrap();
-        let recording = RecordingUuid::from_bytes([0x22; 16]);
-        let candidate = DeviceCandidate {
-            peripheral_id: "selected".into(),
-            name: None,
-            advertised_address: None,
-            rssi: 0,
-        };
-        let sink = RecordingSinkId::new("sink").unwrap();
-        let v2 = EncryptedUploadV2BatchRequest {
+        EncryptedUploadV2BatchRequest {
             local_wifi: false,
             device: device.clone(),
             recording,
@@ -911,7 +904,61 @@ mod tests {
             data_payload_bytes: 244,
             ciphertext_length: 330,
             ciphertext_sha256: [0x33; 32],
+        }
+    }
+
+    #[test]
+    fn reconciled_opening_completes_only_the_captured_transfer_callback() {
+        use bota_device_sdk_core::{model::RecordingUuid, workflow::EncryptedUploadV2Checkpoint};
+        let recording = RecordingUuid::from_bytes([0x22; 16]);
+        let device = DeviceSerialNumber::new("C8SU2XXWHI").unwrap();
+        let sink = RecordingSinkId::new("sink").unwrap();
+        let request = encrypted_request(&device, recording, &sink);
+        let checkpoint = EncryptedUploadV2Checkpoint {
+            device,
+            recording,
+            recording_generation: request.recording_generation,
+            upload_session_uuid: request.upload_session_uuid,
+            owner_revision: request.owner_revision,
+            transport_session_id: request.transport_session_id,
+            checkpoint_revision: 2,
+            next_ciphertext_offset: 128,
+            prefix_sha256: [3; 32],
+            window_packets: request.window_packets,
+            data_payload_bytes: request.data_payload_bytes,
         };
+        let start = Effect::EncryptedUploadV2(EncryptedUploadV2HostEffect::StartTransfer {
+            request: Box::new(request),
+            checkpoint: Some(checkpoint.clone()),
+            authorization_sha256: [4; 32],
+        });
+        let event =
+            HostEventKind::EncryptedUploadV2(EncryptedUploadV2HostEvent::ResumeReconciled {
+                checkpoint,
+            });
+        assert!(callback_matches(&start, &event));
+        assert!(!callback_matches(
+            &Effect::EncryptedUploadV2(EncryptedUploadV2HostEffect::TruncateSink {
+                sink_id: sink,
+                next_ciphertext_offset: 128,
+            }),
+            &event
+        ));
+        assert!(callback_finishes_request(&event));
+    }
+    #[test]
+    fn every_core_command_uses_the_same_initial_effects_through_rpc() {
+        use bota_device_sdk_core::model::{FirmwareImage, RecordingUuid};
+        let device = DeviceSerialNumber::new("C8SU2XXWHI").unwrap();
+        let recording = RecordingUuid::from_bytes([0x22; 16]);
+        let candidate = DeviceCandidate {
+            peripheral_id: "selected".into(),
+            name: None,
+            advertised_address: None,
+            rssi: 0,
+        };
+        let sink = RecordingSinkId::new("sink").unwrap();
+        let v2 = encrypted_request(&device, recording, &sink);
         let commands = vec![
             Command::DiscoverDevices {
                 timeout_ms: 5000,

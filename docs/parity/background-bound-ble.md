@@ -42,8 +42,54 @@ returns, a host with automatic reconnection enabled can observe `bluetoothReady`
 on `devices` and wait for `deviceConnected` before retrying the same recording.
 An explicit disconnect requires the user to request reconnection.
 
-After a durable `WINDOW_ACK`, an eligible retry uses `RESUME_REQUEST` with the
-original upload session, transport ID and confirmed byte offset. A new connection
-still performs the bound-device security and identity checks. Before the first
-checkpoint the transfer starts at byte zero. If the server selects a successor
-session, its authorization governs the next transfer.
+For a manual disconnect test, keep the phone's Bluetooth adapter on and tap
+Disconnect during an active recording transfer. Check that the App reports
+disconnection and the device observes the link closing before manually
+reconnecting. A successful `RESUME_REQUEST` on the next connection verifies
+the checkpoint independently of the button's behavior.
+
+After a durable `WINDOW_ACK`, disconnecting releases the transfer while preserving
+the confirmed checkpoint on both peers. The next BLE connection still rotates its
+nonce and performs bound-device security and identity checks.
+
+For a nonzero checkpoint, the managed host reads the original cloud session. If it
+is still eligible for upload, unexpired, and matches the recording, upload session
+and owner revision, the host can present the original signed authorization again.
+The device must first accept the fresh upload-context exchange (kinds 3 and 4),
+then acknowledge the exact authorization (kind 1, or the complete kind 5 for a
+marked recording). Firmware can acknowledge an already admitted authorization
+only when its trusted record and current device, credential, binding and recording
+still agree. A checkpoint alone cannot authorize reading ciphertext.
+
+The host then sends `RESUME_REQUEST` with the original transport ID, revision,
+confirmed offset and prefix digest. Transfer continues after the matching device
+response. Before the first durable checkpoint a retry starts at byte zero. Expiry
+or an already pending recovery uses the existing cloud recovery process. A
+successor session has its own authorization and cannot inherit the old offset.
+An unknown authorization write outcome, a bad signature or a different device
+must never be treated as permission to replace the session.
+
+If a `WINDOW_ACK` was lost in transit, the phone can be one or more windows
+ahead of the device. The device can answer `RESUME_REQUEST` (`0x22`) with
+`RESUME_REJECT` (`0x46`, reason `0x000F`) and its last confirmed revision,
+ciphertext offset and prefix SHA-256. For the same transfer the React Native
+host checks that both revision and offset moved backwards and hashes the local
+ciphertext up to the offered offset. On a match it saves the lower checkpoint
+before trimming the unconfirmed bytes. It retries once with `0x22` at that
+offset and waits for `RESUME_ACCEPT` (`0x45`) before accepting more data. A
+device-confirmed empty prefix requires revision zero, offset zero and the
+SHA-256 of the empty string. Only that offer permits restarting at zero during
+this exchange. An invalid offer or a second rejection ends the attempt.
+
+For the BLE-only device check, acknowledge a nonzero window, disconnect before
+the next window has been acknowledged, reconnect with a fresh nonce and request
+the same recording. Check the original upload ID and owner revision, successful
+authorization admission, and `0x22` at the acknowledged offset. Repeat with an
+expired authorization and verify that a successor cannot use the predecessor's
+checkpoint.
+
+To exercise a lost acknowledgement, capture the revision and offset in the
+device's `0x46` and in the phone's next command. For a nonzero offer, verify
+that the next command is `0x22` for the same transfer and exact offered values,
+then check for `0x45` and the final ciphertext digest. The existing signed
+receipt still governs deletion of the recording on the device.

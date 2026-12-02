@@ -10,6 +10,7 @@ final class UploadJournal {
     let importedPriorSHA256: String?
     let authorizationNonceSHA256: String?
     let recoveryNonceBase64: String?
+    var retainedAuthorizationRejected: Bool?
   }
   private let root: URL
   private let synchronize: (Int32) -> Int32
@@ -65,6 +66,17 @@ final class UploadJournal {
 
   func recoveryNonceBase64(_ input: UploadInput) throws -> String? {
     try read(input)?.recoveryNonceBase64
+  }
+
+  func retainedAuthorizationRejected(_ input: UploadInput) throws -> Bool {
+    try read(input)?.retainedAuthorizationRejected == true
+  }
+
+  func markRetainedAuthorizationRejected(_ input: UploadInput, entry: UploadJournalEntry) throws {
+    guard var record = try read(input), record.phase == "ready", record.entry == entry,
+          entry.sessionId != nil, record.recoveryNonceBase64 == nil else { throw UploadFailure.identityConflict }
+    record.retainedAuthorizationRejected = true
+    try persist(input, record: record)
   }
 
   private func read(_ input: UploadInput) throws -> Record? {
@@ -146,7 +158,8 @@ final class UploadJournal {
       entry: entry, importedPriorSHA256: imported,
       authorizationNonceSHA256: authorizationNonceSHA256 ??
         (previous?.entry?.sessionId == entry?.sessionId ? previous?.authorizationNonceSHA256 : nil),
-      recoveryNonceBase64: recoveryNonceBase64))
+      recoveryNonceBase64: recoveryNonceBase64,
+      retainedAuthorizationRejected: previous?.entry == entry ? previous?.retainedAuthorizationRejected : nil))
   }
 
   private func persist(_ input: UploadInput, record: Record) throws {

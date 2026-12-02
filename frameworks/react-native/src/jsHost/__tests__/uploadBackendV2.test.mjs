@@ -39,7 +39,7 @@ function fixture(handler, overrides = {}) {
   const core = createGeneratedJsCore();
   const journal = new Map();
   const calls = [], uploads = [], materials = new Map();
-  const nonceState = { value: '01'.repeat(16) };
+  const nonceState = { value: '01'.repeat(16), reads: 0 };
   const cleanup = { removals: 0, unregisters: 0 };
   const context = (operationId = 'upload-1', signal = new AbortController().signal) => ({ operationId,
     operation: 'EncryptedUploadV2', generation: '4', cancellationId: '1', requestId: '0', signal });
@@ -48,7 +48,7 @@ function fixture(handler, overrides = {}) {
   const options = { core, files, context, now: () => 1704067200000, wait: async () => {},
     persistence: { namespace: 'a:p:production', async load(key) { return structuredClone(journal.get(key) ?? null); },
       async save(key, value) { journal.set(key, structuredClone(value)); }, async remove(key) { cleanup.removals++; journal.delete(key); } },
-    requestCredentials: async () => 'fresh-app-token', readNonce: async () => nonceState.value,
+    requestCredentials: async () => 'fresh-app-token', readNonce: async () => { nonceState.reads++; return nonceState.value; },
     registerMaterial(operationId, material) { materials.set(operationId, material); return `material:${operationId}`; },
     unregisterMaterial(id) { cleanup.unregisters++; materials.delete(id.replace('material:', '')); },
     uploadFile: async (...args) => { uploads.push(args); },
@@ -218,9 +218,12 @@ test('exact authorization rejection rolls back uncertainty while other failures 
   }
 });
 
-for (const changedNonce of [false, true]) test(changedNonce
-  ? 'restoring a staged BLE checkpoint with a changed nonce selects the verified successor'
-  : 'restoring a staged BLE checkpoint with the same nonce keeps the original cloud session', async () => {
+for (const { name, rotated, offset, successor } of [
+  { name: 'same nonce and durable checkpoint', rotated: false, offset: 216, successor: false },
+  { name: 'rotated nonce and durable checkpoint', rotated: true, offset: 216, successor: false },
+  { name: 'rotated nonce before the first window', rotated: true, offset: 0, successor: true },
+  { name: 'rotated nonce without a checkpoint', rotated: true, offset: null, successor: true },
+]) test('restoring an interrupted BLE session: ' + name, async () => {
   const f = fixture((url, request) => {
     if (url.endsWith('/recover')) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
     if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
@@ -228,26 +231,102 @@ for (const changedNonce of [false, true]) test(changedNonce
     return baseHandler(url, request);
   });
   try {
+    f.nonceState.value = authorization.subarray(136, 152).toString('hex');
     await f.backend.prepare(JSON.stringify(input()));
     await f.backend.cancel('upload-1');
-    if (changedNonce) f.nonceState.value = '02'.repeat(16);
-    const checkpoint = { version: 1, uploadSessionId: SESSION, ownerRevision: 2, revision: 1,
-      nextCiphertextOffset: '216', prefixSha256: hex(ciphertext.subarray(0, 216)), highestContiguousSequence: 1,
+    if (rotated) f.nonceState.value = '02'.repeat(16);
+    const checkpoint = offset === null ? null : { version: 1, uploadSessionId: SESSION, ownerRevision: 2,
+      revision: offset > 0 ? 1 : 0, nextCiphertextOffset: String(offset),
+      prefixSha256: hex(ciphertext.subarray(0, offset)), highestContiguousSequence: offset > 0 ? 1 : null,
       transportSessionId: '7', sinkRegistrationId: 'sink', windowPackets: 16, dataPayloadBytes: 216 };
     const result = JSON.parse(await f.backend.prepare(JSON.stringify(input('upload-2', { checkpoint }))));
     assert.equal(result.recordingId, 'rec_1');
-    assert.equal(result.uploadSessionId, changedNonce ? SUCCESSOR : SESSION);
-    assert.equal(result.ownerRevision, changedNonce ? 3 : 2);
+    assert.equal(result.uploadSessionId, successor ? SUCCESSOR : SESSION);
+    assert.equal(result.ownerRevision, successor ? 3 : 2);
+    if (!successor) {
+      const material = f.materials.get('upload-2');
+      assert.deepEqual(Buffer.from(await material.authorization(f.context('upload-2'))), authorization);
+    }
     assert(f.calls.some(call => call.url.endsWith(SESSION) && call.request.method === 'GET'));
     assert.equal(f.calls.filter(call => call.url.endsWith('/recordings')).length, 1);
     assert.equal(f.calls.filter(call => call.url.endsWith('/sessions')).length, 1);
     const recover = f.calls.find(call => call.url.endsWith('/recover'));
-    if (changedNonce) assert.equal(JSON.parse(recover.request.body).reason, 'nonce_changed');
+    if (successor) assert.equal(JSON.parse(recover.request.body).reason, 'nonce_changed');
     else assert.equal(recover, undefined);
     assert.equal([...f.journal.values()][0].entry.sessionId, result.uploadSessionId);
     assert.equal([...f.journal.values()][0].recoveryNonceBase64, undefined);
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
+
+for (const nextAttempt of ['successor', 'owner changed', 'nonce reverted', 'published']) test(
+  'retained authorization expiry survives offline restart: ' + nextAttempt, async () => {
+    let offline = false, restarted = false;
+    const f = fixture((url, request) => {
+      if (offline) return response(url, 403, {});
+      if (url.endsWith('/recover') || url.endsWith(SUCCESSOR)) {
+        const renewed = Buffer.from(authorization);
+        renewed.fill(3, 136, 152);
+        return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3,
+          authorization_base64: renewed.toString('base64'), authorization_sha256: hex(renewed) }));
+      }
+      if (url.endsWith(SESSION)) {
+        const status = session();
+        if (restarted && nextAttempt === 'owner changed') status.owner_revision++;
+        if (restarted && nextAttempt === 'published') status.state = 'published';
+        return response(url, 200, status);
+      }
+      return baseHandler(url, request);
+    });
+    let backend = f.backend;
+    try {
+      const originalNonce = authorization.subarray(136, 152).toString('hex');
+      f.nonceState.value = originalNonce;
+      await backend.prepare(JSON.stringify(input()));
+      assert.equal(f.materials.get('upload-1').retainedAuthorizationExpired, undefined);
+      await backend.cancel('upload-1');
+      f.nonceState.value = '02'.repeat(16);
+      const checkpoint = { version: 1, uploadSessionId: SESSION, ownerRevision: 2, revision: 1,
+        nextCiphertextOffset: '216', prefixSha256: hex(ciphertext.subarray(0, 216)), highestContiguousSequence: 1,
+        transportSessionId: '7', sinkRegistrationId: 'sink', windowPackets: 16, dataPayloadBytes: 216 };
+      const select = id => backend.prepare(JSON.stringify(input(id, { checkpoint })));
+      const selection = JSON.parse(await select('retry'));
+      assert.equal(selection.uploadSessionId, SESSION);
+      const requests = f.calls.length, reads = f.nonceState.reads;
+      offline = true;
+      const material = f.materials.get('retry');
+      await material.retainedAuthorizationExpired(f.context('retry'));
+      await material.retainedAuthorizationExpired(f.context('retry'));
+      assert.equal(f.calls.length, requests);
+      assert.equal(f.nonceState.reads, reads);
+      const journal = () => [...f.journal.values()][0];
+      assert.equal(journal().entry.sessionId, SESSION);
+      assert.equal(journal().retainedAuthorizationExpired, true);
+      await backend.dispose();
+
+      backend = createJsEncryptedUploadV2Backend(f.options);
+      await assert.rejects(select('still-offline'), /BOTA_UPLOAD_HTTP_403/);
+      assert.equal(journal().retainedAuthorizationExpired, true);
+      await backend.dispose();
+
+      offline = false;
+      restarted = true;
+      backend = createJsEncryptedUploadV2Backend(f.options);
+      f.nonceState.value = nextAttempt === 'nonce reverted' ? originalNonce : '03'.repeat(16);
+      const retry = select('online');
+      if (nextAttempt !== 'successor') {
+        await assert.rejects(retry, { code: nextAttempt === 'owner changed' ? 'BOTA_UPLOAD_IDENTITY_CONFLICT' : 'BOTA_UPLOAD_EXPIRED' });
+        assert.equal(f.calls.some(call => call.url.endsWith('/recover')), false);
+        assert.equal(journal().retainedAuthorizationExpired, true);
+        return;
+      }
+      assert.equal(JSON.parse(await retry).uploadSessionId, SUCCESSOR);
+      const recovery = f.calls.filter(call => call.url.endsWith('/recover'));
+      assert.equal(recovery.length, 1);
+      assert.equal(JSON.parse(recovery[0].request.body).auth_nonce_base64, Buffer.alloc(16, 3).toString('base64'));
+      assert.equal(journal().entry.sessionId, SUCCESSOR);
+      assert.equal(journal().retainedAuthorizationExpired, undefined);
+    } finally { await backend.dispose(); f.core.dispose?.(); }
+  });
 
 test('wrong evidence, response redirect and namespace mutation never upload or remove a journal', async () => {
   const f = fixture(baseHandler);
