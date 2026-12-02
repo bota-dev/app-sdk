@@ -217,11 +217,7 @@ internal object SecureUUIDs {
     val ControlService: UUID = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_CONTROL)
     val DeviceCommand: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_DEVICE_COMMAND)
     val ProvisioningService: UUID = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_PROVISIONING)
-    // Known mismatch, kept unchanged: this is the manifest's CHAR_DEVICE_TOKEN; its
-    // CHAR_PROVISIONING_RESULT is B07A0003-0005. Changing it needs a physical device
-    // check; see the "provisioning-result: pending device check" exception in
-    // scripts/protocol-identifiers.test.mjs.
-    val ProvisioningResult: UUID = UUID.fromString("b07a0003-0002-1000-8000-00805f9b34fb")
+    val ProvisioningResult: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_PROVISIONING_RESULT)
     val DeviceSettings: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_DEVICE_SETTINGS)
 }
 

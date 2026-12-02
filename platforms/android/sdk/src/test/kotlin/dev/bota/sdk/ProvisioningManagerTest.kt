@@ -3,6 +3,7 @@ package dev.bota.sdk
 import dev.bota.sdk.internal.DeviceConnectionRegistry
 import dev.bota.sdk.internal.DeviceOperationCoordinator
 import dev.bota.sdk.internal.DeviceRuntime
+import dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers
 import dev.bota.sdk.internal.core.CoreCapabilities
 import dev.bota.sdk.internal.core.CoreCommand
 import dev.bota.sdk.internal.core.CoreField
@@ -450,7 +451,7 @@ internal object BotaSecureUUIDs {
     val TimeSync: UUID = UUID.fromString("b07a0002-0004-1000-8000-00805f9b34fb")
     val DeviceCommand: UUID = UUID.fromString("b07a0002-0005-1000-8000-00805f9b34fb")
     val ProvisioningService: UUID = UUID.fromString("b07a0003-0000-1000-8000-00805f9b34fb")
-    val ProvisioningResult: UUID = UUID.fromString("b07a0003-0002-1000-8000-00805f9b34fb")
+    val ProvisioningResult: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_PROVISIONING_RESULT)
     val PairingState: UUID = UUID.fromString("b07a0003-0001-1000-8000-00805f9b34fb")
     val ApiEndpoint: UUID = UUID.fromString("b07a0003-0003-1000-8000-00805f9b34fb")
     val DeviceSettings: UUID = UUID.fromString("b07a0003-0006-1000-8000-00805f9b34fb")

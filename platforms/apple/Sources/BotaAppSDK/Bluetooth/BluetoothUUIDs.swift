@@ -19,11 +19,7 @@ enum BotaBluetoothUUIDs {
     static let timeSync = ProtocolIdentifiers.CHAR_TIME_SYNC
     static let deviceCommand = ProtocolIdentifiers.CHAR_DEVICE_COMMAND
     static let pairingState = ProtocolIdentifiers.CHAR_PAIRING_STATE
-    // Known mismatch, kept unchanged: this is the manifest's CHAR_DEVICE_TOKEN; its
-    // CHAR_PROVISIONING_RESULT is B07A0003-0005. Changing it needs a physical device
-    // check; see the "provisioning-result: pending device check" exception in
-    // scripts/protocol-identifiers.test.mjs.
-    static let provisioningResult = "B07A0003-0002-1000-8000-00805F9B34FB"
+    static let provisioningResult = ProtocolIdentifiers.CHAR_PROVISIONING_RESULT
     static let apiEndpoint = ProtocolIdentifiers.CHAR_API_ENDPOINT
     static let deviceSettings = ProtocolIdentifiers.CHAR_DEVICE_SETTINGS
     static let recordingList = ProtocolIdentifiers.CHAR_RECORDING_LIST
