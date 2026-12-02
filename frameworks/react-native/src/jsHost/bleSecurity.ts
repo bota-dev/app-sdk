@@ -30,6 +30,15 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
     throw new Error('BLE security timeout must be between 1 and 120000 milliseconds');
   }
+  // The public serial endpoint, in 16-bit and Bluetooth base UUID form, from generated protocol metadata.
+  const publicSerialEndpoint = (() => {
+    const core = createGeneratedJsCore();
+    try {
+      const metadata = core.codec('protocolMetadata', {}) as Record<string, string>;
+      const forms = (uuid: string) => [uuid.toLowerCase(), `0000${uuid.toLowerCase()}-0000-1000-8000-00805f9b34fb`];
+      return { services: forms(metadata.SERVICE_DEVICE_INFO!), characteristics: forms(metadata.CHAR_SERIAL_NUMBER!) };
+    } finally { core.dispose(); }
+  })();
   type Link = { ready: boolean; cancelled: AbortController; listeners: Set<(error?: string) => void>; observer?: JsHostSubscription };
   const links = new Map<string, Link>();
   const current = (id: string | undefined, expected?: Link): Link => {
@@ -175,8 +184,8 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
       // The shared connection workflow verifies the public full serial before admission.
       const uuid = address.characteristicUuid.toLowerCase();
       const service = address.serviceUuid.toLowerCase();
-      const publicSerial = ['180a', '0000180a-0000-1000-8000-00805f9b34fb'].includes(service) &&
-        ['2a25', '00002a25-0000-1000-8000-00805f9b34fb'].includes(uuid);
+      const publicSerial = publicSerialEndpoint.services.includes(service) &&
+        publicSerialEndpoint.characteristics.includes(uuid);
       if (!publicSerial) admitted(address.peripheralId);
       const value = await base.read(address, context);
       current(address.peripheralId, link);

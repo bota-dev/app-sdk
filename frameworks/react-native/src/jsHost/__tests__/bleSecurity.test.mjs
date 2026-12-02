@@ -131,6 +131,22 @@ test('only the standard public serial endpoint is readable before security admis
   await assert.rejects(f.port.read({ ...f.address, characteristicUuid: '2a25' }, ctx));
   await assert.rejects(f.port.read(f.address, ctx));
 });
+test('the public serial endpoint from generated metadata equals the former hand-written UUIDs', async () => {
+  const core = loadSource('core.ts').createGeneratedJsCore();
+  let metadata;
+  try { metadata = core.codec('protocolMetadata', {}); } finally { core.dispose(); }
+  const forms = uuid => [uuid.toLowerCase(), `0000${uuid.toLowerCase()}-0000-1000-8000-00805f9b34fb`];
+  assert.deepEqual(forms(metadata.SERVICE_DEVICE_INFO), ['180a', '0000180a-0000-1000-8000-00805f9b34fb']);
+  assert.deepEqual(forms(metadata.CHAR_SERIAL_NUMBER), ['2a25', '00002a25-0000-1000-8000-00805f9b34fb']);
+  const f = fixture(), ctx = context(); await f.port.connect('device', ctx);
+  for (const serviceUuid of ['180a', '180A', '0000180a-0000-1000-8000-00805f9b34fb', '0000180A-0000-1000-8000-00805F9B34FB']) {
+    for (const characteristicUuid of ['2a25', '2A25', '00002a25-0000-1000-8000-00805f9b34fb', '00002A25-0000-1000-8000-00805F9B34FB']) {
+      await f.port.read({ ...f.address, serviceUuid, characteristicUuid }, ctx);
+    }
+  }
+  await assert.rejects(f.port.read({ ...f.address, serviceUuid: '180a', characteristicUuid: '2a24' }, ctx), { code: 'ble_security_required' });
+  await assert.rejects(f.port.read({ ...f.address, serviceUuid: '180f', characteristicUuid: '2a25' }, ctx), { code: 'ble_security_required' });
+});
 test('missing Android native bridge permits discovery but refuses connection before OS access', async () => {
   const f = fixture(), candidates = [];
   f.manager.startDeviceScan = (_services, _options, callback) => {
