@@ -302,12 +302,7 @@ pub fn decode_encrypted_upload_v2_signed_blob(
             let (kind, write_id) = decode_blob_prefix(&cursor)?;
             let total_length =
                 cursor.u16_le(protocol::ENCRYPTED_UPLOAD_V2_BLOB_BEGIN_TOTAL_LENGTH_OFFSET)?;
-            let expected = signed_document_length(kind, Operation::Decode)?;
-            require_declared_length(
-                usize::from(total_length),
-                expected,
-                "signed blob total length",
-            )?;
+            validate_blob_length(kind, total_length, Operation::Decode)?;
             Ok(EncryptedUploadV2SignedBlob::Begin {
                 kind,
                 write_id,
@@ -335,7 +330,7 @@ pub fn decode_encrypted_upload_v2_signed_blob(
                 1,
             )?;
             require_dynamic_exact(&cursor, expected)?;
-            let document_length = signed_document_length(kind, Operation::Decode)?;
+            let document_length = signed_document_limit(kind, Operation::Decode)?;
             let end = usize::from(offset)
                 .checked_add(length)
                 .ok_or_else(|| payload_too_large(Operation::Decode, "signed blob DATA range"))?;
@@ -385,10 +380,7 @@ pub fn encode_encrypted_upload_v2_signed_blob(
             total_length,
             ..
         } => {
-            let expected = signed_document_length(*kind, Operation::Encode)?;
-            if usize::from(*total_length) != expected {
-                return Err(invalid_encode("signed blob total length is not canonical"));
-            }
+            validate_blob_length(*kind, *total_length, Operation::Encode)?;
             (
                 protocol::ENCRYPTED_UPLOAD_V2_BLOB_BEGIN,
                 *kind,
@@ -402,7 +394,7 @@ pub fn encode_encrypted_upload_v2_signed_blob(
             offset,
             data,
         } => {
-            let document_length = signed_document_length(*kind, Operation::Encode)?;
+            let document_length = signed_document_limit(*kind, Operation::Encode)?;
             if data.is_empty() {
                 return Err(invalid_encode("signed blob DATA chunk must not be empty"));
             }
@@ -450,7 +442,7 @@ pub fn encode_encrypted_upload_v2_signed_blob(
             protocol::ENCRYPTED_UPLOAD_V2_BLOB_RESULT_FIXED_LENGTH,
         ),
     };
-    signed_document_length(kind, Operation::Encode)?;
+    signed_document_limit(kind, Operation::Encode)?;
     let mut bytes = vec![0_u8; length];
     bytes[protocol::ENCRYPTED_UPLOAD_V2_BLOB_BEGIN_CODE_OFFSET] = code;
     bytes[protocol::ENCRYPTED_UPLOAD_V2_BLOB_BEGIN_VERSION_OFFSET] =
@@ -522,10 +514,8 @@ impl SignedBlobAssemblerV2 {
         else {
             return Err(invalid_decode("signed blob assembly requires BEGIN"));
         };
-        let expected = signed_document_length(*kind, Operation::Decode)?;
-        if usize::from(*total_length) != expected {
-            return Err(invalid_decode("signed blob total length is not canonical"));
-        }
+        validate_blob_length(*kind, *total_length, Operation::Decode)?;
+        let expected = usize::from(*total_length);
         Ok(Self {
             kind: *kind,
             write_id: *write_id,
@@ -1899,7 +1889,7 @@ fn decode_blob_prefix(cursor: &Cursor<'_>) -> Result<(u8, u32), DeviceSdkError> 
         "signed blob version",
     )?;
     let kind = cursor.u8(protocol::ENCRYPTED_UPLOAD_V2_BLOB_BEGIN_KIND_OFFSET)?;
-    signed_document_length(kind, Operation::Decode)?;
+    signed_document_limit(kind, Operation::Decode)?;
     require_zero(
         cursor.slice(
             protocol::ENCRYPTED_UPLOAD_V2_BLOB_BEGIN_RESERVED_OFFSET,
@@ -1913,7 +1903,23 @@ fn decode_blob_prefix(cursor: &Cursor<'_>) -> Result<(u8, u32), DeviceSdkError> 
     ))
 }
 
-fn signed_document_length(kind: u8, operation: Operation) -> Result<usize, DeviceSdkError> {
+fn validate_blob_length(kind: u8, total: u16, operation: Operation) -> Result<(), DeviceSdkError> {
+    let limit = signed_document_limit(kind, operation)?;
+    if kind == protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND
+        && (1..=limit).contains(&usize::from(total))
+    {
+        return Ok(());
+    }
+    if operation == Operation::Decode {
+        require_declared_length(usize::from(total), limit, "signed blob total length")
+    } else if usize::from(total) == limit {
+        Ok(())
+    } else {
+        Err(invalid_encode("signed blob total length is not canonical"))
+    }
+}
+
+fn signed_document_limit(kind: u8, operation: Operation) -> Result<usize, DeviceSdkError> {
     match kind {
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_AUTHORIZATION => {
             Ok(protocol::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH)
@@ -1930,6 +1936,9 @@ fn signed_document_length(kind: u8, operation: Operation) -> Result<usize, Devic
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_AUTHORIZATION => Ok(864),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_RECEIPT => Ok(632),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_LOCAL_WIFI_CONTROL => Ok(509),
+        protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND => {
+            Ok(protocol::CLOUD_COMMAND_ENVELOPE_MAX_LENGTH)
+        }
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_COUNTRY_CONFIG => {
             Ok(protocol::COUNTRY_CONFIG_FIXED_LENGTH)
         }

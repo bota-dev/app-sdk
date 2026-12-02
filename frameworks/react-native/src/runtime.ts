@@ -1,4 +1,5 @@
 import { BotaJsHostError } from './jsHost/executor';
+export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 import { backgroundBleOwners, statusInterruptions } from './compatibility/runtime';

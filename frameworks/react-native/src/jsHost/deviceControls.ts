@@ -158,6 +158,8 @@ export class JsDeviceControls {
       return;
     }
     switch (operation) {
+      case 'deliverCloudCommandEnvelope':
+        return this.deliverCloudCommandEnvelope(args[1], connection, context);
       case 'applyCountryConfiguration':
         return this.applyCountryConfiguration(args[1], connection, context);
       case 'readStatus':
@@ -349,18 +351,42 @@ export class JsDeviceControls {
       throw controlError('protocol_error', context.operation);
     }
     const document = bytes(prepared.bytes!);
+    await this.transferControlBlob(document, prepared.blobKind, prepared.maximumBlobBytes, connection, context, 'country_configuration_unsupported');
+    return prepared.result!;
+  }
+
+  private async deliverCloudCommandEnvelope(value: unknown, connection: JsControlConnection, context: JsHostContext): Promise<void> {
+    const envelope = record(json(value));
+    const expiry = typeof envelope.expiresAt === 'string' ? Date.parse(envelope.expiresAt) : NaN;
+    if (envelope.profile !== 'command-grant-v1' || envelope.serialNumber !== connection.device.serialNumber ||
+        typeof envelope.commandId !== 'string' || !envelope.commandId.trim() ||
+        !Number.isFinite(expiry) || Date.now() >= expiry || typeof envelope.grantBlob !== 'string') {
+      throw controlError('invalid_input', context.operation);
+    }
+    const caps = record(await this.decodeRead('decodeEncryptedUploadV2Capabilities', 'SERVICE_BOTA_STORAGE',
+      'CHAR_STORAGE_TRANSFER_CAPABILITIES_V2', connection, context));
+    if (typeof caps.maximum_signed_blob_bytes !== 'number' || this.capacity(connection) < 64) {
+      throw controlError('unsupported_capability', context.operation);
+    }
+    const prepared = record(this.codec('prepareCloudCommandEnvelope', { grantBlob: envelope.grantBlob,
+      maximumBlobBytes: caps.maximum_signed_blob_bytes }));
+    if (typeof prepared.blobKind !== 'number' || Date.now() >= expiry) throw controlError('invalid_input', context.operation);
+    await this.transferControlBlob(bytes(prepared.bytes), prepared.blobKind, caps.maximum_signed_blob_bytes, connection, context, 'unsupported_capability');
+  }
+
+  private async transferControlBlob(document: Uint8Array, kind: number, limit: number, connection: JsControlConnection,
+    context: JsHostContext, unsupportedCode: string): Promise<void> {
     const exchange = new JsUploadContextExchange({ core: this.options.core, ports: this.options.ports,
-      peripheralId: connection.device.id, maximumWriteBytes: this.capacity(connection), maximumSignedBlobBytes: prepared.maximumBlobBytes,
+      peripheralId: connection.device.id, maximumWriteBytes: Math.min(this.capacity(connection), 512), maximumSignedBlobBytes: limit,
       gatt: this.options.gatt, checkOwner: owner => this.requireOwner(connection, owner),
       onCleanupFailure: (error, owner) => this.markCleanupFailure(error, owner) });
     try {
-      await exchange.sendSignedBlob(prepared.blobKind, document, context);
+      await exchange.sendSignedBlob(kind, document, context);
       this.requireOwner(connection, context);
-      return prepared.result!;
     } catch (error) {
       if (!this.ownershipUncertain && error && typeof error === 'object' && 'code' in error &&
           (error.code === 'characteristic_not_found' || error.code === 'service_not_found')) {
-        throw controlError('country_configuration_unsupported', context.operation);
+        throw controlError(unsupportedCode, context.operation);
       }
       throw error;
     } finally {

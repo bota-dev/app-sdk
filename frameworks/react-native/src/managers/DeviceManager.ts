@@ -1,3 +1,4 @@
+import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from '../countryConfiguration';
 import type { FindBindingProvider } from '../findDevice';
@@ -507,6 +508,12 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   async readRegulatoryCapabilities(device: ConnectedDevice): Promise<RegulatoryCapabilities> {
     this.requireConnected(device.id);
     return this.client.controls.readRegulatoryCapabilities(device);
+  }
+
+  /** Resolves after the matched signed-blob RESULT. Device execution is reported separately. */
+  async deliverCloudCommandEnvelope(device: ConnectedDevice, delivery: CloudCommandEnvelope): Promise<void> {
+    this.requireConnected(device.id);
+    await this.client.controls.deliverCloudCommandEnvelope(device, delivery);
   }
 
   async applyCountryConfiguration(device: ConnectedDevice, delivery: CountryConfigurationDelivery): Promise<CountryConfigurationResult> {

@@ -72,7 +72,7 @@ interface QueuedControl {
 }
 
 const controls = [
-  'applyCountryConfiguration',
+  'applyCountryConfiguration', 'deliverCloudCommandEnvelope',
   'readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration',
   'readStatus', 'isProvisioned', 'readPublicKey', 'readAuthNonce', 'setApiEndpoint',
   'deliverCertificate', 'deliverBackendPublicKey', 'writeGrant', 'syncTime',
