@@ -2,6 +2,7 @@ import { BotaJsHostError } from './jsHost/executor';
 export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
+import { grantControlLeases } from './managers/connectionAuthorization';
 import { backgroundBleOwners, statusInterruptions } from './compatibility/runtime';
 import { createBotaDeviceSDK, mapConnectedDevice } from './client';
 import type { BotaDeviceSDKClient } from './client';
@@ -163,6 +164,7 @@ export function createBotaReactNativeJsRuntime(
           return codecPolicy('planForegroundReconnect', { policy: reconnect, attempt, retryable }).retryMs as number | null;
         } } });
     setCompatibilityUploadPolicy(runtime.sdk.recordings, codecPolicy);
+    grantControlLeases.set(runtime.sdk, device.withCommandGrant);
     setCompatibilityBluetoothState(runtime.sdk, bluetoothState);
     const background = options.backgroundBle;
     if (background) {

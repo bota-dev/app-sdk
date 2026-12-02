@@ -1,3 +1,5 @@
+import { ConnectionAuthorization, grantControlLeases } from './connectionAuthorization';
+import type { AuthorizationAttempt, OwnedCommandControls } from './connectionAuthorization';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from '../countryConfiguration';
@@ -49,7 +51,7 @@ import { logger } from '../utils/logger';
 type Subscription = { remove(): void };
 
 export type RecordingGrantFetcher = (
-  nonce: string | null
+  nonce: string | null, signal?: AbortSignal
 ) => Promise<string>;
 
 export type RadioPriority = 'user' | 'background';
@@ -80,6 +82,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   private readonly client: BotaDeviceSDKClient;
   private readonly discoveredDevices = new Map<string, DiscoveredDevice>();
   private readonly connectedDevices = new Map<string, ConnectedDevice>();
+  private readonly authorizations = new WeakMap<ConnectedDevice, ConnectionAuthorization>();
   private readonly knownBleIds = new Map<string, string>();
   private readonly cache = new Map<string, CachedDeviceState>();
   private readonly cacheListeners = new Set<CacheListener>();
@@ -305,6 +308,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     const connected = this.requireConnected(device.id, device.serialNumber);
     this.disableAutoReconnect();
     this.userDisconnected = true;
+    this.authorizations.get(connected)?.close();
     this.emit('connectionStateChanged', device.id, 'disconnecting');
     try {
       await this.removeOwned(this.statusSubscriptions, device.id);
@@ -318,6 +322,9 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       await this.client.devices.disconnect();
     } catch (error) {
       this.userDisconnected = false;
+      if (this.connectedDevices.get(device.id) === connected) {
+        this.authorizations.get(connected)?.reopen();
+      }
       throw error;
     }
     this.connectedDevices.delete(device.id);
@@ -510,10 +517,30 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.client.controls.readRegulatoryCapabilities(device);
   }
 
+  /** Acquire and deliver an opaque cloud grant under the same nonce owner as manual recording. */
+  async relayCloudCommand(
+    device: ConnectedDevice,
+    fetchEnvelope: (nonce: string, signal: AbortSignal) => Promise<CloudCommandEnvelope>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const connected = this.requireConnected(device.id, device.serialNumber);
+    if (connected !== device) throw DeviceError.notConnected(device.id);
+    await this.withCommandGrant(connected, async (attempt, controls) => {
+      const nonce = await controls.nonce();
+      if (!nonce || !/^[0-9a-f]{32}$/i.test(nonce) || /^0+$/.test(nonce)) {
+        throw new DeviceError('Device returned an invalid authorization nonce', 'INVALID_NONCE', device.id);
+      }
+      const envelope = await attempt.fetch(() => fetchEnvelope(nonce, attempt.signal));
+      await attempt.submit(() => controls.relay(envelope));
+    }, signal);
+  }
+
   /** Resolves after the matched signed-blob RESULT. Device execution is reported separately. */
   async deliverCloudCommandEnvelope(device: ConnectedDevice, delivery: CloudCommandEnvelope): Promise<void> {
-    this.requireConnected(device.id);
-    await this.client.controls.deliverCloudCommandEnvelope(device, delivery);
+    const connected = this.requireConnected(device.id, device.serialNumber);
+    if (connected !== device) throw DeviceError.notConnected(device.id);
+    const envelope = { ...delivery };
+    await this.withCommandGrant(connected, (attempt, controls) => attempt.submit(() => controls.relay(envelope)));
   }
 
   async applyCountryConfiguration(device: ConnectedDevice, delivery: CountryConfigurationDelivery): Promise<CountryConfigurationResult> {
@@ -606,12 +633,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     grantOrFetcher: string | RecordingGrantFetcher,
     _options?: StartRecordingOptions
   ): Promise<{ success: boolean; error?: string }> {
-    this.requireConnected(device.id);
-    if (typeof grantOrFetcher === 'string') {
-      return this.runRecordingControl(device, grantOrFetcher, 'start');
-    }
-    const grantBlob = await this.fetchRecordingGrant(device, grantOrFetcher);
-    return this.runRecordingControl(device, grantBlob, 'start');
+    return this.recordingWithGrant(device, grantOrFetcher, 'start');
   }
 
   async requestStopRecording(
@@ -619,12 +641,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     grantOrFetcher: string | RecordingGrantFetcher,
     _options?: StopRecordingOptions
   ): Promise<{ success: boolean; error?: string }> {
-    this.requireConnected(device.id);
-    if (typeof grantOrFetcher === 'string') {
-      return this.runRecordingControl(device, grantOrFetcher, 'stop');
-    }
-    const grantBlob = await this.fetchRecordingGrant(device, grantOrFetcher);
-    return this.runRecordingControl(device, grantBlob, 'stop');
+    return this.recordingWithGrant(device, grantOrFetcher, 'stop');
   }
 
   async getRecordingState(device: ConnectedDevice): Promise<RecordingState> {
@@ -878,6 +895,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     for (const [deviceId] of this.recordingStateSubscriptions) {
       void this.removeOwned(this.recordingStateSubscriptions, deviceId);
     }
+    for (const connected of this.connectedDevices.values()) this.authorizations.get(connected)?.close();
     this.connectedDevices.clear();
     this.recordingStateCache.clear();
     this.recordingStatePending.clear();
@@ -888,7 +906,10 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   }
 
   private rememberConnected(device: ConnectedDevice): void {
-    if (this.connectedDevices.get(device.id) !== device) {
+    const previous = this.connectedDevices.get(device.id);
+    if (previous !== device) {
+      if (previous) this.authorizations.get(previous)?.close();
+      this.authorizations.set(device, new ConnectionAuthorization(device.id));
       this.recordingStateCache.delete(device.id);
       this.recordingStatePending.delete(device.id);
     }
@@ -940,6 +961,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   private handleNativeDisconnection(error?: Error): void {
     if (this.destroyed || this.userDisconnected) return;
     for (const device of this.connectedDevices.values()) {
+      this.authorizations.get(device)?.close();
       this.connectedDevices.delete(device.id);
       this.recordingStateCache.delete(device.id);
       this.recordingStatePending.delete(device.id);
@@ -991,6 +1013,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         if (controller.signal.aborted || this.connectedDevices.get(device.id) !== connected) throw DeviceError.notConnected(device.id);
       } catch (error) {
         if (this.connectedDevices.get(device.id) === connected) {
+          this.authorizations.get(connected)?.close();
           this.connectedDevices.delete(device.id);
           await this.removeOwned(this.statusSubscriptions, device.id);
           await this.client.devices.disconnect();
@@ -1068,24 +1091,50 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return device;
   }
 
-  private async fetchRecordingGrant(
-    device: ConnectedDevice,
-    fetcher: RecordingGrantFetcher
-  ): Promise<string> {
-    const nonce = await this.readAuthNonce(device).catch(() => null);
-    return fetcher(nonce);
+  private authorization(device: ConnectedDevice): ConnectionAuthorization {
+    const connected = this.requireConnected(device.id, device.serialNumber);
+    const authorization = this.authorizations.get(connected);
+    if (!authorization) throw DeviceError.notConnected(device.id);
+    return authorization;
   }
 
-  private async runRecordingControl(
+  private withCommandGrant<T>(
+    connected: ConnectedDevice, work: (attempt: AuthorizationAttempt, controls: OwnedCommandControls) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    return this.authorization(connected).run(attempt => {
+      const lease = grantControlLeases.get(this.client);
+      if (lease) return lease(connected, attempt, controls => work(attempt, controls));
+      // Preserve manual operations on older native adapters without a compound GATT lease.
+      const controls = this.client.controls;
+      return work(attempt, {
+        nonce: () => controls.readAuthNonce(connected),
+        record: (action, grant) => action === 'start'
+          ? controls.requestStartRecording(connected, grant) : controls.requestStopRecording(connected, grant),
+        relay: envelope => controls.deliverCloudCommandEnvelope(connected, envelope),
+      });
+    }, signal);
+  }
+
+  private recordingWithGrant(
     device: ConnectedDevice,
-    grantBlob: string,
+    grantOrFetcher: string | RecordingGrantFetcher,
     command: 'start' | 'stop'
   ): Promise<{ success: boolean; error?: string }> {
     const connected = this.requireConnected(device.id, device.serialNumber);
-    const operation = command === 'start'
-      ? this.client.controls.requestStartRecording(device, grantBlob)
-      : this.client.controls.requestStopRecording(device, grantBlob);
-    // The firmware result settles the command. A status read only refreshes the cache.
+    // Legacy callers may supply an equivalent descriptor. A known retired handle
+    // must never authorize a write to a replacement physical link with the same ID.
+    if (device !== connected && this.authorizations.has(device)) throw DeviceError.notConnected(device.id);
+    const operation = this.withCommandGrant(connected, async (attempt, controls) => {
+      let grantBlob: string;
+      if (typeof grantOrFetcher === 'string') grantBlob = grantOrFetcher;
+      else {
+        const nonce = await controls.nonce().catch(() => null);
+        grantBlob = await attempt.fetch(() => grantOrFetcher(nonce, attempt.signal));
+      }
+      return attempt.submit(() => controls.record(command, grantBlob));
+    });
+    // Register immediately so reads started alongside the command observe its result.
     void this.refreshRecordingState(connected, operation.then(result => result.success));
     return operation;
   }

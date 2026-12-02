@@ -1746,13 +1746,20 @@ async function cloudRelayFixture(t, mtu = 67) {
   f.ports.ble.subscribe = async (address, notify, ...args) => {
     if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) return subscribe(address, notify, ...args);
     callback = notify;
-    return { async remove() { callback = undefined; } };
+    return { async remove() {
+      if (state.removeGate) { state.removeGate.enter(); await state.removeGate.pending; }
+      callback = undefined;
+    } };
   };
   const write = f.ports.ble.write;
   f.ports.ble.write = async (address, bytes, ...args) => {
     if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) return write(address, bytes, ...args);
     assert.equal(address.serviceUuid, f.metadata.SERVICE_BOTA_STORAGE);
     frames.push(Buffer.from(bytes));
+    if (bytes[0] === 0x60 && state.beginGate) {
+      state.beginGate.enter();
+      await state.beginGate.pending;
+    }
     if (bytes[0] === 0x62) {
       const result = Buffer.alloc(10);
       Buffer.from(bytes).copy(result);
@@ -1771,8 +1778,77 @@ async function cloudRelayFixture(t, mtu = 67) {
   const delivery = { profile: vector.grant.profile, commandId: vector.grant.command_id, serialNumber: device.serialNumber,
     expiresAt: new Date(Date.now() + 300_000).toISOString(), grantBlob: vector.grant.grant_blob };
   const deliver = (value = delivery) => runtime.client.devices.deliverCloudCommandEnvelope(device, value);
-  return { f, device, manager: runtime.client.devices, frames, state, vector, delivery, deliver, capabilities };
+  const readLowLevelNonce = () => runtime.sdk.controls.readAuthNonce(device);
+  const nonceReads = () => f.calls.filter(([operation, address]) =>
+    operation === 'read' && address.characteristicUuid === f.metadata.CHAR_AUTH_NONCE).length;
+  return { f, device, manager: runtime.client.devices, frames, state, vector, delivery, deliver, capabilities,
+    readLowLevelNonce, nonceReads };
 }
+
+test('runtime keeps a competing low-level nonce read outside grant issuance and signed RESULT', { timeout: 5000 }, async t => {
+  const { f, manager, device, delivery, state, frames, vector, readLowLevelNonce, nonceReads } = await cloudRelayFixture(t);
+  const grant = f.gate();
+  state.removeGate = f.gate();
+  const relay = manager.relayCloudCommand(device, async nonce => {
+    assert.equal(nonce, vector.nonceHex);
+    grant.enter();
+    await grant.pending;
+    return delivery;
+  });
+  try {
+    await grant.entered;
+    const low = readLowLevelNonce();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nonceReads(), 1);
+    assert.equal(frames.length, 0);
+    grant.release();
+    await state.removeGate.entered;
+    assert.equal(nonceReads(), 1);
+    state.removeGate.release();
+    assert.equal(await low, vector.nonceHex);
+    await relay;
+    assert.equal(nonceReads(), 2);
+    assert.equal(frames.at(-1)[0], 0x62);
+  } finally {
+    grant.release();
+    state.removeGate.release();
+    await relay.catch(() => {});
+  }
+});
+
+test('runtime drains cancelled signed BEGIN and removes its subscription before a new nonce read', { timeout: 5000 }, async t => {
+  const { f, manager, device, delivery, state, frames, vector, readLowLevelNonce, nonceReads } = await cloudRelayFixture(t);
+  state.beginGate = f.gate();
+  state.removeGate = f.gate();
+  const controller = new AbortController();
+  const relay = manager.relayCloudCommand(device, async () => delivery, controller.signal);
+  const cancelled = assert.rejects(relay);
+  try {
+    await state.beginGate.entered;
+    controller.abort();
+    await cancelled;
+    await assert.rejects(readLowLevelNonce(), { code: 'operation_in_progress' });
+    const next = manager.relayCloudCommand(device, async nonce => {
+      assert.equal(nonce, vector.nonceHex);
+      return delivery;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nonceReads(), 1);
+    assert.deepEqual(frames.map(frame => frame[0]), [0x60]);
+    state.beginGate.release();
+    await state.removeGate.entered;
+    assert.equal(nonceReads(), 1);
+    assert.ok(frames.every(frame => frame[0] === 0x60 || frame[0] === 0x63));
+    state.removeGate.release();
+    await next;
+    assert.equal(nonceReads(), 2);
+    assert.equal(frames.filter(frame => frame[0] === 0x60).length, 2);
+    assert.equal(frames.filter(frame => frame[0] === 0x62).length, 1);
+  } finally {
+    state.beginGate.release();
+    state.removeGate.release();
+  }
+});
 
 test('managed cloud relay preserves exact opaque bytes on signed-blob frames and never writes a manual command', async t => {
   const { f, device, manager, frames, vector, delivery, deliver } = await cloudRelayFixture(t);
