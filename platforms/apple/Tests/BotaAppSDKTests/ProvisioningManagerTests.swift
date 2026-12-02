@@ -151,7 +151,7 @@ final class ProvisioningManagerTests: XCTestCase {
         await manager.attach(await secureRuntime(runner: runner, recorder: recorder))
         await recorder.setNotifications(
             [Data([0])],
-            for: BotaBluetoothUUIDs.provisioningResult
+            for: ProtocolIdentifiers.CHAR_PROVISIONING_RESULT
         )
 
         let result = try await manager.deprovision(
@@ -169,8 +169,8 @@ final class ProvisioningManagerTests: XCTestCase {
         XCTAssertFalse(writes.contains { $0.data == Data([6]) })
         let subscribed = await recorder.subscribedCharacteristics
         let unsubscribed = await recorder.unsubscribedCharacteristics
-        XCTAssertEqual(subscribed, [BotaBluetoothUUIDs.provisioningResult])
-        XCTAssertEqual(unsubscribed, [BotaBluetoothUUIDs.provisioningResult])
+        XCTAssertEqual(subscribed, [ProtocolIdentifiers.CHAR_PROVISIONING_RESULT])
+        XCTAssertEqual(unsubscribed, [ProtocolIdentifiers.CHAR_PROVISIONING_RESULT])
         let commands = await runner.commands
         XCTAssertTrue(commands.isEmpty)
     }
@@ -182,7 +182,7 @@ final class ProvisioningManagerTests: XCTestCase {
         await manager.attach(await secureRuntime(runner: runner, recorder: recorder))
         await recorder.setNotifications(
             [Data([1])],
-            for: BotaBluetoothUUIDs.provisioningResult
+            for: ProtocolIdentifiers.CHAR_PROVISIONING_RESULT
         )
 
         let result = try await manager.deprovision(
