@@ -1,44 +1,48 @@
 enum BotaBluetoothUUIDs {
-    static let deviceInformationService = "180A"
-    static let firmwareRevision = "2A26"
-    static let batteryService = "180F"
-    static let audioService = "B07A0001-0000-1000-8000-00805F9B34FB"
-    static let controlService = "B07A0002-0000-1000-8000-00805F9B34FB"
-    static let provisioningService = "B07A0003-0000-1000-8000-00805F9B34FB"
-    static let storageService = "B07A0004-0000-1000-8000-00805F9B34FB"
-    static let uploadExtensionsService = "B07A000D-0000-1000-8000-00805F9B34FB"
-    static let storageTransferCapabilitiesExtended = "B07A000D-0001-1000-8000-00805F9B34FB"
-    static let authService = "B07A0005-0000-1000-8000-00805F9B34FB"
-    static let wifiService = "B07A0006-0000-1000-8000-00805F9B34FB"
-    static let diagnosticsService = "B07A0007-0000-1000-8000-00805F9B34FB"
-    static let credentialService = "B07A000A-0000-1000-8000-00805F9B34FB"
+    static let deviceInformationService = ProtocolIdentifiers.SERVICE_DEVICE_INFO
+    static let firmwareRevision = ProtocolIdentifiers.CHAR_FIRMWARE_REVISION
+    static let batteryService = ProtocolIdentifiers.SERVICE_BATTERY
+    static let audioService = ProtocolIdentifiers.SERVICE_BOTA_AUDIO
+    static let controlService = ProtocolIdentifiers.SERVICE_BOTA_CONTROL
+    static let provisioningService = ProtocolIdentifiers.SERVICE_BOTA_PROVISIONING
+    static let storageService = ProtocolIdentifiers.SERVICE_BOTA_STORAGE
+    static let uploadExtensionsService = ProtocolIdentifiers.SERVICE_BOTA_UPLOAD_EXTENSIONS
+    static let storageTransferCapabilitiesExtended = ProtocolIdentifiers.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT
+    static let authService = ProtocolIdentifiers.SERVICE_BOTA_AUTH
+    static let wifiService = ProtocolIdentifiers.SERVICE_BOTA_WIFI_CONFIG
+    static let diagnosticsService = ProtocolIdentifiers.SERVICE_BOTA_DIAGNOSTICS
+    static let credentialService = ProtocolIdentifiers.SERVICE_BOTA_CREDENTIAL
 
-    static let deviceStatus = "B07A0002-0001-1000-8000-00805F9B34FB"
-    static let recordingControl = "B07A0002-0002-1000-8000-00805F9B34FB"
-    static let recordingStatus = "B07A0002-0003-1000-8000-00805F9B34FB"
-    static let timeSync = "B07A0002-0004-1000-8000-00805F9B34FB"
-    static let deviceCommand = "B07A0002-0005-1000-8000-00805F9B34FB"
-    static let pairingState = "B07A0003-0001-1000-8000-00805F9B34FB"
+    static let deviceStatus = ProtocolIdentifiers.CHAR_DEVICE_STATUS
+    static let recordingControl = ProtocolIdentifiers.CHAR_RECORDING_CONTROL
+    static let recordingStatus = ProtocolIdentifiers.CHAR_RECORDING_STATUS
+    static let timeSync = ProtocolIdentifiers.CHAR_TIME_SYNC
+    static let deviceCommand = ProtocolIdentifiers.CHAR_DEVICE_COMMAND
+    static let pairingState = ProtocolIdentifiers.CHAR_PAIRING_STATE
+    // Known mismatch, kept unchanged: this is the manifest's CHAR_DEVICE_TOKEN; its
+    // CHAR_PROVISIONING_RESULT is B07A0003-0005. Changing it needs a physical device
+    // check; see the "provisioning-result: pending device check" exception in
+    // scripts/protocol-identifiers.test.mjs.
     static let provisioningResult = "B07A0003-0002-1000-8000-00805F9B34FB"
-    static let apiEndpoint = "B07A0003-0003-1000-8000-00805F9B34FB"
-    static let deviceSettings = "B07A0003-0006-1000-8000-00805F9B34FB"
-    static let recordingList = "B07A0004-0002-1000-8000-00805F9B34FB"
-    static let transferControl = "B07A0004-0004-1000-8000-00805F9B34FB"
-    static let storageTransferCapabilitiesV2 = "B07A0004-0006-1000-8000-00805F9B34FB"
-    static let transferSignedBlobV2 = "B07A0004-0007-1000-8000-00805F9B34FB"
-    static let transferControlV2 = "B07A0004-0008-1000-8000-00805F9B34FB"
-    static let recordingTransferV2 = "B07A0004-0009-1000-8000-00805F9B34FB"
-    static let transferStatusV2 = "B07A0004-000A-1000-8000-00805F9B34FB"
-    static let recordingListV2 = "B07A0004-000B-1000-8000-00805F9B34FB"
-    static let uploadContextV2 = "B07A0004-000C-1000-8000-00805F9B34FB"
-    static let devicePublicKey = "B07A0005-0001-1000-8000-00805F9B34FB"
-    static let authNonce = "B07A0005-0002-1000-8000-00805F9B34FB"
-    static let backendPublicKey = "B07A0005-0003-1000-8000-00805F9B34FB"
-    static let deviceCertificate = "B07A0005-0004-1000-8000-00805F9B34FB"
-    static let wifiGrant = "B07A0006-0001-1000-8000-00805F9B34FB"
-    static let wifiCredential = "B07A0006-0002-1000-8000-00805F9B34FB"
-    static let wifiStatus = "B07A0006-0003-1000-8000-00805F9B34FB"
-    static let wifiScan = "B07A0006-0004-1000-8000-00805F9B34FB"
+    static let apiEndpoint = ProtocolIdentifiers.CHAR_API_ENDPOINT
+    static let deviceSettings = ProtocolIdentifiers.CHAR_DEVICE_SETTINGS
+    static let recordingList = ProtocolIdentifiers.CHAR_RECORDING_LIST
+    static let transferControl = ProtocolIdentifiers.CHAR_TRANSFER_CONTROL
+    static let storageTransferCapabilitiesV2 = ProtocolIdentifiers.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2
+    static let transferSignedBlobV2 = ProtocolIdentifiers.CHAR_TRANSFER_SIGNED_BLOB_V2
+    static let transferControlV2 = ProtocolIdentifiers.CHAR_TRANSFER_CONTROL_V2
+    static let recordingTransferV2 = ProtocolIdentifiers.CHAR_RECORDING_TRANSFER_V2
+    static let transferStatusV2 = ProtocolIdentifiers.CHAR_TRANSFER_STATUS_V2
+    static let recordingListV2 = ProtocolIdentifiers.CHAR_RECORDING_LIST_V2
+    static let uploadContextV2 = ProtocolIdentifiers.CHAR_UPLOAD_CONTEXT_V2
+    static let devicePublicKey = ProtocolIdentifiers.CHAR_PK_D
+    static let authNonce = ProtocolIdentifiers.CHAR_AUTH_NONCE
+    static let backendPublicKey = ProtocolIdentifiers.CHAR_BACKEND_PUBKEY
+    static let deviceCertificate = ProtocolIdentifiers.CHAR_DEVICE_CERT
+    static let wifiGrant = ProtocolIdentifiers.CHAR_WIFI_GRANT
+    static let wifiCredential = ProtocolIdentifiers.CHAR_WIFI_CREDENTIAL
+    static let wifiStatus = ProtocolIdentifiers.CHAR_WIFI_STATUS
+    static let wifiScan = ProtocolIdentifiers.CHAR_WIFI_SCAN
 
     static let botaServices = [
         audioService,

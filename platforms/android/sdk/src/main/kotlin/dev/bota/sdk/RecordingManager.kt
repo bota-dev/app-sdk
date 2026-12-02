@@ -1,6 +1,7 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.StreamingOperationState
+import dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers
 import dev.bota.sdk.internal.cancelled
 import dev.bota.sdk.internal.core.CoreCommand
 import dev.bota.sdk.internal.core.CoreNotificationKind
@@ -705,7 +706,7 @@ private fun dev.bota.sdk.internal.core.CoreNotification.transferProgress(
 )
 
 private object RecordingUUIDs {
-    val StorageService: UUID = UUID.fromString("b07a0004-0000-1000-8000-00805f9b34fb")
-    val RecordingList: UUID = UUID.fromString("b07a0004-0002-1000-8000-00805f9b34fb")
-    val TransferControl: UUID = UUID.fromString("b07a0004-0004-1000-8000-00805f9b34fb")
+    val StorageService: UUID = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_STORAGE)
+    val RecordingList: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_RECORDING_LIST)
+    val TransferControl: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_TRANSFER_CONTROL)
 }

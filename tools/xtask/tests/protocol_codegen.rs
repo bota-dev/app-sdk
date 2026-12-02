@@ -13,6 +13,15 @@ fn generated_protocol_constants_are_current() {
 }
 
 #[test]
+fn generated_platform_protocol_identifiers_are_current() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (path, generated) in xtask::protocol::generated_files(&root).unwrap() {
+        let checked_in = fs::read_to_string(root.join(path)).unwrap_or_default();
+        assert_eq!(generated, checked_in, "{path} is stale");
+    }
+}
+
+#[test]
 fn generated_encrypted_upload_v2_contract_is_complete() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let generated = xtask::protocol::generated_content(&root).unwrap();
