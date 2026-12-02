@@ -102,9 +102,9 @@ public actor DeviceLogManager {
         }
     }
 
-    private static let service = "b07a0007-0000-1000-8000-00805f9b34fb"
-    private static let control = "b07a0007-0001-1000-8000-00805f9b34fb"
-    private static let data = "b07a0007-0002-1000-8000-00805f9b34fb"
+    private static let service = ProtocolIdentifiers.SERVICE_BOTA_DIAGNOSTICS.lowercased()
+    private static let control = ProtocolIdentifiers.CHAR_DEVICE_LOG_CONTROL.lowercased()
+    private static let data = ProtocolIdentifiers.CHAR_DEVICE_LOG_DATA.lowercased()
 
     private static func readDiagnostics(_ device: ConnectedDevice, runtime: DeviceRuntime) async throws -> DeviceDiagnosticsBatch {
         let generation = try await runtime.connection.generation(for: device)

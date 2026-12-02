@@ -2,6 +2,7 @@
 
 package com.bota.sdk
 
+import dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
@@ -59,13 +60,13 @@ public class UnimplementedBluetoothTransport : BluetoothTransport {
 
 @Deprecated("Raw protocol helpers moved to the Rust core", ReplaceWith("BotaDeviceClient", "dev.bota.sdk.BotaDeviceClient"))
 public object BotaProtocol {
-    public const val serviceBotaControl: String = "B07A0002-0000-1000-8000-00805F9B34FB"
-    public const val serviceBotaProvisioning: String = "B07A0003-0000-1000-8000-00805F9B34FB"
-    public const val serviceBotaStorage: String = "B07A0004-0000-1000-8000-00805F9B34FB"
-    public const val serviceBotaAuth: String = "B07A0005-0000-1000-8000-00805F9B34FB"
-    public const val serviceBotaWifiConfig: String = "B07A0006-0000-1000-8000-00805F9B34FB"
-    public const val charDeviceStatus: String = "B07A0002-0001-1000-8000-00805F9B34FB"
-    public const val charTransferControl: String = "B07A0004-0004-1000-8000-00805F9B34FB"
+    public const val serviceBotaControl: String = ProtocolIdentifiers.SERVICE_BOTA_CONTROL
+    public const val serviceBotaProvisioning: String = ProtocolIdentifiers.SERVICE_BOTA_PROVISIONING
+    public const val serviceBotaStorage: String = ProtocolIdentifiers.SERVICE_BOTA_STORAGE
+    public const val serviceBotaAuth: String = ProtocolIdentifiers.SERVICE_BOTA_AUTH
+    public const val serviceBotaWifiConfig: String = ProtocolIdentifiers.SERVICE_BOTA_WIFI_CONFIG
+    public const val charDeviceStatus: String = ProtocolIdentifiers.CHAR_DEVICE_STATUS
+    public const val charTransferControl: String = ProtocolIdentifiers.CHAR_TRANSFER_CONTROL
 
     public fun parseDeviceStatus(data: ByteArray): DeviceStatus = unsupported(data)
     public fun parseRecordingEntry(data: ByteArray): DeviceRecording = unsupported(data)

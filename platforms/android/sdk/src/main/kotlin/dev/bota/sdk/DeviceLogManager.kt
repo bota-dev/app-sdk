@@ -1,6 +1,7 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.DeviceRuntime
+import dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers
 import dev.bota.sdk.internal.cancelled
 import dev.bota.sdk.internal.core.CoreCommand
 import dev.bota.sdk.internal.core.CoreNotificationKind
@@ -175,9 +176,9 @@ public class DeviceLogManager internal constructor(
     }
 
     private companion object {
-        val Service: UUID = UUID.fromString("b07a0007-0000-1000-8000-00805f9b34fb")
-        val Control: UUID = UUID.fromString("b07a0007-0001-1000-8000-00805f9b34fb")
-        val Data: UUID = UUID.fromString("b07a0007-0002-1000-8000-00805f9b34fb")
+        val Service: UUID = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_DIAGNOSTICS)
+        val Control: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_DEVICE_LOG_CONTROL)
+        val Data: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_DEVICE_LOG_DATA)
 
         fun failure(code: BotaErrorCode, detail: String) = BotaSDKError.Core(
             code, BotaOperation.ReadDeviceLogs, retryable = false, protocolStatus = null, detail = detail,

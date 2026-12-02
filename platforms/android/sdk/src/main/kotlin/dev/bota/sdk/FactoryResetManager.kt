@@ -2,6 +2,7 @@ package dev.bota.sdk
 
 import dev.bota.sdk.internal.DeviceRuntime
 import dev.bota.sdk.internal.awaitWorkflowCompletion
+import dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers
 import dev.bota.sdk.internal.core.CoreCommand
 import dev.bota.sdk.internal.runCleanupActions
 import dev.bota.sdk.internal.runCleanupAfter
@@ -213,11 +214,15 @@ private fun dev.bota.sdk.internal.host.PersistedFactoryResetResult.toPublicPersi
 }
 
 internal object SecureUUIDs {
-    val ControlService: UUID = UUID.fromString("b07a0002-0000-1000-8000-00805f9b34fb")
-    val DeviceCommand: UUID = UUID.fromString("b07a0002-0005-1000-8000-00805f9b34fb")
-    val ProvisioningService: UUID = UUID.fromString("b07a0003-0000-1000-8000-00805f9b34fb")
+    val ControlService: UUID = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_CONTROL)
+    val DeviceCommand: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_DEVICE_COMMAND)
+    val ProvisioningService: UUID = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_PROVISIONING)
+    // Known mismatch, kept unchanged: this is the manifest's CHAR_DEVICE_TOKEN; its
+    // CHAR_PROVISIONING_RESULT is B07A0003-0005. Changing it needs a physical device
+    // check; see the "provisioning-result: pending device check" exception in
+    // scripts/protocol-identifiers.test.mjs.
     val ProvisioningResult: UUID = UUID.fromString("b07a0003-0002-1000-8000-00805f9b34fb")
-    val DeviceSettings: UUID = UUID.fromString("b07a0003-0006-1000-8000-00805f9b34fb")
+    val DeviceSettings: UUID = UUID.fromString(ProtocolIdentifiers.CHAR_DEVICE_SETTINGS)
 }
 
 private fun requireIdentifier(value: String, label: String) {

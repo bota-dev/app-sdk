@@ -849,8 +849,12 @@ dirty checkouts unless the audit flag is supplied. The narrower
 Stable wire facts such as service UUIDs, characteristic UUIDs, opcodes, packet
 types, field layouts, and size limits live in
 `protocol/manifest/device-protocol.yaml`. Rust constants are generated into
-`core/device-sdk-core/src/generated/protocol.rs`; edit the manifest and run
-`cargo xtask protocol generate` rather than editing generated code.
+`core/device-sdk-core/src/generated/protocol.rs`, and the GATT service and
+characteristic UUIDs into `ProtocolIdentifiers` for the Android and Apple SDKs
+and `frameworks/web/src/protocolIdentifiers.ts` for the Web SDK; edit the
+manifest and run `cargo xtask protocol generate` rather than editing generated
+code. `scripts/protocol-identifiers.test.mjs` fails when Android, Apple or Web
+source copies one of those UUIDs by hand.
 
 Verified feature coverage and known gaps are recorded in
 `protocol/compatibility/firmware-compatibility.json`. A feature is marked
