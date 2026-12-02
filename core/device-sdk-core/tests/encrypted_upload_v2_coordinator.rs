@@ -264,6 +264,190 @@ fn matching_checkpoint_truncates_unproved_tail_and_resume_rejection_restarts_onl
     assert_eq!(coordinator.status(), EncryptedUploadV2BatchStatus::Running);
 }
 
+fn start_with_checkpoint(value: EncryptedUploadV2Checkpoint) -> EncryptedUploadV2BatchCoordinator {
+    let mut coordinator = EncryptedUploadV2BatchCoordinator::new(request()).unwrap();
+    coordinator.start().unwrap();
+    assert_eq!(
+        coordinator
+            .dispatch(EncryptedUploadV2BatchEvent::CheckpointLoaded(Some(
+                value.clone()
+            )))
+            .unwrap(),
+        vec![EncryptedUploadV2Action::TruncateSink {
+            next_ciphertext_offset: value.next_ciphertext_offset
+        }]
+    );
+    coordinator
+        .dispatch(EncryptedUploadV2BatchEvent::SinkTruncated)
+        .unwrap();
+    let fresh = value.next_ciphertext_offset == 0;
+    assert_eq!(
+        coordinator
+            .dispatch(EncryptedUploadV2BatchEvent::SessionPrepared {
+                authorization_sha256: [0x66; 32]
+            })
+            .unwrap(),
+        vec![EncryptedUploadV2Action::StartTransfer {
+            checkpoint: (!fresh).then_some(value),
+            authorization_sha256: [0x66; 32]
+        }]
+    );
+    coordinator
+}
+
+#[test]
+fn proved_lower_checkpoint_is_saved_then_truncated_and_retried_once() {
+    let mut lower = checkpoint();
+    lower.checkpoint_revision = 2;
+    lower.next_ciphertext_offset = 64;
+    let mut empty = lower.clone();
+    empty.checkpoint_revision = 0;
+    empty.next_ciphertext_offset = 0;
+    empty.prefix_sha256 =
+        bota_device_sdk_core::protocol::EncryptedUploadV2ReceiverCheckpoint::initial()
+            .prefix_sha256;
+    for point in [lower, empty] {
+        let mut coordinator = start_with_checkpoint(checkpoint());
+        assert_eq!(
+            coordinator
+                .dispatch(EncryptedUploadV2BatchEvent::ResumeReconciled {
+                    checkpoint: point.clone()
+                })
+                .unwrap(),
+            vec![EncryptedUploadV2Action::SaveCheckpoint {
+                checkpoint: point.clone()
+            }]
+        );
+        assert_eq!(
+            coordinator
+                .dispatch(EncryptedUploadV2BatchEvent::CheckpointSaved)
+                .unwrap(),
+            vec![EncryptedUploadV2Action::TruncateSink {
+                next_ciphertext_offset: point.next_ciphertext_offset
+            }]
+        );
+        assert_eq!(
+            coordinator
+                .dispatch(EncryptedUploadV2BatchEvent::SinkTruncated)
+                .unwrap(),
+            vec![EncryptedUploadV2Action::StartTransfer {
+                checkpoint: (point.next_ciphertext_offset > 0).then_some(point.clone()),
+                authorization_sha256: [0x66; 32]
+            }]
+        );
+        // A process restart between durable save, truncation and opening uses the
+        // saved lower point. The proved empty journal opens at zero with START.
+        start_with_checkpoint(point.clone());
+        let actions = coordinator
+            .dispatch(EncryptedUploadV2BatchEvent::ResumeReconciled { checkpoint: point })
+            .unwrap();
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                EncryptedUploadV2Action::AbortV2,
+                EncryptedUploadV2Action::RetainRecording,
+                EncryptedUploadV2Action::Failed(_)
+            ]
+        ));
+    }
+}
+
+#[test]
+fn reconciliation_storage_failure_aborts_without_delete_or_restart() {
+    for saved in [false, true] {
+        let mut coordinator = start_with_checkpoint(checkpoint());
+        coordinator
+            .dispatch(EncryptedUploadV2BatchEvent::ResumeReconciled {
+                checkpoint: EncryptedUploadV2Checkpoint {
+                    checkpoint_revision: 2,
+                    next_ciphertext_offset: 64,
+                    ..checkpoint()
+                },
+            })
+            .unwrap();
+        if saved {
+            coordinator
+                .dispatch(EncryptedUploadV2BatchEvent::CheckpointSaved)
+                .unwrap();
+        }
+        // Either the checkpoint commit/readback or the subsequent truncate failed.
+        let failure = DeviceSdkError::new(
+            ErrorCode::PersistenceFailed,
+            Operation::TransferRecording,
+            true,
+        );
+        let actions = coordinator
+            .dispatch(EncryptedUploadV2BatchEvent::Failed(failure.clone()))
+            .unwrap();
+        assert_eq!(
+            actions,
+            vec![
+                EncryptedUploadV2Action::AbortV2,
+                EncryptedUploadV2Action::RetainRecording,
+                EncryptedUploadV2Action::Failed(failure)
+            ]
+        );
+    }
+}
+
+#[test]
+fn contradictory_or_foreign_reconciliation_never_mutates_durable_state() {
+    let prior = checkpoint();
+    let lower = EncryptedUploadV2Checkpoint {
+        checkpoint_revision: 2,
+        next_ciphertext_offset: 64,
+        ..prior.clone()
+    };
+    let cases = [
+        prior.clone(),
+        EncryptedUploadV2Checkpoint {
+            owner_revision: prior.owner_revision + 1,
+            ..lower.clone()
+        },
+        EncryptedUploadV2Checkpoint {
+            transport_session_id: prior.transport_session_id + 1,
+            ..lower.clone()
+        },
+        EncryptedUploadV2Checkpoint {
+            next_ciphertext_offset: prior.next_ciphertext_offset,
+            ..lower.clone()
+        },
+        EncryptedUploadV2Checkpoint {
+            checkpoint_revision: prior.checkpoint_revision,
+            ..lower.clone()
+        },
+        EncryptedUploadV2Checkpoint {
+            next_ciphertext_offset: 0,
+            ..lower.clone()
+        },
+        EncryptedUploadV2Checkpoint {
+            checkpoint_revision: 0,
+            ..lower.clone()
+        },
+        EncryptedUploadV2Checkpoint {
+            checkpoint_revision: 0,
+            next_ciphertext_offset: 0,
+            ..lower
+        },
+    ];
+    for candidate in cases {
+        let mut coordinator = start_with_checkpoint(prior.clone());
+        let actions = coordinator
+            .dispatch(EncryptedUploadV2BatchEvent::ResumeReconciled {
+                checkpoint: candidate,
+            })
+            .unwrap();
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                EncryptedUploadV2Action::AbortV2,
+                EncryptedUploadV2Action::RetainRecording,
+                EncryptedUploadV2Action::Failed(_)
+            ]
+        ));
+    }
+}
+
 #[test]
 fn complete_windows_are_persisted_before_ack_and_missing_sequences_request_repair() {
     let mut coordinator = EncryptedUploadV2BatchCoordinator::new(request()).unwrap();

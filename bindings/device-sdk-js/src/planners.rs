@@ -36,7 +36,19 @@ struct Opening {
     #[serde(default)]
     authorization_sha256: Option<[u8; 32]>,
     #[serde(default)]
+    include_rejected_checkpoint: bool,
+    #[serde(default)]
     bytes: Vec<u8>,
+}
+
+#[derive(Serialize)]
+enum OpeningReply {
+    #[serde(rename = "opened")]
+    Opened,
+    #[serde(rename = "resume_rejected")]
+    Rejected,
+    #[serde(rename = "resumeRejected")]
+    Reconcile(EncryptedUploadV2ReceiverCheckpoint),
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -357,7 +369,7 @@ fn plan_opening(input: Opening) -> Result<Vec<u8>, DeviceSdkError> {
     };
     encode_encrypted_upload_v2_transfer(&frame)
 }
-fn accept_opening(input: Opening) -> Result<Option<&'static str>, DeviceSdkError> {
+fn accept_opening(input: Opening) -> Result<Option<OpeningReply>, DeviceSdkError> {
     let checkpoint = checkpoint(&input)?;
     let request = &input.request;
     match decode_encrypted_upload_v2_transfer(&input.bytes)? {
@@ -384,7 +396,7 @@ fn accept_opening(input: Opening) -> Result<Option<&'static str>, DeviceSdkError
                     && ack.prefix_sha256 == checkpoint.prefix_sha256,
                 "START acknowledgement identity does not match the selected transfer",
             )?;
-            Ok(Some("opened"))
+            Ok(Some(OpeningReply::Opened))
         }
         EncryptedUploadV2Transfer::ResumeAccept(ack) => {
             if input.checkpoint.is_none() {
@@ -405,7 +417,7 @@ fn accept_opening(input: Opening) -> Result<Option<&'static str>, DeviceSdkError
                     && ack.data_payload_bytes == request.data_payload_bytes,
                 "RESUME acknowledgement does not match the durable checkpoint",
             )?;
-            Ok(Some("opened"))
+            Ok(Some(OpeningReply::Opened))
         }
         EncryptedUploadV2Transfer::ResumeReject(reject) => {
             identity(
@@ -420,7 +432,26 @@ fn accept_opening(input: Opening) -> Result<Option<&'static str>, DeviceSdkError
                     && ((reject.next_ciphertext_offset == 0) == (reject.checkpoint_revision == 0)),
                 "RESUME rejection cannot reconcile the durable checkpoint",
             )?;
-            Ok(Some("resume_rejected"))
+            if !input.include_rejected_checkpoint {
+                return Ok(Some(OpeningReply::Rejected));
+            }
+            let empty = reject.next_ciphertext_offset == 0;
+            identity(
+                !empty
+                    || reject.prefix_sha256
+                        == EncryptedUploadV2ReceiverCheckpoint::initial().prefix_sha256,
+                "empty RESUME rejection carries an invalid prefix digest",
+            )?;
+            // For a nonempty prefix the caller must independently hash its retained sink.
+            // Transport sequence numbers restart on the new attempt.
+            Ok(Some(OpeningReply::Reconcile(
+                EncryptedUploadV2ReceiverCheckpoint {
+                    revision: reject.checkpoint_revision,
+                    next_ciphertext_offset: reject.next_ciphertext_offset,
+                    prefix_sha256: reject.prefix_sha256,
+                    highest_contiguous_sequence: (!empty).then_some(0),
+                },
+            )))
         }
         EncryptedUploadV2Transfer::Error {
             common,
@@ -1543,6 +1574,75 @@ mod tests {
             .unwrap(),
             "resume_rejected"
         );
+        let detailed = |reply: ResumeRejectV2| {
+            let bytes = encode_encrypted_upload_v2_transfer(
+                &EncryptedUploadV2Transfer::ResumeReject(reply),
+            )
+            .unwrap();
+            call(
+                "acceptEncryptedUploadV2Opening",
+                object!({"request":value(&request),
+                "checkpoint":value(&checkpoint),"bytes":bytes,"includeRejectedCheckpoint":true}),
+            )
+        };
+        assert_eq!(
+            detailed(reject).unwrap(),
+            object!({"resumeRejected":{
+                "revision":1,"next_ciphertext_offset":"64","prefix_sha256":vec![9; 32],
+                "highest_contiguous_sequence":0
+            }})
+        );
+        let empty = ResumeRejectV2 {
+            next_ciphertext_offset: 0,
+            checkpoint_revision: 0,
+            prefix_sha256: EncryptedUploadV2ReceiverCheckpoint::initial().prefix_sha256,
+            ..reject
+        };
+        assert_eq!(
+            detailed(empty).unwrap(),
+            object!({"resumeRejected":{
+                "revision":0,"next_ciphertext_offset":"0","prefix_sha256":empty.prefix_sha256,
+                "highest_contiguous_sequence":null
+            }})
+        );
+        for invalid in [
+            ResumeRejectV2 {
+                prefix_sha256: [0; 32],
+                ..empty
+            },
+            ResumeRejectV2 {
+                checkpoint_revision: 0,
+                ..reject
+            },
+            ResumeRejectV2 {
+                next_ciphertext_offset: 0,
+                ..reject
+            },
+            ResumeRejectV2 {
+                checkpoint_revision: checkpoint.checkpoint_revision,
+                ..reject
+            },
+            ResumeRejectV2 {
+                next_ciphertext_offset: checkpoint.next_ciphertext_offset,
+                ..reject
+            },
+            ResumeRejectV2 {
+                reason: wire::ENCRYPTED_UPLOAD_V2_RESULT_SIGNATURE_INVALID,
+                ..reject
+            },
+            ResumeRejectV2 {
+                common: CommonHeaderV2 {
+                    transport_session_id: request.transport_session_id - 1,
+                    ..reject.common
+                },
+                ..reject
+            },
+        ] {
+            assert_eq!(
+                detailed(invalid).unwrap_err().code,
+                ErrorCode::IdentityMismatch
+            );
+        }
         let error = EncryptedUploadV2Transfer::Error {
             common: CommonHeaderV2 {
                 message_type: wire::ENCRYPTED_UPLOAD_V2_ERROR,
