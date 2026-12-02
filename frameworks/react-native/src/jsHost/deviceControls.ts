@@ -55,6 +55,10 @@ const UPDATE_OPERATIONS = {
     'decodeWiFiStatusEvent', 'onWiFiStatusUpdated'],
 } as const;
 
+const PASSIVE_STOPS: Readonly<Record<string, string>> = {
+  stopStatusUpdates: 'status', stopRecordingStateUpdates: 'recording', stopWiFiStatusUpdates: 'wifi',
+};
+
 /** BLE integration only. Packet formats and Bota response policy are supplied by Rust. */
 export class JsDeviceControls {
   private readonly metadata: Record<string, JsValue>;
@@ -111,6 +115,21 @@ export class JsDeviceControls {
     });
   }
 
+  /** Retire an existing notification handle without submitting a device command. */
+  releasePassiveObserver(operation: string): Promise<void> | undefined {
+    const key = PASSIVE_STOPS[operation];
+    if (!key) return undefined;
+    const owner = this.observers.get(key);
+    // Capture the handle before waiting. Disconnect, replacement and destroy join
+    // this same tail, so a delayed removal cannot act on a new connection's watch.
+    const removal = this.tail.catch(() => undefined).then(async () => {
+      if (this.ownershipUncertain) throw this.poisonedError;
+      if (owner) await this.closeObserver(key, owner);
+    });
+    this.tail = removal;
+    return removal;
+  }
+
   close(context?: JsHostContext): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
@@ -142,8 +161,7 @@ export class JsDeviceControls {
     if (['readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration'].includes(operation)) {
       throw controlError('unsupported_capability', operation);
     }
-    const stopKey = ({ stopStatusUpdates: 'status', stopRecordingStateUpdates: 'recording',
-      stopWiFiStatusUpdates: 'wifi', stopDeviceLogs: 'logs' } as Record<string, string>)[operation];
+    const stopKey = operation === 'stopDeviceLogs' ? 'logs' : PASSIVE_STOPS[operation];
     if (stopKey) {
       const observer = this.observers.get(stopKey);
       if (observer) await this.closeObserver(stopKey, observer, context);
