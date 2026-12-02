@@ -262,29 +262,31 @@ final class EncryptedUploadV2SignedBlobWriterTests: XCTestCase {
         await probe.resumeSuspendedWrite()
     }
 
-    func testStalledUnsubscribeAfterSuccessIsBoundedAndFailsClosed() async throws {
-        let probe = SignedBlobTransportProbe(
-            maximumFrameBytes: 80,
-            resultNotifications: [Self.result(kind: 2, writeID: 7, status: 0)],
-            suspendUnsubscribe: true
-        )
-        let writer = try Self.writer(probe: probe)
-
-        do {
-            try await writer.send(
-                peripheralID: "peripheral-1",
-                kind: 2,
-                writeID: 7,
-                document: Data(repeating: 0x5a, count: 336),
-                maximumDocumentBytes: 1_024,
-                cleanupTimeoutNanoseconds: 1_000_000
+    func testUncertainUnsubscribeAfterSuccessOrExpiredAuthorizationFailsClosed() async throws {
+        for result: UInt16 in [0, 6] {
+            let probe = SignedBlobTransportProbe(
+                maximumFrameBytes: 80,
+                resultNotifications: [Self.result(kind: 1, writeID: 7, status: result)],
+                suspendUnsubscribe: true
             )
-            XCTFail("Expected stalled subscription cleanup to fail closed")
-        } catch let error as BotaSDKError {
-            XCTAssertEqual(error.code, .uploadOwnershipUnknown)
-        }
+            let writer = try Self.writer(probe: probe)
 
-        await probe.resumeSuspendedUnsubscribe()
+            do {
+                try await writer.send(
+                    peripheralID: "peripheral-1",
+                    kind: 1,
+                    writeID: 7,
+                    document: Data(repeating: 0x5a, count: 408),
+                    maximumDocumentBytes: 1_024,
+                    cleanupTimeoutNanoseconds: 1_000_000
+                )
+                XCTFail("Expected stalled subscription cleanup to fail closed")
+            } catch let error as BotaSDKError {
+                XCTAssertEqual(error.code, .uploadOwnershipUnknown)
+            }
+
+            await probe.resumeSuspendedUnsubscribe()
+        }
     }
 
     func testPlatformLimitAboveProtocolMaximumStillProducesBoundedFrames() async throws {

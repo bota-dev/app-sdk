@@ -81,6 +81,7 @@ class EncryptedUploadV2TransferControlTest {
             val error = runCatching { rejected.retry(reconciledCheckpoint(1u)) }.exceptionOrNull()
             assertEquals(11u, (error as EncryptedUploadV2HostException).errorCode)
             assertEquals(listOf(0x22L, 0x22L, 0x24L), core.encoded.map { it.unsignedField(127) })
+            assertEquals(0x000EL, core.encoded.last().unsignedField(155))
             assertEquals(1, driver.unsubscribeCount)
         } finally {
             control.close()
@@ -316,7 +317,8 @@ class EncryptedUploadV2TransferControlTest {
     @Test
     fun cancellationBeforeConfirmAbortsAndNeverSendsConfirm() = runBlocking {
         val driver = ControlDriver()
-        val mapper = CoreModelMapper(TransferControlCore())
+        val core = TransferControlCore()
+        val mapper = CoreModelMapper(core)
         val control = testControl(driver, mapper)
         control.open("device", request(), null)
 
@@ -326,6 +328,7 @@ class EncryptedUploadV2TransferControlTest {
 
         assertTrue(confirmFailure is IllegalStateException)
         assertEquals(2, driver.writeCount)
+        assertEquals(0x000EL, core.encoded.last().unsignedField(155))
         control.close()
         mapper.close()
     }

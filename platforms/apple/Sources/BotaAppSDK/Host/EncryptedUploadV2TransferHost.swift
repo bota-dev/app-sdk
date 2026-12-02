@@ -148,10 +148,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
                 )
             },
             abortTransfer: { transportSessionID in
-                try await transferControl.abortActiveTransfer(
-                    transportSessionID: transportSessionID,
-                    reason: 0x00FF
-                )
+                try await transferControl.abortActiveTransfer(transportSessionID: transportSessionID)
             },
             claimConfirmationCancellation: { transportSessionID in
                 await transferControl.confirmationAttemptedOrClaimCancellation(
@@ -427,7 +424,14 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
             throw Self.failure(code: 1, detail: "encrypted upload v2 signed-document write ID is zero")
         }
         try Task.checkCancellation()
-        try await services.sendSignedDocument(markersRequired ? 5 : 1, writeID, prepared.authorization, UInt16(prepared.authorization.count))
+        do {
+            try await services.sendSignedDocument(markersRequired ? 5 : 1, writeID, prepared.authorization, UInt16(prepared.authorization.count))
+        } catch let error as BotaSDKError where error.code == .protocolRejected
+            && error.protocolStatus == 0x0006 {
+            try validateGeneration(operationGeneration)
+            try await services.materialRegistry.resumeAuthorizationExpired(id: materialID, lease: prepared.lease)
+            throw error
+        }
         try validateGeneration(operationGeneration)
         return Self.single(.init(
             kind: EncryptedUploadV2Abi.eventSessionPrepared,

@@ -436,7 +436,7 @@ internal class EncryptedUploadV2TransferControl(
         }
     }
 
-    suspend fun abort(transportSessionId: ULong, reason: UShort = 0x00ffu.toUShort()) {
+    suspend fun abort(transportSessionId: ULong, reason: UShort = CleanupAbortReason) {
         val session = mutex.withLock {
             val value = sessions[transportSessionId] ?: return
             if (value.phase == Phase.Confirming || value.phase == Phase.Confirmed) ownershipUnknown()
@@ -491,7 +491,7 @@ internal class EncryptedUploadV2TransferControl(
         id: ULong,
         session: Session,
         abort: Boolean,
-        reason: UShort = 0x00ffu.toUShort(),
+        reason: UShort = CleanupAbortReason,
     ) = withContext(NonCancellable) {
         val completion = CompletableDeferred<Result<Unit>>()
         val pending = mutex.withLock {
@@ -676,6 +676,7 @@ internal class EncryptedUploadV2TransferControl(
     private companion object {
         const val ControlTimeoutMilliseconds = 10_000L
         const val CleanupTimeoutMilliseconds = 1_000L
+        const val CleanupAbortReason: UShort = 0x000Eu
         const val MaximumNotificationBytes = 512
         const val PlatformNotificationReserveBytes = 64 * MaximumNotificationBytes
         const val TransferQueueByteLimit = 1024 * 1024 - PlatformNotificationReserveBytes

@@ -199,6 +199,36 @@ class EncryptedUploadV2TransferHostTest {
     )
 
     @Test
+    fun onlyExpiredAuthorizationResultAllowsProviderRecovery() = runTest {
+        for ((stage, code, result) in listOf(Triple("auth", 17u, 6), Triple("auth", 17u, 13),
+            Triple("context", 17u, 6), Triple("uncertain_cleanup", 17u, 6), Triple("auth", 15u, 0))) {
+            val material = EncryptedUploadV2Material(
+                "material-1", "recording-1", UploadSession, 2u,
+                EncryptedUploadV2SecurityPolicy.V2Required, ByteArray(408),
+                { error("unused") }, { _, _ -> }, {}, { ByteArray(336) },
+            )
+            var expired = false
+            material.onResumeAuthorizationExpired = { expired = true }
+            val registry = EncryptedUploadV2MaterialRegistry()
+            registry.register("material-1", material)
+            val failure = EncryptedUploadV2HostException(code, false, result.toUShort(), "device fixture")
+            if (stage == "uncertain_cleanup") failure.addSuppressed(IllegalStateException("unsubscribe failed"))
+            val root = Files.createTempDirectory("resume-admission-result")
+            val host = EncryptedUploadV2TransferHost(root, services(registry, mutableListOf(),
+                refresh = { if (stage == "context") throw failure },
+                send = { kind, _, _, _ -> assertEquals(1.toUByte(), kind); throw failure }))
+            try {
+                val effect = effect(CoreEffectKind.EncryptedUploadV2PrepareSession, CoreField.Text(12, "material-1"))
+                assertEquals(failure, runCatching { host.execute(effect).toList() }.exceptionOrNull())
+                assertEquals(stage == "auth" && result == 6, expired)
+            } finally {
+                host.close()
+                root.toFile().deleteRecursively()
+            }
+        }
+    }
+
+    @Test
     fun lostAckReconcilesZeroAndNonzeroPrefixesBeforeRetransmission() = runTest {
         for (offset in listOf(0, 2)) {
             val fixture = recoveryFixture(offset)
@@ -1273,13 +1303,15 @@ class EncryptedUploadV2TransferHostTest {
     private fun services(
         registry: EncryptedUploadV2MaterialRegistry,
         actions: MutableList<String>,
+        refresh: suspend (dev.bota.sdk.EncryptedUploadV2ContextProvider) -> Unit = {},
+        send: suspend (UByte, UInt, ByteArray, UShort) -> Unit = { kind, _, _, _ -> actions += "signed-$kind" },
     ) = EncryptedUploadV2TransferHostServices(
         registry, EncryptedUploadV2CheckpointStore(TestJournals()),
-        refreshUploadContext = {},
+        refreshUploadContext = refresh,
         openTransfer = { _, _ -> error("replace in test") },
         sendControl = { _, _, _ -> }, confirmTransfer = { _, _, _ -> },
         abortTransfer = { actions += "abort-$it" },
-        releaseTransfer = { actions += "release" }, sendSignedDocument = { kind, _, _, _ -> actions += "signed-$kind" },
+        releaseTransfer = { actions += "release" }, sendSignedDocument = send,
         uploadCiphertext = { _, _ -> }, cancelUploads = {}, nextWriteId = { 1u },
         encodeAcknowledgement = { byteArrayOf(7) }, encodeConfirm = { _, _, _, _, _, _ -> byteArrayOf(8) },
     )

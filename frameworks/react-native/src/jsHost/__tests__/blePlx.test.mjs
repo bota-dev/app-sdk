@@ -350,6 +350,23 @@ test('a throwing abort-time cancellation is joined and preserves the exact targe
   assert.equal(cancellations, 2);
 });
 
+test('ordinary abort retains its original cleanup failure even when a late connection is cancelled', async () => {
+  const connection = deferred(), controller = new AbortController(), failure = Error('Cancellation failed');
+  let cancels = 0;
+  const port = createBlePlxPort({
+    connectToDevice() { return connection.promise; },
+    async cancelDeviceConnection(id) { if (++cancels === 1) throw failure; return { id }; },
+  });
+  const original = port.connect('device', { ...context(), signal: controller.signal }).catch(error => error);
+  controller.abort(); await tick();
+  connection.resolve({ id: 'device' });
+  const error = await original;
+  assert.equal(error.code, 'cleanup_incomplete');
+  assert.equal(error.cause, failure);
+  await port.disconnect('device', context());
+  assert.equal(cancels, 3);
+});
+
 test('failed late connection cleanup retains its target and surfaces cleanup uncertainty', async () => {
   const connection = deferred();
   const controller = new AbortController();
@@ -570,6 +587,150 @@ test('radio-loss disconnect probes respect replacement generations and unverifie
     callbacks[3](null, null); await tick();
     assert.deepEqual(reports, ['first', 'second', 'third', 'fourth']);
   } finally { for (const link of links) await link.remove(); await radio.remove(); }
+});
+
+test('pending connect cannot cross a radio power cycle or resurrect the old peripheral', async () => {
+  const old = deferred(), cancellations = [];
+  let power;
+  const port = createBlePlxPort({
+    onStateChange(listener) { power = listener; return { remove() {} }; },
+    connectToDevice() { return old.promise; },
+    async cancelDeviceConnection(id) { cancellations.push(id); },
+  });
+  const radio = await port.observeBluetoothState(() => {}, context());
+  try {
+    const outcome = port.connect('same-mac', context()).catch(error => error);
+    power('PoweredOff'); power('PoweredOn');
+    await tick();
+    old.resolve({ id: 'same-mac', mtu: 185 });
+    assert.equal((await outcome)?.code, 'connection_failed');
+    await assert.rejects(port.discoverServices('same-mac', context()), /no local connection/);
+    assert.ok(cancellations.length > 0, 'the pending OS connection was cancelled');
+  } finally { await radio.remove(); }
+});
+
+for (const abortOld of [false, true]) {
+  const scenario = abortOld ? 'aborted' : 'unaborted';
+  test(`a retired ${scenario} connect cannot cancel or replace the new link for the same MAC`, async () => {
+    const old = deferred(), nativeCancellation = deferred(), controller = new AbortController();
+    let power, calls = 0, cancels = 0, discoveries = 0;
+    const latest = { id: 'same-mac', async discoverAllServicesAndCharacteristics() { discoveries++; return this; } };
+    const port = createBlePlxPort({
+      onStateChange(listener) { power = listener; return { remove() {} }; },
+      connectToDevice() { return ++calls === 1 ? old.promise : Promise.resolve(latest); },
+      cancelDeviceConnection() { cancels++; return nativeCancellation.promise; },
+    });
+    const radio = await port.observeBluetoothState(() => {}, context());
+    try {
+      const oldOutcome = port.connect(latest.id, { ...context(), signal: controller.signal }).catch(error => error);
+      power('PoweredOff'); power('PoweredOn');
+      const replacement = port.connect(latest.id, context());
+      await tick();
+      assert.equal(calls, 1, 'the new connect waits for the old ID-addressed native cancel');
+      nativeCancellation.resolve(latest);
+      await replacement;
+      if (abortOld) controller.abort();
+      old.resolve({ id: latest.id, async discoverAllServicesAndCharacteristics() { assert.fail('stale peripheral'); } });
+      assert.equal((await oldOutcome)?.code, abortOld ? 'cancelled' : 'connection_failed');
+      await port.discoverServices(latest.id, context());
+      assert.equal(discoveries, 1);
+      assert.equal(cancels, 1, 'no ID-addressed cancel was issued against the replacement');
+    } finally { nativeCancellation.resolve(latest); await radio.remove(); }
+  });
+}
+
+test('failed cancellation keeps a retired pending connection as the owner until it settles', async () => {
+  const old = deferred(), cancellation = deferred();
+  let power, calls = 0, cancels = 0;
+  const device = { id: 'same-mac', async discoverAllServicesAndCharacteristics() { return this; } };
+  const port = createBlePlxPort({
+    onStateChange(fn) { power = fn; return { remove() {} }; },
+    connectToDevice() { return ++calls === 1 ? old.promise : Promise.resolve(device); },
+    cancelDeviceConnection() { return ++cancels === 1 ? cancellation.promise : Promise.resolve(device); },
+  });
+  const radio = await port.observeBluetoothState(() => {}, context());
+  try {
+    const original = port.connect(device.id, context()).catch(error => error);
+    power('PoweredOff'); power('PoweredOn');
+    const reconnect = port.connect(device.id, context()).catch(error => error);
+    cancellation.reject(Error('OS cancellation failed'));
+    assert.equal((await reconnect)?.code, 'operation_in_progress');
+    assert.equal(calls, 1);
+    await assert.rejects(port.connect(device.id, context()), { code: 'operation_in_progress' });
+    old.resolve(device);
+    assert.equal((await original)?.code, 'connection_failed');
+    assert.equal(cancels, 2, 'the old native success was cleaned up by its owner');
+    await port.connect(device.id, context());
+    await port.discoverServices(device.id, context());
+    assert.equal(calls, 2);
+  } finally { await radio.remove(); }
+});
+
+test('a removed radio observer cannot retain an off state across a missed power-on', async () => {
+  let power, connects = 0;
+  const port = createBlePlxPort({
+    onStateChange(fn) { power = fn; return { remove() {} }; }, async state() { return 'PoweredOn'; },
+    async connectToDevice(id) { connects++; return { id }; },
+  });
+  const first = await port.observeBluetoothState(() => {}, context());
+  power('PoweredOff'); await first.remove();
+  const next = await port.observeBluetoothState(() => {}, context());
+  try {
+    assert.equal(await port.readBluetoothState(context()), 'PoweredOn');
+    await port.connect('same-mac', context());
+    assert.equal(connects, 1);
+  } finally { await next.remove(); }
+});
+
+test('a delayed native disconnect after explicit release verifies the replacement', async () => {
+  const reports = [], listeners = [];
+  let live = true;
+  const port = createBlePlxPort({
+    async connectToDevice(id) { live = true; return { id }; },
+    async cancelDeviceConnection(id) { live = false; return { id }; }, async isDeviceConnected() { return live; },
+    onDeviceDisconnected(_id, fn) { listeners.push(fn); return { remove() {} }; },
+  });
+  await port.connect('same-mac', context());
+  const first = await port.observeDisconnect('same-mac', () => reports.push('original'), context());
+  await port.disconnect('same-mac', context());
+  await port.connect('same-mac', context());
+  const next = await port.observeDisconnect('same-mac', () => reports.push('replacement'), context());
+  try {
+    listeners[1](null, null); await tick();
+    assert.deepEqual(reports, []);
+    live = false; listeners[1](null, null); await tick();
+    assert.deepEqual(reports, ['replacement']);
+  } finally { await first.remove(); await next.remove(); }
+});
+
+test('native disconnect before power-off verifies a delayed ID-only event against the replacement', async () => {
+  const listeners = [], reports = [];
+  let power, live = true, probes = 0;
+  const device = { id: 'same-mac', async discoverAllServicesAndCharacteristics() { return this; } };
+  const port = createBlePlxPort({
+    onStateChange(fn) { power = fn; return { remove() {} }; },
+    onDeviceDisconnected(_id, fn) { listeners.push(fn); return { remove() {} }; },
+    async connectToDevice() { return device; },
+    async isDeviceConnected() { probes++; return live; },
+  });
+  const radio = await port.observeBluetoothState(() => {}, context());
+  const observers = [];
+  try {
+    await port.connect(device.id, context());
+    observers.push(await port.observeDisconnect(device.id, () => reports.push('original'), context()));
+    listeners[0](null, device);
+    power('PoweredOff'); power('PoweredOn');
+    await port.connect(device.id, context());
+    observers.push(await port.observeDisconnect(device.id, () => reports.push('replacement'), context()));
+    listeners[1](null, device); await tick();
+    assert.deepEqual(reports, ['original']);
+    await port.discoverServices(device.id, context());
+    live = false;
+    listeners[1](null, device); await tick();
+    assert.deepEqual(reports, ['original', 'replacement']);
+    assert.equal(probes, 2);
+    await assert.rejects(port.discoverServices(device.id, context()), /no local connection/);
+  } finally { for (const observer of observers) await observer.remove(); await radio.remove(); }
 });
 
 test('power loss during discovery cannot adopt a late result or install a missing disconnect observer', async () => {

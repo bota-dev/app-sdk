@@ -164,4 +164,9 @@ pub enum EncryptedUploadV2HostEvent {
     Failed {
         error: crate::error::DeviceSdkError,
     },
+    /// Only emitted after the host independently proves the device's older prefix
+    /// against its durable local ciphertext for this transfer.
+    ResumeReconciled {
+        checkpoint: EncryptedUploadV2Checkpoint,
+    },
 }

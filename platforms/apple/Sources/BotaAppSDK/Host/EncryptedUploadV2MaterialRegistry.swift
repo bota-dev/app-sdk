@@ -52,6 +52,7 @@ struct EncryptedUploadV2MaterialProvider:
     let shouldUploadCiphertext: EncryptedUploadV2Material.CiphertextUploadDecision
     let reconcileStaging: EncryptedUploadV2Material.StagingReconciler?
     var validateConnection: @Sendable () async throws -> Void = {}
+    var onResumeAuthorizationExpired: (@Sendable () async throws -> Void)?
     private let stagingRequestProvider: StagingRequestProvider
     let submitMarkers: EncryptedUploadV2Material.MarkerSubmitter?
     private let manifestSubmitter: ManifestSubmitter
@@ -214,6 +215,12 @@ actor EncryptedUploadV2MaterialRegistry {
         }
         try requireCurrent(id: id, registrationID: entry.registrationID)
         return result
+    }
+
+    func resumeAuthorizationExpired(id: String, lease: EncryptedUploadV2MaterialLease) async throws {
+        try await validate(id: id, lease: lease)
+        let handler = try requiredEntry(id, lease: lease).provider.onResumeAuthorizationExpired
+        try await handler?()
     }
 
     func contextProvider(id: String, lease: EncryptedUploadV2MaterialLease) throws -> EncryptedUploadV2ContextProvider {

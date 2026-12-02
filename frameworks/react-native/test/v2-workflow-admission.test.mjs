@@ -20,7 +20,7 @@ function observe(promise) {
   return result;
 }
 
-async function fixture(t, localWifi) {
+async function fixture(t, localWifi, managedConnection = false) {
   const core = createGeneratedJsCore(), metadata = core.codec('protocolMetadata', {});
   const saved = new Map(), events = [], http = [], scope = new AbortController();
   const values = new Map([
@@ -64,8 +64,9 @@ async function fixture(t, localWifi) {
     if (f.holdHttp) { f.httpGate.enter(); await f.httpGate.pending; }
     return { url, status: 409, async text() { return '{"code":"fixture-conflict"}'; } };
   } }, uploadFile: unusedFile });
-  await runtime.sdk.configure({ logLevel: 'none' });
-  const device = await runtime.sdk.devices.connect({ id: 'selected', name: 'Bota Note', rssi: -50, discoveredAt: new Date(0) });
+  const client = managedConnection ? runtime.client : runtime.sdk;
+  await client.configure({ logLevel: 'none' });
+  const device = await client.devices.connect({ id: 'selected', name: 'Bota Note', rssi: -50, discoveredAt: new Date(0) });
   const backend = runtime.createEncryptedUploadV2Backend({ baseUrl: 'https://fixture.invalid/v1', scopeKey: 'fixture-account/project',
     accountId: 'fixture-account', projectId: 'fixture-project', endUserId: 'eu_fixture', environment: 'production',
     signal: scope.signal, getAccessToken: async () => 'fixture-token' });
@@ -74,7 +75,7 @@ async function fixture(t, localWifi) {
     managed: () => [...saved.entries()].filter(([key]) => key.startsWith('managed-encrypted-v2/')) });
   t.after(async () => {
     f.statusGate.release(); f.httpGate.release();
-    try { await backend.dispose(); await runtime.sdk.destroy(); } finally { core.dispose(); }
+    try { await backend.dispose(); await client.destroy(); } finally { core.dispose(); }
   });
   return f;
 }
@@ -110,6 +111,77 @@ test('an active v2 profile owns the lane and refuses unrelated controls and anot
   } finally { f.httpGate.release(); await assert.rejects(first.promise, { code: 'BOTA_UPLOAD_HTTP_409' }); }
   await f.runtime.sdk.devices.readStatus();
   assert.equal(f.http.length, 1, 'The terminal failure is not retried by later ordinary reads');
+});
+
+for (const failDisconnect of [false, true]) test(`managed disconnect releases its status watch during V2 and observes OS ${failDisconnect ? 'failure' : 'success'}`, { timeout: 5000 }, async t => {
+  const f = await fixture(t, undefined, true);
+  const manager = f.runtime.client.devices;
+  const watches = [];
+  f.ports.ble.subscribe = async address => {
+    if (address.characteristicUuid !== f.metadata.CHAR_DEVICE_STATUS) return { async remove() {} };
+    watches.push('subscribed');
+    return { async remove() { watches.push('removed'); } };
+  };
+  manager.enableAutoReconnect(f.device.serialNumber);
+  await f.runtime.sdk.devices.readStatus();
+  assert.deepEqual(watches, ['subscribed']);
+  f.holdHttp = true;
+  const upload = observe(f.sync());
+  await f.httpGate.entered;
+  const osFailure = new Error('OS disconnect failed');
+  if (failDisconnect) f.ports.ble.disconnect = async id => { f.events.push(['disconnect', id]); throw osFailure; };
+  let disconnect;
+  try {
+    await manager.pauseAutoReconnect();
+    assert.deepEqual(watches, ['subscribed', 'removed']);
+    await assert.rejects(f.runtime.sdk.devices.readStatus(), { code: 'operation_in_progress' });
+    disconnect = observe(manager.disconnect(f.device));
+    await tick();
+    assert.equal(disconnect.settled, false);
+    assert.deepEqual(f.events.filter(([kind]) => kind === 'disconnect'), []);
+    f.httpGate.release();
+    if (failDisconnect) {
+      await assert.rejects(disconnect.promise, error => error === osFailure);
+      assert.deepEqual(manager.getConnectedDevices(), [f.device]);
+      f.ports.ble.disconnect = async () => {};
+    } else {
+      await disconnect.promise;
+      assert.deepEqual(manager.getConnectedDevices(), []);
+    }
+    await assert.rejects(upload.promise);
+    assert.deepEqual(f.events.filter(([kind]) => kind === 'disconnect'), [['disconnect', f.device.id]]);
+  } finally { f.httpGate.release(); await Promise.allSettled([upload.promise, disconnect?.promise]); }
+});
+
+test('disconnect joins an already submitted status handle removal for the old link', { timeout: 5000 }, async t => {
+  const f = await fixture(t, undefined, true);
+  const manager = f.runtime.client.devices, removing = gate();
+  let removed = 0;
+  f.ports.ble.subscribe = async address => ({ async remove() {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_STATUS) {
+      removing.enter(); await removing.pending; removed++;
+    }
+  } });
+  manager.enableAutoReconnect(f.device.serialNumber);
+  await f.runtime.sdk.devices.readStatus();
+  f.holdHttp = true;
+  const upload = observe(f.sync());
+  await f.httpGate.entered;
+  const pause = observe(manager.pauseAutoReconnect());
+  let disconnect;
+  try {
+    await removing.entered;
+    disconnect = observe(manager.disconnect(f.device));
+    f.httpGate.release();
+    await assert.rejects(upload.promise);
+    await tick();
+    assert.equal(disconnect.settled, false);
+    assert.deepEqual(f.events.filter(([kind]) => kind === 'disconnect'), []);
+    removing.release();
+    await Promise.all([pause.promise, disconnect.promise]);
+    assert.equal(removed, 1);
+    assert.deepEqual(f.events.filter(([kind]) => kind === 'disconnect'), [['disconnect', f.device.id]]);
+  } finally { removing.release(); f.httpGate.release(); await Promise.allSettled([pause.promise, upload.promise, disconnect?.promise]); }
 });
 
 test('caller cancellation removes a queued v2 admission without journal or HTTP work', { timeout: 5000 }, async t => {

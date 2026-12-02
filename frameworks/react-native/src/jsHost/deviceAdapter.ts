@@ -217,7 +217,14 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       'stopStatusUpdates', 'stopRecordingStateUpdates', 'stopWiFiStatusUpdates', 'stopDeviceLogs',
     ].includes(name)) return lostLinkCleanup;
     if (disconnecting) throw new BotaJsHostError('operation_cancelled', name);
-    executor.checkControlAdmission(name, activeControl?.operationId);
+    try { executor.checkControlAdmission(name, activeControl?.operationId); }
+    catch (error) {
+      if (error instanceof BotaJsHostError && error.code === 'operation_in_progress') {
+        const removal = deviceControls.releasePassiveObserver(name);
+        if (removal) return removal;
+      }
+      throw error;
+    }
     if (controlQueue.length >= 32) throw new BotaJsHostError('operation_in_progress', name);
     const owner = deviceControls;
     const physical = connection ? { device: { ...connection.device }, generation: connection.generation } : null;

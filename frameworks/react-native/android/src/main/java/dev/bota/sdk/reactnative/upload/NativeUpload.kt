@@ -101,14 +101,17 @@ internal class NativeUpload(
     private var importedPriorSha256: String? = null
     private var authorizationNonceSha256: String? = null
     private var recoveryNonceBase64: String? = null
+    private var originalAdmission: UploadPointer? = null
     private val base = input.scope.apiBasePath
     private val contexts = "$base/devices/${input.scope.deviceId}/encrypted-upload-v2/contexts"
     private fun sessions() = "$base/recordings/${pointer!!.recordingId}/encrypted-upload-v2/sessions"
     private fun sessionPath() = "${sessions()}/${pointer!!.sessionId}"
 
-    private fun save(value: UploadPointer, nonceHash: String? = authorizationNonceSha256, recoveryNonce: String? = null) {
+    private fun save(value: UploadPointer, nonceHash: String? = authorizationNonceSha256,
+      recoveryNonce: String? = null, retainedAuthorizationExpired: Boolean = false) {
       journal.save(input, JournalEntry(input.identitySha256, value, importedPriorSha256 = importedPriorSha256,
-        authorizationNonceSha256 = nonceHash, recoveryNonceBase64 = recoveryNonce))
+        authorizationNonceSha256 = nonceHash, recoveryNonceBase64 = recoveryNonce,
+        retainedAuthorizationExpired = retainedAuthorizationExpired))
       pointer = value
       authorizationNonceSha256 = nonceHash
       recoveryNonceBase64 = recoveryNonce
@@ -224,11 +227,31 @@ internal class NativeUpload(
           validateIdentity(status)
           val state = status.string("state")
           val expiry = timestamp(status.string("expires_at"))
-          val expired = state == "expired" || (state in setOf("created", "staging", "staged") && expiry <= now())
-          val authNonce = recoveryNonceBase64 ?: if (expired || (authorizationNonceSha256 != null && state in setOf("created", "staging", "staged"))) nonce() else null
+          val preManifest = state in setOf("created", "staging", "staged")
+          val expired = state == "expired" || (preManifest && expiry <= now())
+          val deviceExpired = saved?.retainedAuthorizationExpired == true && saved.pointer == pointer
+          if (deviceExpired && !preManifest && !expired) fail("EXPIRED")
+          val authNonce = recoveryNonceBase64 ?: if (expired || (authorizationNonceSha256 != null && preManifest)) nonce() else null
           val nonceHash = authNonce?.let { digest(opaque(it, 16)) }
           val nonceChanged = authorizationNonceSha256 != null && nonceHash != null && nonceHash != authorizationNonceSha256
-          if (recoveryNonceBase64 == null && !expired && !nonceChanged) { applyStatus(status); session = status; break }
+          // Before 0x22 the host establishes a fresh context and requires the device
+          // to acknowledge the original signed document on this physical connection.
+          if (deviceExpired && !expired && !nonceChanged && recoveryNonceBase64 == null) fail("EXPIRED")
+          val retryOriginal = nonceChanged && recoveryNonceBase64 == null && !expired && !deviceExpired &&
+            state in setOf("staging", "staged") && input.flags and 0x17f == 0x17fL &&
+            input.checkpoint?.let { checkpoint ->
+              checkpoint.string("uploadSessionId") == pointer!!.sessionId &&
+                checkpoint.integer("ownerRevision") == pointer!!.ownerRevision &&
+                checkpoint.integer("revision") > 0 && checkpoint.decimal("nextCiphertextOffset") > 0 &&
+                !checkpoint.isNull("highestContiguousSequence")
+            } == true
+          if (retryOriginal) {
+            val document = opaque(status.string("authorization_base64"), 408, status.string("authorization_sha256"))
+            // BOTAAUT2 auth_nonce is the 16-byte field beginning at byte 136.
+            demand(digest(document.copyOfRange(136, 152)) == authorizationNonceSha256, "IDENTITY_CONFLICT")
+            originalAdmission = pointer
+          }
+          if (recoveryNonceBase64 == null && !expired && (!nonceChanged || retryOriginal)) { applyStatus(status); session = status; break }
           demand(input.flags and 0x37f == 0x37fL, "EXPIRED")
           demand(replacements < 3, "RECOVERY_LIMIT")
           val parent = pointer!!
@@ -237,7 +260,7 @@ internal class NativeUpload(
             .put("capabilities_base64", encoded(input.capability))
           if (!expired) body.put("reason", "nonce_changed")
           // Retrying a lost response must use the nonce of the original request.
-          save(parent, recoveryNonce = authNonce)
+          save(parent, recoveryNonce = authNonce, retainedAuthorizationExpired = deviceExpired)
           retry {
             withContext(NonCancellable) {
               val recovered = responsePointer(request(path, body, true))
@@ -295,6 +318,13 @@ internal class NativeUpload(
         shouldUploadCiphertext = { evidence -> callbacks.withLock { verifyEvidence(evidence); uploadCiphertext } },
         reconcileStaging = { bytes, evidence -> callbacks.withLock { reconcileStaging(bytes, evidence) } },
       )
+      originalAdmission?.let { candidate ->
+        material.onResumeAuthorizationExpired = {
+          operation.active {
+            journal.markRetainedAuthorizationExpired(input, candidate)
+          }
+        }
+      }
       return operation.active {
         val registration = BotaDeviceSDKEncryptedUploadV2Materials.register(material)
         operation.registrationId = registration

@@ -389,6 +389,11 @@ STREAMING below is a separate device HTTP contract, not an implicit BLE relay.
 
 ### BLE resume replies and durable checkpoints
 
+A live BLE transfer uses CONTROL_V2 `ABORT` (`0x24`, 16 bytes) with reason
+`0x000E` to release the transfer and keep its last durable checkpoint. Reason
+`0x00FF` is reserved on this frame for explicitly abandoning the checkpoint.
+The reason occupies bytes 12–13 (little-endian) and bytes 14–15 are zero.
+
 The App sends `RESUME_REQUEST` (`0x22`) on CONTROL_V2. The device replies on
 TRANSFER_V2. Both replies carry the request's transport session ID. Each starts
 with a 12-byte header containing the opcode at byte 0, version `0x02` at byte 1,

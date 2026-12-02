@@ -1,5 +1,9 @@
 //! Customer-proxy encrypted-v2 policy. Hosts execute HTTP and durable IO only.
 //! Signed documents are relayed; their trust and decryption remain device/server owned.
+use crate::generated::protocol::{
+    ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK, UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET,
+    UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_WIDTH,
+};
 use crate::protocol::{LocalWifiCheckpoint, LocalWifiRecovery};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -123,6 +127,8 @@ pub struct ManagedUploadJournal {
     pub authorization_nonce_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_nonce_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retained_authorization_expired: bool,
     /// Only verified recovery parents; retained across crashes until completion.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_recovery_parents: Vec<ManagedUploadEntry>,
@@ -178,6 +184,10 @@ pub enum ManagedUploadEvent {
         recovery_nonce_base64: Option<String>,
         recovered_from: Option<ManagedUploadEntry>,
     },
+    MarkRetainedAuthorizationExpired {
+        record: ManagedUploadJournal,
+        entry: ManagedUploadEntry,
+    },
     LocalWifiRecovery {
         record: ManagedUploadJournal,
         checkpoint: LocalWifiCheckpoint,
@@ -228,6 +238,8 @@ pub enum ManagedUploadEvent {
         recovery_nonce_base64: Option<String>,
         nonce: Option<Vec<u8>>,
         hop: u8,
+        #[serde(default)]
+        retained_authorization_rejected: bool,
     },
     RecoverSession {
         entry: ManagedUploadEntry,
@@ -564,6 +576,12 @@ impl ManagedUploadInput {
         {
             return Err(ManagedUploadError::Journal);
         }
+        if record.retained_authorization_expired
+            && (record.authorization_nonce_sha256.is_none()
+                || !matches!(record.phase.as_str(), "ready" | "reconcile_required"))
+        {
+            return Err(ManagedUploadError::Journal);
+        }
         if !record.local_recovery_parents.is_empty() {
             let current = record.entry.as_ref().ok_or(ManagedUploadError::Journal)?;
             if self.capability.local_wifi_raw_value_hex.is_none()
@@ -629,6 +647,21 @@ impl ManagedUploadSession {
             return Err(ManagedUploadError::IdentityConflict);
         }
         Ok(())
+    }
+    /// A durable checkpoint nominates an authorization to present for device admission.
+    /// It cannot authorize transferring bytes or changing upload owners.
+    fn has_ble_resume_checkpoint(&self, input: &ManagedUploadInput) -> bool {
+        self.channel.as_deref() == Some("ble")
+            && matches!(self.state.as_deref(), Some("staging" | "staged"))
+            && input.capability.flags & ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK
+                == ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK
+            && input.checkpoint.as_ref().is_some_and(|checkpoint| {
+                checkpoint.upload_session_id == self.session_id
+                    && checkpoint.owner_revision == self.owner_revision
+                    && checkpoint.revision != 0
+                    && checkpoint.next_ciphertext_offset != "0"
+                    && checkpoint.highest_contiguous_sequence.is_some()
+            })
     }
     fn actions(&self) -> Result<(bool, bool)> {
         match self.state.as_deref() {
@@ -740,10 +773,37 @@ impl ManagedUploadRequest {
                     imported_prior_sha256: imported,
                     authorization_nonce_sha256: auth,
                     recovery_nonce_base64: recovery_nonce_base64.clone(),
+                    retained_authorization_expired: matches!(
+                        phase.as_str(),
+                        "ready" | "reconcile_required"
+                    ) && previous
+                        .as_ref()
+                        .is_some_and(|p| p.retained_authorization_expired && &p.entry == entry),
                     local_recovery_parents: parents,
                 };
                 input.validate_journal(&r)?;
                 json!({"record":r})
+            }
+            ManagedUploadEvent::MarkRetainedAuthorizationExpired { record, entry } => {
+                input.validate_journal(record)?;
+                if record.phase != "ready"
+                    || record.recovery_nonce_base64.is_some()
+                    || record.entry.as_ref() != Some(entry)
+                    || record.authorization_nonce_sha256.is_none()
+                    || input.channel() != "ble"
+                    || !input.checkpoint.as_ref().is_some_and(|c| {
+                        Some(&c.upload_session_id) == entry.session_id.as_ref()
+                            && Some(c.owner_revision) == entry.owner_revision
+                            && c.next_ciphertext_offset != "0"
+                            && c.revision > 0
+                            && c.highest_contiguous_sequence.is_some()
+                    })
+                {
+                    return Err(ManagedUploadError::IdentityConflict);
+                }
+                let mut marked = record.clone();
+                marked.retained_authorization_expired = true;
+                json!({"record":marked})
             }
             ManagedUploadEvent::LocalWifiRecovery { record, checkpoint } => {
                 input.validate_journal(record)?;
@@ -955,12 +1015,16 @@ impl ManagedUploadRequest {
                 recovery_nonce_base64,
                 nonce,
                 hop,
+                retained_authorization_rejected,
             } => {
                 let s: ManagedUploadSession = decode(response_json)?;
                 s.identity(input, entry)?;
                 let pre = matches!(s.state.as_deref(), Some("created" | "staging" | "staged"));
                 let expired = s.state.as_deref() == Some("expired")
                     || (pre && date(&s.expires_at)? <= *now_ms);
+                if *retained_authorization_rejected && !pre && !expired {
+                    return Err(ManagedUploadError::Expired);
+                }
                 let check_nonce = recovery_nonce_base64.is_some()
                     || expired
                     || (pre && authorization_nonce_sha256.is_some());
@@ -976,11 +1040,40 @@ impl ManagedUploadRequest {
                     .as_ref()
                     .zip(authorization_nonce_sha256.as_ref())
                     .is_some_and(|(n, h)| hash(n) != *h);
-                let recover = recovery_nonce_base64.is_some() || expired || changed;
+                if *retained_authorization_rejected
+                    && pre
+                    && !expired
+                    && recovery_nonce_base64.is_none()
+                    && selected.is_some()
+                    && !changed
+                {
+                    // A known-expired document cannot be re-admitted, and an unchanged nonce
+                    // is not evidence for a nonce-changed recovery request.
+                    return Err(ManagedUploadError::Expired);
+                }
+                let retry_accepted_authorization = changed
+                    && !expired
+                    && recovery_nonce_base64.is_none()
+                    && !retained_authorization_rejected
+                    && s.has_ble_resume_checkpoint(input);
+                if retry_accepted_authorization {
+                    let authorization =
+                        document(&s.authorization_base64, 408, Some(&s.authorization_sha256))?;
+                    let start = UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET;
+                    let original_nonce =
+                        &authorization[start..start + UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_WIDTH];
+                    if authorization_nonce_sha256.as_deref() != Some(hash(original_nonce).as_str())
+                    {
+                        return Err(ManagedUploadError::IdentityConflict);
+                    }
+                }
+                let recover = recovery_nonce_base64.is_some()
+                    || expired
+                    || (changed && !retry_accepted_authorization);
                 if recover && (input.capability.flags & 0x37f != 0x37f || *hop >= 3) {
                     return Err(ManagedUploadError::Expired);
                 }
-                json!({"checkNonce":check_nonce,"recover":recover,"expired":expired,"nonce":selected})
+                json!({"checkNonce":check_nonce,"retryAcceptedAuthorization":retry_accepted_authorization,"recover":recover,"expired":expired,"nonce":selected})
             }
             ManagedUploadEvent::RecoverSession {
                 entry,
