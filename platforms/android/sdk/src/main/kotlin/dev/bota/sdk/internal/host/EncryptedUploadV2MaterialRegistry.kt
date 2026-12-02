@@ -62,6 +62,10 @@ internal class EncryptedUploadV2MaterialRegistry {
         )
     }
 
+    suspend fun resumeAuthorizationExpired(id: String, lease: EncryptedUploadV2MaterialLease) {
+        requiredEntry(id, lease).material.onResumeAuthorizationExpired?.invoke()
+    }
+
     suspend fun stagingRequest(
         id: String,
         lease: EncryptedUploadV2MaterialLease,

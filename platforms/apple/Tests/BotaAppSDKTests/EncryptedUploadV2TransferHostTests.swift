@@ -350,6 +350,48 @@ final class EncryptedUploadV2TransferHostTests: XCTestCase {
         ), control)
     }
 
+    func testOnlyExplicitExpiryOfTheRePresentedAuthorizationPermitsRecovery() async throws {
+        for (code, status, failDuringContext, shouldRecord) in [
+            (BotaSDKErrorCode.protocolRejected, UInt16(6), false, true),
+            (.protocolRejected, 6, true, false),
+            (.protocolRejected, 13, false, false),
+            (.protocolRejected, 4, false, false),
+            (.timeout, 6, false, false)
+        ] {
+            let fixture = try Fixture()
+            let registry = EncryptedUploadV2MaterialRegistry()
+            let observed = CapturedTransportSession()
+            var provider = EncryptedUploadV2MaterialProvider(
+                authorization: Data(repeating: 1, count: 408),
+                stagingRequest: { _ in throw CancellationError() }, submitManifest: { _ in },
+                finalize: { _ in }, completionReceipt: { _ in Data() }, cancel: {},
+                uploadContext: { _ in .init(challenge: Data(), exchangeProof: { _ in Data() }) }
+            )
+            provider.onResumeAuthorizationExpired = { await observed.set(1) }
+            try await registry.register(id: "material-id", provider: provider)
+            let failure = BotaSDKError(code: code, operation: .transferRecording, retryable: false,
+                                       protocolStatus: status, detail: "fixture")
+            let host = EncryptedUploadV2TransferHost(
+                rootDirectory: fixture.root, mapper: try CoreModelMapper(),
+                openTransfer: { _, _ in throw CancellationError() }, sendControl: { _ in },
+                services: .init(materialRegistry: registry, sendSignedDocument: { _, _, _, _ in throw failure },
+                                uploadCiphertext: { _, _ in }, confirmTransfer: { _, _ in }, nextWriteID: { 7 },
+                                refreshUploadContext: { _, validate in
+                                    try await validate()
+                                    if failDuringContext { throw failure }
+                                })
+            )
+            do {
+                _ = try await Self.collect(await host.execute(fixture.prepareEffect()))
+                XCTFail("Device acceptance is required for session preparation")
+            } catch let error as BotaSDKError {
+                XCTAssertEqual(error, failure)
+            }
+            let recorded = await observed.value != nil
+            XCTAssertEqual(recorded, shouldRecord)
+        }
+    }
+
     func testCompletionOperationsRejectConcurrentReentry() async throws {
         let fixture = try Fixture()
         let gate = SuspendedFirstCompletionCall()

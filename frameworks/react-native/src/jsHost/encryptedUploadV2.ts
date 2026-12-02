@@ -36,6 +36,8 @@ export interface JsEncryptedUploadV2MarkerDocument {
 /** App-scoped HTTP/material registrations. These callbacks do not verify signatures or decrypt. */
 export interface JsEncryptedUploadV2Material {
   authorization(context: JsHostContext): Promise<Uint8Array>;
+  /** A correlated device RESULT expired the exact retained authorization on the current link. */
+  retainedAuthorizationExpired?(context: JsHostContext): Promise<void>;
   /** Ephemeral HTTPS key response, never persisted or surfaced to application state. */
   localWifiControlGrant?(sessionId: string, context: JsHostContext): Promise<string>;
   /** Rust-validated durable recovery lineage, scoped to this managed upload. */
@@ -220,8 +222,8 @@ export class JsUploadContextExchange {
   refresh(provider: NonNullable<JsEncryptedUploadV2Material['uploadContext']>, context: JsHostContext): Promise<void> {
     return this.enqueue(context, () => this.refreshContext(provider, context));
   }
-  sendSignedBlob(blobKind: number, bytes: Uint8Array, context: JsHostContext): Promise<void> {
-    return this.enqueue(context, () => this.sendBlob(blobKind, bytes, context));
+  sendSignedBlob(blobKind: number, bytes: Uint8Array, context: JsHostContext, onExpired?: () => Promise<void>): Promise<void> {
+    return this.enqueue(context, () => this.sendBlob(blobKind, bytes, context, onExpired));
   }
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
@@ -286,7 +288,7 @@ export class JsUploadContextExchange {
     return number;
   }
 
-  private async sendBlob(blobKind: number, value: Uint8Array, context: JsHostContext): Promise<void> {
+  private async sendBlob(blobKind: number, value: Uint8Array, context: JsHostContext, onExpired?: () => Promise<void>): Promise<void> {
     const writeId = await this.randomId(context);
     const plan = object(this.codec('planEncryptedUploadV2SignedBlob', { blobKind, writeId, bytes: publicMetadataBytes(value),
       capacity: this.options.maximumWriteBytes!, maximumBlobBytes: this.options.maximumSignedBlobBytes }));
@@ -295,6 +297,7 @@ export class JsUploadContextExchange {
     let accepting = false;
     let began = false;
     let accepted = false;
+    let expiredResult: unknown;
     let primary: unknown;
     let failed = false;
     let transportFailed = false;
@@ -302,11 +305,17 @@ export class JsUploadContextExchange {
     const subscription = await this.options.gatt!(context, () => this.options.ports.ble!.subscribe(
       this.address('CHAR_TRANSFER_SIGNED_BLOB_V2'), notification => {
         if (!accepting) return;
+        try { this.requireOwner(context); } catch (error) { done.reject(error); return; }
         try {
-          this.requireOwner(context);
           const result = this.codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind, writeId, bytes: publicMetadataBytes(notification) });
           if (result === 'accepted') { accepted = true; done.resolve(result); }
-        } catch (error) { done.reject(error); }
+        } catch (error) {
+          // The codec checks kind and write ID before interpreting the terminal device status.
+          const rejection = error as { code?: string; protocolStatus?: number } | null;
+          if (rejection?.code === 'protocol_rejected' && rejection.protocolStatus !== undefined &&
+              rejection.protocolStatus === this.metadata.uploadAuthorizationExpiredStatus) expiredResult = error;
+          done.reject(error);
+        }
       }, context, error => { transportFailed = true; transportError = error; done.reject(error); }));
     try {
       this.requireOwner(context);
@@ -338,7 +347,13 @@ export class JsUploadContextExchange {
     }
     try { await this.removeSubscription(subscription, context); }
     catch (error) { primary = error; failed = true; this.markCleanupFailure(error, context); }
-    if (failed) throw primary;
+    if (failed) {
+      if (onExpired && expiredResult && primary === expiredResult && !accepted && !transportFailed && !this.poisoned) {
+        this.requireOwner(context);
+        await onExpired();
+      }
+      throw primary;
+    }
   }
 
   private timeout(): number {
@@ -443,6 +458,7 @@ export class JsEncryptedUploadV2Host {
   private startContext: JsEffectContext | null = null;
   private targetContext: JsEffectContext | null = null;
   private subscription: JsHostSubscription | null = null;
+  private subscriptionGeneration = 0;
   private queue: Uint8Array[] = [];
   private queuedBytes = 0;
   private queueWake = deferred<void>();
@@ -453,6 +469,7 @@ export class JsEncryptedUploadV2Host {
   private pumpPromise: Promise<void> | null = null;
   private boundaryGate: ReturnType<typeof deferred<void>> | null = null;
   private pendingCheckpoint: { requestId: string; native: JsValue; core: JsValue } | null = null;
+  private reconciledCheckpoint: { native: JsValue; core: JsValue } | null = null;
   private savedCheckpoint: JsValue | null = null;
   private loadedReceiverCheckpoint: JsValue | null = null;
   private pendingRepair: { frame: Uint8Array; missing: JsValue } | null = null;
@@ -546,14 +563,14 @@ export class JsEncryptedUploadV2Host {
       case 'SaveCheckpoint': {
         const checkpoint = this.normalize(object(payload).checkpoint ?? null);
         if (checkpoint === null) throw new BotaJsHostError('invalid_core_checkpoint', context.operation);
-        if (this.options.material && (!this.pendingCheckpoint
-          || canonical(this.pendingCheckpoint.core) !== canonical(checkpoint))) {
+        const pending = this.pendingCheckpoint ?? this.reconciledCheckpoint;
+        if (this.options.material && (!pending || canonical(pending.core) !== canonical(checkpoint))) {
           throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
         }
         const sinkRegistrationId = object(this.request).sink_id;
         const journal: CheckpointJournal = { version: 1, scope: this.scope, checkpoint,
           ...(typeof sinkRegistrationId === 'string' ? { sinkRegistrationId } : {}),
-          ...(this.pendingCheckpoint ? { receiverCheckpoint: this.pendingCheckpoint.native } : {}) };
+          ...(pending ? { receiverCheckpoint: pending.native } : {}) };
         const expected = clone(journal as unknown as JsValue);
         await this.step(context, () => this.options.ports.persistence.save(this.key, clone(expected), context));
         // An acknowledgement follows only after durable save and exact readable replacement.
@@ -561,6 +578,7 @@ export class JsEncryptedUploadV2Host {
         if (canonical(this.readCheckpoint(actual)) !== canonical(checkpoint) || canonical(actual) !== canonical(expected)) {
           throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
         }
+        if (pending === this.reconciledCheckpoint && pending) this.loadedReceiverCheckpoint = pending.native;
         this.savedCheckpoint = checkpoint;
         return event('CheckpointSaved');
       }
@@ -689,7 +707,9 @@ export class JsEncryptedUploadV2Host {
       this.authorizationSha256 = admitted.sha256 ?? null;
       this.authorization?.fill(0);
       this.authorization = authorization.slice();
-      await this.sendSignedBlob(number(admitted.blobKind), authorization, context);
+      const material = this.options.material!;
+      await this.contextExchange().sendSignedBlob(number(admitted.blobKind), authorization, context,
+        material.retainedAuthorizationExpired ? () => material.retainedAuthorizationExpired!(context) : undefined);
       return event('SessionPrepared', { authorization_sha256: this.authorizationSha256 });
     } finally { authorization.fill(0); }
   }
@@ -758,7 +778,9 @@ export class JsEncryptedUploadV2Host {
     const checkpoint = fields.checkpoint ?? null;
     let native = this.codec('initialEncryptedUploadV2ReceiverCheckpoint', {});
     if (checkpoint !== null) {
-      if (!this.loadedReceiverCheckpoint) throw new BotaJsHostError('checkpoint_integrity_missing', context.operation);
+      if (!this.loadedReceiverCheckpoint || canonical(this.coreCheckpoint(this.loadedReceiverCheckpoint)) !== canonical(checkpoint)) {
+        throw new BotaJsHostError('checkpoint_integrity_missing', context.operation);
+      }
       native = this.loadedReceiverCheckpoint;
     }
     const capabilities = object(request.capabilities!);
@@ -774,15 +796,16 @@ export class JsEncryptedUploadV2Host {
     void opened.promise.catch(() => undefined);
     let accepting = false;
     let opening = true;
+    const subscriptionGeneration = this.subscriptionGeneration;
     this.subscription = await this.options.gatt!(context, () => this.options.ports.ble!.subscribe(
       this.address('CHAR_RECORDING_TRANSFER_V2'), value => {
-        if (!accepting || this.closed) return;
+        if (!accepting || this.closed || subscriptionGeneration !== this.subscriptionGeneration) return;
         if (this.confirmationListener) { this.confirmationListener(value); return; }
         try {
           this.requireOwner(context);
           const bytes = Uint8Array.from(publicMetadataBytes(value));
           if (opening) {
-            const result = this.codec('acceptEncryptedUploadV2Opening', { request: this.request, checkpoint,
+            const result = this.codec('acceptEncryptedUploadV2Opening', { request: this.request, checkpoint, includeRejectedCheckpoint: true,
               bytes: publicMetadataBytes(bytes) });
             if (result !== null) { opening = false; opened.resolve(result); }
             return;
@@ -795,6 +818,7 @@ export class JsEncryptedUploadV2Host {
           this.queueWake.resolve();
         }
       }, context, error => {
+        if (this.closed || subscriptionGeneration !== this.subscriptionGeneration) return;
         if (this.confirmationError) { this.confirmationError(error); return; }
         opened.reject(error);
         this.queueFailure = error;
@@ -811,7 +835,23 @@ export class JsEncryptedUploadV2Host {
       try { accepting = true; this.transferAttempted = true; await this.write(command, 'CHAR_TRANSFER_CONTROL_V2', context); }
       finally { command.fill(0); }
       const result = await catalogResult(opened.promise, this.timeout(), context);
-      if (result === 'resume_rejected') { this.transferAttempted = false; await this.cleanupTransfer(context); return event('ResumeRejected'); }
+      if (result !== 'opened') {
+        this.transferAttempted = false; // RESUME_REJECT already released the device's transfer.
+        await this.cleanupTransfer(context);
+        const candidate = object(result).resumeRejected;
+        if (!candidate || !checkpoint || this.reconciledCheckpoint) {
+          throw new BotaJsHostError('checkpoint_reconciliation_failed', context.operation);
+        }
+        const native = object(candidate);
+        // Re-read the retained ciphertext before returning any offset that can truncate the sink.
+        const verified = await this.inspectFile(this.options.sink, decimal(native.next_ciphertext_offset), false, context, false);
+        if (canonical(verified.sha256) !== canonical(native.prefix_sha256!)) {
+          throw new BotaJsHostError('integrity_failed', context.operation);
+        }
+        const core = this.coreCheckpoint(native);
+        this.reconciledCheckpoint = { native, core };
+        return event('ResumeReconciled', { checkpoint: core });
+      }
       await context.emit(event('TransferStarted'));
       this.pumpPromise = this.pump();
       void this.pumpPromise.catch(() => undefined);
@@ -1080,6 +1120,7 @@ export class JsEncryptedUploadV2Host {
   }
 
   private async cleanupTransfer(context: JsHostContext | null): Promise<void> {
+    this.subscriptionGeneration++;
     if (this.localWifi) { await this.localWifi.close(); return; }
     let failed = false;
     let failure: unknown;

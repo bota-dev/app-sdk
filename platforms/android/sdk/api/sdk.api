@@ -1106,11 +1106,13 @@ public final class dev/bota/sdk/EncryptedUploadV2Material {
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/UUID;ILdev/bota/sdk/EncryptedUploadV2SecurityPolicy;[BLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun cancelPreparation (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getMaterialId ()Ljava/lang/String;
+	public final fun getOnResumeAuthorizationExpired ()Lkotlin/jvm/functions/Function0;
 	public final fun getOwnerRevision-pVg5ArA ()I
 	public final fun getPolicy ()Ldev/bota/sdk/EncryptedUploadV2SecurityPolicy;
 	public final fun getRecordingId ()Ljava/lang/String;
 	public final fun getUploadContext ()Lkotlin/jvm/functions/Function2;
 	public final fun getUploadSessionId ()Ljava/util/UUID;
+	public final fun setOnResumeAuthorizationExpired (Lkotlin/jvm/functions/Function0;)V
 	public fun toString ()Ljava/lang/String;
 }
 

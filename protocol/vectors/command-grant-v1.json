@@ -1,0 +1,32 @@
+{
+  "description": "Public offline interoperability vector. Both transports carry the same command. Use only the fixed test time and public test recipient scalar 1. The one-time signing key was discarded.",
+  "cloudPublicKeyHex": "317527d9815428bbe20a5e30ccae2977fd74e6346943905d933627a72a8be3cd96e27e542738b0c96b3f55ee000981be907c6344ff2e55e70165f3f96eeade55",
+  "recipientPrivateScalar": 1,
+  "devicePublicKeyHex": "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+  "verificationTime": 1700000010,
+  "nonceHex": "0102030405060708090a0b0c0d0e0f10",
+  "credentialCommitmentHex": "9d6585fd68e4cfe073d76c19bd317529ad959158b3f50deff4be06dce5eb9e07",
+  "expected": {
+    "env": "dev",
+    "command_id": "cmd_public_transport_vector",
+    "device_id": "dev_public_transport_vector",
+    "binding_generation": 7,
+    "type": "start_recording",
+    "params": {},
+    "iat": 1700000000,
+    "exp": 1700000300
+  },
+  "heartbeat": {
+    "id": "cmd_public_transport_vector",
+    "type": "start_recording",
+    "params": {},
+    "expires_at": "2023-11-14T22:18:20.000Z",
+    "grant_token": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImJvdGEtZGlyZWN0LWNvbW1hbmQtdjEiLCJraWQiOiJncmFudC1kZXYtMSJ9.eyJlbnYiOiJkZXYiLCJjb21tYW5kX2lkIjoiY21kX3B1YmxpY190cmFuc3BvcnRfdmVjdG9yIiwiZGV2aWNlX2lkIjoiZGV2X3B1YmxpY190cmFuc3BvcnRfdmVjdG9yIiwiZGV2aWNlX2tleV9zaGEyNTYiOiJkODc1ZGI3ZGVmMjMyMjM2YWVjNzM4YzZiMGJiM2U4MDE0MmY1ZDBmZDhmNGRmMjRmZWQ2ZWVmNWNiYjUwZDlmIiwiY3JlZGVudGlhbF9jb21taXRtZW50IjoiOWQ2NTg1ZmQ2OGU0Y2ZlMDczZDc2YzE5YmQzMTc1MjlhZDk1OTE1OGIzZjUwZGVmZjRiZTA2ZGNlNWViOWUwNyIsImJpbmRpbmdfZ2VuZXJhdGlvbiI6NywidHlwZSI6InN0YXJ0X3JlY29yZGluZyIsInBhcmFtcyI6e30sImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAwMzAwfQ.gqtyz1NHrX9Mjy5Wy-WKp2wSr-kq0JyaUxMh6m5AUwBv19y69QlFJs8j9hRD6v6WJxnN6C8eW3Sgkbn4IG0lTQ"
+  },
+  "grant": {
+    "profile": "command-grant-v1",
+    "command_id": "cmd_public_transport_vector",
+    "grant_blob": "BMnj/HNI1dsckP6Z1S5JeMkyo4/+twpmdgsFGZpXi5b4fy9ts3LwNdEcACX9K323bp0O5vwyRC3s0jSnm7i4BhUrddcVfbqmS9oQ/NsRaAC87z9or5VQo5vRZ7VMXDh5ZhAKh/w9zNhDQ67wxmRDcTXIX2tqBkmQVIrjmpMreqO8A0OZLPA7IOnRAbPbYpcaOsBa97R9Hd4eWsOz3RN794/QAIbEXpa7J+afYpwcVFeuccgd+BV6omRHJuNq2Sm2r+iI8VgZE1VUjlAwU2nFRaQx+5eBZNj5yPFEVqGyYdFOm2g0cmtn52tcpTc5NyL1wmMKtpz+D56682wsp7TloI3M0EUM3x/X12HjsgEN0DagFRy+TfWphdK6wJ+EfUAm76+ipwsFtOF3dTLrTtUxeQVvbN9quFdURqRjk7QB+4SQ7j5Nd5MhvpcvbeI5h+WOsq+t14GWGPNG4gO4vL6C9rbALKjriKEyMWDXIGHAXBNH4BHe0wsOhlJ54Plj8u7gKG3RS8A6++1Tco+5omzEJmLh53yxx+EEffEGX9ek/h7IhIsPi16cIix0Sdzl6Syy/eq1kvboK+cW2D+dz60c7HX5qEoIZFTJHU5hrn2fxqcfAzYwjcydtcjZCJ/tF5Q1UedGbY7FP2ANVS8aN6FnV4/hQR4JV8n2ZnDS0IBkPUfQwbsZ79bLMu1hAlqAmaRMYLMwp8ZVopwPzuwse/8ci2GQo0NfYGEB7wBOcig+zDE18Ong3OHilah0s7qn31VCQcnNqEPSirjCs1YTjsX9lf6lhTHPwQ2HRhf2XKxLOWdT3Ul41EExJIOQ7vb85VYrUJgxls5j2fWR2BRNo1tmiz0vLf3ad7f1rX/RmcapetVXrd5dG7xiefxF2EzvlU6TxO7yR/KGmbBYLFC+7OV4pxqsAeK+AS16q7U6sBgP7ckBOPA2G/oKy6Oty/LYh2NXHv6c5VG0SbopJlNBTOmsPafQO0Tj8kx7OgIfyDzpVn0BkqVf9oQ5iqBrOPfpM2NPF9+rParLeo4/PYLJzS8OWkBaUWLi1UATsGdxGPK6p0XyDtgER3TNiVxQA2I0dO+QQV9z/gZ58lsQSE9Yde8TeMeulXYFNBw=",
+    "expires_at": "2023-11-14T22:18:20.000Z"
+  }
+}

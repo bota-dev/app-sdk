@@ -535,7 +535,9 @@ fn validate_native_checkpoint(checkpoint: &NativeCheckpoint) -> Result<(), Devic
         || checkpoint.window_packets == 0
         || checkpoint.data_payload_bytes == 0
         || (checkpoint.revision == 0) != (checkpoint.next_ciphertext_offset == 0)
-        || checkpoint.highest_contiguous_sequence == Some(0)
+        // After verifying a nonempty device-reported prefix, the receiver restarts
+        // its sequence at zero until the first retransmitted window is durable.
+        || (checkpoint.next_ciphertext_offset == 0 && checkpoint.highest_contiguous_sequence.is_some())
     {
         return Err(invalid(
             "encrypted upload native checkpoint shape is invalid",
@@ -793,6 +795,20 @@ mod tests {
             .unwrap_err()
             .code,
             ErrorCode::IdentityMismatch
+        );
+        journal["receiverCheckpoint"]["highest_contiguous_sequence"] = object!(0);
+        let resumed = call("nativeEncryptedUploadV2Checkpoint", {
+            let mut input = expected.clone();
+            input["journal"] = journal.clone();
+            input
+        })
+        .unwrap();
+        assert_eq!(resumed["highestContiguousSequence"], 0);
+        let mut selection = plan_input();
+        selection["checkpoint"] = resumed;
+        assert_eq!(
+            call("planEncryptedUploadV2Request", selection).unwrap()["transport_session_id"],
+            native["transportSessionId"]
         );
         journal["receiverCheckpoint"]["revision"] = object!(3);
         assert_eq!(

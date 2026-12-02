@@ -49,6 +49,7 @@ final class EncryptedUploadV2TransferControlTests: XCTestCase {
         let snapshot = await probe.snapshot()
         XCTAssertEqual(snapshot.calls, [.subscribe, .write, .write, .unsubscribe])
         XCTAssertEqual(snapshot.frames.map(\.first), [0x20, 0x24])
+        XCTAssertEqual(snapshot.frames[1].suffix(4), Data([0x0E, 0, 0, 0]))
     }
 
     func testStartRetainsLiveNotificationOwnershipUntilExplicitAbort() async throws {
@@ -85,6 +86,7 @@ final class EncryptedUploadV2TransferControlTests: XCTestCase {
         snapshot = await probe.snapshot()
         XCTAssertEqual(snapshot.calls.last, .unsubscribe)
         XCTAssertEqual(snapshot.frames.map(\.first), [0x20, 0x24])
+        XCTAssertEqual(snapshot.frames[1].suffix(4), Data([0xFF, 0, 0, 0]))
     }
 
     func testActiveTransferWritesAFrameOnlyForItsExactTransportSession() async throws {

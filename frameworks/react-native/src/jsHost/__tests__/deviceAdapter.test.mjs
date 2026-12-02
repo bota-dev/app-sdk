@@ -1732,3 +1732,173 @@ for (const matches of [true, false]) {
     } finally { await f.adapter.destroy(); f.core.dispose(); }
   });
 }
+
+async function cloudRelayFixture(t, mtu = 67) {
+  const f = controlFixture();
+  f.ports.ble.getMtu = async () => mtu;
+  const vector = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/command-grant-v1.json', import.meta.url), 'utf8'));
+  const capabilities = Buffer.from([1,2,24,0,127,0,0,0,0,16,0,4,100,0,4,0,8,0,0,0,4,0,0,0]);
+  f.values.set(f.metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2, capabilities);
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.from(vector.nonceHex, 'hex'));
+  const frames = [], state = { result: 0, match: true };
+  let callback;
+  const subscribe = f.ports.ble.subscribe;
+  f.ports.ble.subscribe = async (address, notify, ...args) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) return subscribe(address, notify, ...args);
+    callback = notify;
+    return { async remove() {
+      if (state.removeGate) { state.removeGate.enter(); await state.removeGate.pending; }
+      callback = undefined;
+    } };
+  };
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, bytes, ...args) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) return write(address, bytes, ...args);
+    assert.equal(address.serviceUuid, f.metadata.SERVICE_BOTA_STORAGE);
+    frames.push(Buffer.from(bytes));
+    if (bytes[0] === 0x60 && state.beginGate) {
+      state.beginGate.enter();
+      await state.beginGate.pending;
+    }
+    if (bytes[0] === 0x62) {
+      const result = Buffer.alloc(10);
+      Buffer.from(bytes).copy(result);
+      result[0] = 0x64;
+      result.writeUInt16LE(state.result, 8);
+      const wrongId = Buffer.from(result); wrongId[4] ^= 0xff; callback(wrongId);
+      const wrongKind = Buffer.from(result); wrongKind[2] = 8; callback(wrongKind);
+      if (state.match) callback(result);
+    }
+  };
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const runtime = createBotaReactNativeJsRuntime(f.ports);
+  t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+  await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+  const device = await runtime.client.devices.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
+  const delivery = { profile: vector.grant.profile, commandId: vector.grant.command_id, serialNumber: device.serialNumber,
+    expiresAt: new Date(Date.now() + 300_000).toISOString(), grantBlob: vector.grant.grant_blob };
+  const deliver = (value = delivery) => runtime.client.devices.deliverCloudCommandEnvelope(device, value);
+  const readLowLevelNonce = () => runtime.sdk.controls.readAuthNonce(device);
+  const nonceReads = () => f.calls.filter(([operation, address]) =>
+    operation === 'read' && address.characteristicUuid === f.metadata.CHAR_AUTH_NONCE).length;
+  return { f, device, manager: runtime.client.devices, frames, state, vector, delivery, deliver, capabilities,
+    readLowLevelNonce, nonceReads };
+}
+
+test('runtime keeps a competing low-level nonce read outside grant issuance and signed RESULT', { timeout: 5000 }, async t => {
+  const { f, manager, device, delivery, state, frames, vector, readLowLevelNonce, nonceReads } = await cloudRelayFixture(t);
+  const grant = f.gate();
+  state.removeGate = f.gate();
+  const relay = manager.relayCloudCommand(device, async nonce => {
+    assert.equal(nonce, vector.nonceHex);
+    grant.enter();
+    await grant.pending;
+    return delivery;
+  });
+  try {
+    await grant.entered;
+    const low = readLowLevelNonce();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nonceReads(), 1);
+    assert.equal(frames.length, 0);
+    grant.release();
+    await state.removeGate.entered;
+    assert.equal(nonceReads(), 1);
+    state.removeGate.release();
+    assert.equal(await low, vector.nonceHex);
+    await relay;
+    assert.equal(nonceReads(), 2);
+    assert.equal(frames.at(-1)[0], 0x62);
+  } finally {
+    grant.release();
+    state.removeGate.release();
+    await relay.catch(() => {});
+  }
+});
+
+test('runtime drains cancelled signed BEGIN and removes its subscription before a new nonce read', { timeout: 5000 }, async t => {
+  const { f, manager, device, delivery, state, frames, vector, readLowLevelNonce, nonceReads } = await cloudRelayFixture(t);
+  state.beginGate = f.gate();
+  state.removeGate = f.gate();
+  const controller = new AbortController();
+  const relay = manager.relayCloudCommand(device, async () => delivery, controller.signal);
+  const cancelled = assert.rejects(relay);
+  try {
+    await state.beginGate.entered;
+    controller.abort();
+    await cancelled;
+    await assert.rejects(readLowLevelNonce(), { code: 'operation_in_progress' });
+    const next = manager.relayCloudCommand(device, async nonce => {
+      assert.equal(nonce, vector.nonceHex);
+      return delivery;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nonceReads(), 1);
+    assert.deepEqual(frames.map(frame => frame[0]), [0x60]);
+    state.beginGate.release();
+    await state.removeGate.entered;
+    assert.equal(nonceReads(), 1);
+    assert.ok(frames.every(frame => frame[0] === 0x60 || frame[0] === 0x63));
+    state.removeGate.release();
+    await next;
+    assert.equal(nonceReads(), 2);
+    assert.equal(frames.filter(frame => frame[0] === 0x60).length, 2);
+    assert.equal(frames.filter(frame => frame[0] === 0x62).length, 1);
+  } finally {
+    state.beginGate.release();
+    state.removeGate.release();
+  }
+});
+
+test('managed cloud relay preserves exact opaque bytes on signed-blob frames and never writes a manual command', async t => {
+  const { f, device, manager, frames, vector, delivery, deliver } = await cloudRelayFixture(t);
+  assert.equal(await manager.readAuthNonce(device), vector.nonceHex);
+  const ciphertext = Buffer.from(vector.grant.grant_blob, 'base64');
+  for (const opaque of [ciphertext, Buffer.alloc(4096, 0x65)]) {
+    frames.length = 0;
+    assert.equal(await deliver({ ...delivery, grantBlob: opaque.toString('base64') }), undefined);
+    const begin = frames[0];
+    assert.deepEqual([...begin.subarray(0,4)], [0x60,2,9,0]);
+    assert.equal(begin.readUInt16LE(8), opaque.length);
+    assert.ok(frames.length > 3);
+    assert.ok(frames.every(frame => frame.length <= 64 && frame.readUInt32LE(4) === begin.readUInt32LE(4)));
+    assert.deepEqual(Buffer.concat(frames.filter(frame => frame[0] === 0x61).map(frame => frame.subarray(12))), opaque);
+    assert.equal(frames.at(-1)[0], 0x62);
+  }
+  assert.equal(writesBeyondTimeSync(f).length, 0);
+  assert.ok([...f.saved.values()].every(value => !String(value).includes(delivery.grantBlob)));
+});
+
+test('cloud relay refuses wrong serial, malformed base64, expired metadata, and capacity overflow before BEGIN', async t => {
+  const { delivery, deliver, frames, capabilities } = await cloudRelayFixture(t);
+  for (const bad of [{ serialNumber:'OTHER' }, { profile:'legacy' }, { commandId:'' }, { expiresAt:'1970-01-01T00:00:00Z' },
+    { grantBlob:'YWJj\n' }, { grantBlob:Buffer.alloc(4097).toString('base64') }]) {
+    await assert.rejects(deliver({ ...delivery, ...bad }));
+  }
+  capabilities.writeUInt16LE(512, 8);
+  await assert.rejects(deliver());
+  assert.equal(frames.length, 0);
+});
+
+test('cloud relay caps a 517 ATT MTU at the 512-byte attribute limit', async t => {
+  const { delivery, deliver, frames } = await cloudRelayFixture(t, 517);
+  await deliver({ ...delivery, grantBlob: Buffer.alloc(1500, 0xc3).toString('base64') });
+  assert.equal(Math.max(...frames.map(frame => frame.length)), 512);
+});
+
+test('cloud relay refuses a small MTU before BEGIN', async t => {
+  const { deliver, frames } = await cloudRelayFixture(t, 66);
+  await assert.rejects(deliver());
+  assert.equal(frames.length, 0);
+});
+
+test('unmatched notifications time out and a device transport rejection aborts without reporting execution', { timeout: 45_000 }, async t => {
+  const { deliver, frames, state } = await cloudRelayFixture(t);
+  state.result = 5;
+  await assert.rejects(deliver());
+  assert.equal(frames.at(-1)[0], 0x63);
+  state.match = false;
+  state.result = 0;
+  await assert.rejects(deliver(), {code:'operation_timeout'});
+  assert.equal(frames.at(-1)[0], 0x63);
+});

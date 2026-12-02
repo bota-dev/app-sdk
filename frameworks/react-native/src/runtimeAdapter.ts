@@ -1,3 +1,4 @@
+import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 import type { RegulatoryAdapter } from './regulatory';
 import type { CountryConfigurationAdapter } from './countryConfiguration';
 import type { FindDeviceAdapter } from './findDevice';
@@ -8,6 +9,7 @@ import type { Spec as BackendSpec } from './specs/NativeBotaUploadV2Backend';
 export const BOTA_RUNTIME_API_VERSION = 1 as const;
 /** Optional JS-host extension; native ABI remains unchanged and fails preflight. */
 export type BotaRuntimeSpec = Spec & FindDeviceAdapter & RegulatoryAdapter & CountryConfigurationAdapter & {
+  deliverCloudCommandEnvelope: (device: Parameters<Spec['readAuthNonce']>[0], delivery: CloudCommandEnvelope) => Promise<void>;
   configureSecureWiFi: Spec['configureWiFi'];
   readWiFiProvisioningVersion: (device: Parameters<Spec['readWiFiStatus']>[0]) => Promise<number>;
   syncEncryptedRecordingV2LocalWifi: Spec['syncEncryptedRecordingV2'];

@@ -1,3 +1,4 @@
+import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
@@ -146,6 +147,7 @@ export type BotaDeprovisionResult = {
 };
 
 export type BotaDeviceSDKControlClient = {
+  deliverCloudCommandEnvelope(device: ConnectedDevice, delivery: CloudCommandEnvelope): Promise<void>;
   applyCountryConfiguration(device: ConnectedDevice, delivery: CountryConfigurationDelivery): Promise<CountryConfigurationResult>;
   readRegulatoryCapabilities(device: ConnectedDevice): Promise<RegulatoryCapabilities>;
   readRegulatoryStatus(device: ConnectedDevice): Promise<{ ready: boolean }>;
@@ -1074,6 +1076,9 @@ export const createBotaDeviceSDK = (
 
     async readRegulatoryCapabilities(_device) {
       throw new BotaRuntimeCompatibilityError('native_operation_unavailable', 'readRegulatoryCapabilities');
+    },
+    async deliverCloudCommandEnvelope(device, delivery) {
+      await requireNativeModule('deliverCloudCommandEnvelope').deliverCloudCommandEnvelope(toNativeConnectedDevice(device), delivery);
     },
     async applyCountryConfiguration(device, delivery) {
       return requireNativeModule('applyCountryConfiguration').applyCountryConfiguration(toNativeConnectedDevice(device), delivery);

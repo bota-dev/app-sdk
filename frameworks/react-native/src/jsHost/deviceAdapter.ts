@@ -1,3 +1,4 @@
+import type { GrantControlLease, OwnedCommandControls } from '../managers/connectionAuthorization';
 import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
   NativeEncryptedUploadV2ProfileDecision, NativeEncryptedUploadV2Recording, NativeStreamingUploadDestination,
@@ -36,6 +37,7 @@ export interface JsDeviceAdapterOptions {
   drainMaterial?(operationId: string, context: JsHostContext): Promise<void>;
 }
 export type JsDeviceAdapter = BotaDeviceAdapter & {
+  withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -66,13 +68,14 @@ interface QueuedControl {
   epoch: number;
   namespace: string;
   body?: (context: JsHostContext) => Promise<unknown>;
+  signal?: AbortSignal;
   workflow?: { operationId: string; start(): Promise<void> };
   resolve(value: unknown): void;
   reject(error: unknown): void;
 }
 
 const controls = [
-  'applyCountryConfiguration',
+  'applyCountryConfiguration', 'deliverCloudCommandEnvelope',
   'readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration',
   'readStatus', 'isProvisioned', 'readPublicKey', 'readAuthNonce', 'setApiEndpoint',
   'deliverCertificate', 'deliverBackendPublicKey', 'writeGrant', 'syncTime',
@@ -182,7 +185,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   ports.signal?.addEventListener('abort', scopeChanged, { once: true });
   const checkQueuedControl = (queued: QueuedControl) => {
     ready();
-    if (disconnecting || queued.epoch !== controlEpoch) throw new BotaJsHostError('operation_cancelled', queued.name);
+    if (queued.signal?.aborted || disconnecting || queued.epoch !== controlEpoch) throw new BotaJsHostError('operation_cancelled', queued.name);
     if (queued.owner !== deviceControls || queued.namespace !== ports.persistence.namespace ||
         queued.connection?.generation !== connection?.generation ||
         queued.connection?.device.id !== connection?.device.id ||
@@ -198,7 +201,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       catch (error) { queued.reject(error); continue; }
       const work = queued.workflow ? queued.workflow.start()
         : executor.direct(queued.name, context => queued.body ? queued.body(context)
-          : queued.owner.execute(queued.name, queued.args, context));
+          : queued.owner.execute(queued.name, queued.args, context), { signal: queued.signal });
       const active = { operationId: executor.activeOperationId, workflow: queued.workflow !== undefined, settled: Promise.resolve() };
       activeControl = active;
       active.settled = work.then(queued.resolve, queued.reject).then(() => {
@@ -208,13 +211,20 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     }
   };
   const queueControl = async (name: string, args: readonly unknown[],
-    body?: (context: JsHostContext) => Promise<unknown>): Promise<unknown> => {
+    body?: (context: JsHostContext) => Promise<unknown>, signal?: AbortSignal): Promise<unknown> => {
     ready();
     if (!connection && lostLinkCleanup && [
       'stopStatusUpdates', 'stopRecordingStateUpdates', 'stopWiFiStatusUpdates', 'stopDeviceLogs',
     ].includes(name)) return lostLinkCleanup;
     if (disconnecting) throw new BotaJsHostError('operation_cancelled', name);
-    executor.checkControlAdmission(name, activeControl?.operationId);
+    try { executor.checkControlAdmission(name, activeControl?.operationId); }
+    catch (error) {
+      if (error instanceof BotaJsHostError && error.code === 'operation_in_progress') {
+        const removal = deviceControls.releasePassiveObserver(name);
+        if (removal) return removal;
+      }
+      throw error;
+    }
     if (controlQueue.length >= 32) throw new BotaJsHostError('operation_in_progress', name);
     const owner = deviceControls;
     const physical = connection ? { device: { ...connection.device }, generation: connection.generation } : null;
@@ -222,8 +232,20 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     // No caller-owned object may retarget a queued device, settings frame or grant.
     const capturedArgs = args.map(value => value === undefined ? undefined : JSON.parse(JSON.stringify(value)) as unknown);
     return new Promise((resolve, reject) => {
-      controlQueue.push({ name, args: capturedArgs, body, owner, connection: physical, epoch: controlEpoch,
-        namespace: ports.persistence.namespace, resolve, reject });
+      const queued: QueuedControl = { name, args: capturedArgs, body, owner, connection: physical, epoch: controlEpoch,
+        namespace: ports.persistence.namespace, signal,
+        resolve(value) { signal?.removeEventListener('abort', withdraw); resolve(value); },
+        reject(error) { signal?.removeEventListener('abort', withdraw); reject(error); },
+      };
+      const withdraw = () => {
+        const index = controlQueue.indexOf(queued);
+        if (index < 0) return; // The executor owns cleanup of an active operation.
+        controlQueue.splice(index, 1);
+        queued.reject(new BotaJsHostError('operation_cancelled', name));
+      };
+      controlQueue.push(queued);
+      signal?.addEventListener('abort', withdraw, { once: true });
+      if (signal?.aborted) withdraw();
       pumpControls();
     });
   };
@@ -406,6 +428,25 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       return signal ? Object.freeze({ ...context, signal }) : context;
     },
     profileContext(operationId, signal) { return adapter.context(operationId, signal); },
+    async withCommandGrant<T>(device: Parameters<GrantControlLease>[0], attempt: Parameters<GrantControlLease>[1],
+      work: (controls: OwnedCommandControls) => Promise<T>): Promise<T> {
+      const physical = { ...captured(device) };
+      const owner = deviceControls;
+      // Reserve the adapter, including the HTTP gap: Wi-Fi, reset, and protected
+      // uploads use the same physical nonce and cannot interleave a separate read.
+      return await queueControl('readAuthNonce', [physical], async context => {
+        context.signal.addEventListener('abort', attempt.cancel, { once: true });
+        try {
+          if (context.signal.aborted) attempt.cancel();
+          return await work({
+            nonce: () => owner.execute('readAuthNonce', [physical], context) as Promise<string | null>,
+            record: (action, grant) => owner.execute(action === 'start' ? 'requestStartRecording' : 'requestStopRecording',
+              [physical, grant], context) as ReturnType<OwnedCommandControls['record']>,
+            relay: async envelope => { await owner.execute('deliverCloudCommandEnvelope', [physical, envelope], context); },
+          });
+        } finally { context.signal.removeEventListener('abort', attempt.cancel); }
+      }, attempt.signal) as T;
+    },
     async readNonce(operationId) {
       const context = adapter.context(operationId);
       executor.check(context);

@@ -211,6 +211,8 @@ public struct EncryptedUploadV2Material: @unchecked Sendable {
     public let uploadContext: EncryptedUploadV2ContextProvider?
     public let shouldUploadCiphertext: CiphertextUploadDecision
     public let reconcileStaging: StagingReconciler?
+    /// Called only after the device explicitly rejects an authorization as expired.
+    public var onResumeAuthorizationExpired: (@Sendable () async throws -> Void)?
     let stagingRequest: StagingRequest
     let submitMarkers: MarkerSubmitter?
     let submitManifest: ManifestSubmitter
@@ -254,7 +256,7 @@ public struct EncryptedUploadV2Material: @unchecked Sendable {
     }
 
     var provider: EncryptedUploadV2MaterialProvider {
-        .init(
+        var provider = EncryptedUploadV2MaterialProvider(
             authorization: authorization,
             stagingRequest: stagingRequest,
             submitManifest: { try await submitManifest($0.manifest, $0.evidence) },
@@ -266,6 +268,8 @@ public struct EncryptedUploadV2Material: @unchecked Sendable {
             reconcileStaging: reconcileStaging,
             submitMarkers: submitMarkers
         )
+        provider.onResumeAuthorizationExpired = onResumeAuthorizationExpired
+        return provider
     }
 
     public func cancelPreparation() async {

@@ -300,6 +300,112 @@ fn nonce_change_recovery_is_bounded_and_durable_exact_replay() {
     assert_eq!(run(&i,json!({"type":"AcceptRecovery","parent":entry(),"responseJson":bad.to_string(),"visited":[SESSION]})).unwrap_err(),ManagedUploadError::IdentityConflict);
 }
 #[test]
+fn rotated_ble_nonce_can_retry_only_the_accepted_authorization_at_its_durable_checkpoint() {
+    let mut i = input();
+    i["checkpoint"] = json!({
+        "version":1, "uploadSessionId":SESSION, "ownerRevision":2,
+        "revision":12, "nextCiphertextOffset":"216", "prefixSha256":"13".repeat(32),
+        "highestContiguousSequence":1, "transportSessionId":"13", "sinkRegistrationId":"sink",
+        "windowPackets":16, "dataPayloadBytes":108
+    });
+    let mut s = session();
+    s["authorization_base64"] = json!("A".repeat(544));
+    s["authorization_sha256"] = json!(digest(&[0; 408]));
+    let event = json!({"type":"RestoreDecision","entry":entry(),"responseJson":s.to_string(),
+        "nowMs":0,"authorizationNonceSha256":digest(&[0;16]),"nonce":vec![1;16],"hop":0});
+    let ready = run(
+        &i,
+        json!({"type":"SaveJournal","entry":entry(),"phase":"ready",
+        "authorizationNonceSha256":digest(&[0;16])}),
+    )
+    .unwrap()["record"]
+        .clone();
+    let mark = |record: &Value, owner: Value| {
+        run(
+            &i,
+            json!({"type":"MarkRetainedAuthorizationExpired","record":record,"entry":owner}),
+        )
+    };
+    let marked = mark(&ready, entry()).unwrap()["record"].clone();
+    assert_eq!(marked["retainedAuthorizationExpired"], true);
+    assert_eq!(
+        run(&i, json!({"type":"Inspect","record":marked})).unwrap()["record"],
+        marked
+    );
+    let mut other_owner = entry();
+    other_owner["ownerRevision"] = json!(3);
+    other_owner["sessionId"] = json!(UUID);
+    assert_eq!(
+        mark(&ready, other_owner.clone()).unwrap_err(),
+        ManagedUploadError::IdentityConflict
+    );
+    let saved = run(
+        &i,
+        json!({"type":"SaveJournal","previous":marked,"entry":other_owner,
+        "phase":"ready","recoveredFrom":entry(),"authorizationNonceSha256":digest(&[1;16])}),
+    )
+    .unwrap();
+    assert!(
+        saved["record"]
+            .get("retainedAuthorizationExpired")
+            .is_none()
+    );
+    let mut stale = event.clone();
+    stale["retainedAuthorizationRejected"] = json!(true);
+    stale["nonce"] = json!(vec![0; 16]);
+    assert_eq!(run(&i, stale).unwrap_err(), ManagedUploadError::Expired);
+
+    let decision = run(&i, event.clone()).unwrap();
+    assert_eq!(decision["checkNonce"], true);
+    assert_eq!(decision["retryAcceptedAuthorization"], true);
+    assert_eq!(decision["recover"], false);
+    for (field, value) in [
+        ("ownerRevision", json!(1)),
+        ("uploadSessionId", json!(UUID)),
+        ("revision", json!(0)),
+        ("nextCiphertextOffset", json!("0")),
+        ("highestContiguousSequence", Value::Null),
+    ] {
+        let mut other = i.clone();
+        other["checkpoint"][field] = value;
+        let decision = run(&other, event.clone()).unwrap();
+        assert_eq!(decision["retryAcceptedAuthorization"], false, "{field}");
+        assert_eq!(decision["recover"], true, "{field}");
+    }
+    for (field, value) in [
+        ("recoveryNonceBase64", json!("AQEBAQEBAQEBAQEBAQEBAQ==")),
+        ("nowMs", json!(1_893_456_000_000u64)),
+        ("retainedAuthorizationRejected", json!(true)),
+    ] {
+        let mut other = event.clone();
+        other[field] = value;
+        let decision = run(&i, other).unwrap();
+        assert_eq!(decision["retryAcceptedAuthorization"], false, "{field}");
+        assert_eq!(decision["recover"], true, "{field}");
+    }
+    let mut terminal_session = s.clone();
+    terminal_session["state"] = json!("published");
+    let mut terminal = event.clone();
+    terminal["retainedAuthorizationRejected"] = json!(true);
+    terminal["nonce"] = Value::Null;
+    terminal["responseJson"] = json!(terminal_session.to_string());
+    assert_eq!(run(&i, terminal).unwrap_err(), ManagedUploadError::Expired);
+    let mut other = event.clone();
+    other["authorizationNonceSha256"] = json!(digest(&[2; 16]));
+    assert_eq!(
+        run(&i, other).unwrap_err(),
+        ManagedUploadError::IdentityConflict
+    );
+    s["authorization_sha256"] = json!("11".repeat(32));
+    let mut corrupt = event;
+    corrupt["responseJson"] = json!(s.to_string());
+    assert_eq!(
+        run(&i, corrupt).unwrap_err(),
+        ManagedUploadError::InvalidDocument
+    );
+}
+
+#[test]
 fn stale_evidence_and_bad_manifest_fail_before_http_plan() {
     let mut e = evidence();
     e["ciphertextLength"] = json!("901");
