@@ -111,7 +111,12 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
     const code = error.errorCode === 404 ? 'characteristic_not_found'
       : error.errorCode === 302 ? 'service_not_found' : undefined;
     return code ? Object.assign(new Error('Requested BLE endpoint is absent'), {
-      code, serviceUuid: address.serviceUuid, characteristicUuid: address.characteristicUuid, peripheralId: address.peripheralId,
+      code, errorCode: error.errorCode,
+      ...Object.fromEntries(['androidErrorCode', 'iosErrorCode', 'attErrorCode'].flatMap(key => {
+        const value = (error as Record<string, unknown>)[key];
+        return typeof value === 'number' && Number.isSafeInteger(value) ? [[key, value]] : [];
+      })),
+      serviceUuid: address.serviceUuid, characteristicUuid: address.characteristicUuid, peripheralId: address.peripheralId,
       ...(write ? { notSubmitted: true } : {}),
     }) : error;
   };

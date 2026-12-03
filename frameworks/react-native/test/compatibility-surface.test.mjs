@@ -46,6 +46,10 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['requestFindDevice', '(device: ConnectedDevice, requestId: string, fetchGrant: (nonce: string) => Promise<string>, durationSeconds?: number, binding?: FindBindingProvider) => Promise<FindDeviceStatus>'],
     ['requestStopFindDevice', '(device: ConnectedDevice, requestId: string, fetchGrant: (nonce: string) => Promise<string>, binding?: FindBindingProvider) => Promise<FindDeviceStatus>'],
   ]) additions.members.DeviceManager.push({name, type, optional: false, readonly: false, declarationKinds: ['MethodDeclaration']});
+  additions.members.OTAManager = [...(additions.members.OTAManager ?? []), {
+    name: 'performUpdateWithRecovery', optional: false, readonly: false, declarationKinds: ['MethodDeclaration'],
+    type: '(device: ConnectedDevice, firmware: FirmwareInfo, grantBlob?: string | (() => Promise<string>), restartRequested?: boolean) => Promise<void>',
+  }];
   const optionalBoolean = name => ({ name, optional: true, readonly: false,
     declarationKinds: ['PropertySignature'], type: 'boolean | undefined' });
   additions.members.UploadInfo.push(optionalBoolean('reuploadRequired'));

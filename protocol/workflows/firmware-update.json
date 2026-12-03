@@ -54,12 +54,12 @@
       "name": "firmware-update-checkpoint-resume",
       "classification": "resume",
       "sourceTest": "__tests__/ProtocolHandlerFirmwareUpload.test.ts#uses an ACK that arrives before the flow-control wait begins",
-      "rustTest": "firmware_update_workflow::transfer_resume_reuses_blob_but_restarts_device_at_offset_zero",
+      "rustTest": "firmware_update_workflow::retry_downloads_current_blob_before_ble_and_reconnect_only_resumes_readback",
       "command": "update_firmware",
       "capabilities": ["ble", "timer", "persistence", "network_transfer", "progress", "firmware_blob"],
-      "inputs": ["transfer_checkpoint_loaded", "subscribed", "device_ready", "blob_read_zero"],
+      "inputs": ["transfer_checkpoint_loaded", "downloaded", "subscribed", "device_ready", "blob_read_zero"],
       "expected": {
-        "effects": ["load_checkpoint", "subscribe", "start_upload", "read_blob_from_zero"],
+        "effects": ["load_checkpoint", "download", "subscribe", "start_upload", "read_blob_from_zero"],
         "notifications": ["started", "firmware_progress"],
         "terminalStatus": "running"
       }

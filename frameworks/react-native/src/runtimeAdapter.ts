@@ -2,13 +2,14 @@ import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 import type { RegulatoryAdapter } from './regulatory';
 import type { CountryConfigurationAdapter } from './countryConfiguration';
 import type { FindDeviceAdapter } from './findDevice';
-import type { Spec } from './specs/NativeBotaDeviceSDK';
+import type { NativeConnectedDevice, NativeFirmwareImage, Spec } from './specs/NativeBotaDeviceSDK';
 import type { Spec as BackendSpec } from './specs/NativeBotaUploadV2Backend';
 
 /** The bridge contract is independent of npm, SwiftPM and Maven package versions. */
 export const BOTA_RUNTIME_API_VERSION = 1 as const;
 /** Optional JS-host extension; native ABI remains unchanged and fails preflight. */
-export type BotaRuntimeSpec = Spec & FindDeviceAdapter & RegulatoryAdapter & CountryConfigurationAdapter & {
+export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & FindDeviceAdapter & RegulatoryAdapter & CountryConfigurationAdapter & {
+  updateFirmware(device: NativeConnectedDevice, image: NativeFirmwareImage & { sha256?: string; restartRequested?: boolean; grantBlob?: string | (() => Promise<string>) }): Promise<void>;
   deliverCloudCommandEnvelope: (device: Parameters<Spec['readAuthNonce']>[0], delivery: CloudCommandEnvelope) => Promise<void>;
   configureSecureWiFi: Spec['configureWiFi'];
   readWiFiProvisioningVersion: (device: Parameters<Spec['readWiFiStatus']>[0]) => Promise<number>;

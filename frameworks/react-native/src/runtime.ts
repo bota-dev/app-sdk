@@ -49,6 +49,8 @@ export type { JsEncryptedUploadV2Material } from './jsHost/encryptedUploadV2';
 export type { JsRecordingUploadTarget } from './jsHost/recordingUploads';
 export type { JsLocalWifiPort, JsLocalWifiMaterial, JsLocalWifiLease, JsLocalWifiReader } from './jsHost/localWifi';
 export { BOTA_JS_HOST_PORT_API_VERSION };
+export { diagnosticFirmwareErrorCode } from './jsHost/firmwareDiagnostics';
+export type { JsFirmwareDiagnostic } from './jsHost/firmwareDiagnostics';
 export type { BotaJsHostPorts, JsBlePort, JsFilePort, JsHostContext, JsPersistencePort,
   JsNetworkPort, JsLifecyclePort, OpaqueHostHandle } from './jsHost/contracts';
 
@@ -93,6 +95,7 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readEncryptedUploadV2AuthNonce(operationId: string): Promise<string>;
   registerEncryptedUploadV2Material(operationId: string, material: JsEncryptedUploadV2Material): string;
   releaseEncryptedUploadV2Material(registrationId: string): Promise<void>;
@@ -192,6 +195,7 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      readInstalledFirmwareVersion: serialNumber => device.readInstalledFirmwareVersion(serialNumber),
       readEncryptedUploadV2AuthNonce: operationId => device.readNonce(operationId),
       registerEncryptedUploadV2Material: (operationId, material) => device.registerMaterial(operationId, material),
       releaseEncryptedUploadV2Material: registrationId => device.releaseEncryptedUploadV2Material!(registrationId),

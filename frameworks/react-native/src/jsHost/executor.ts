@@ -3,6 +3,7 @@ import type {
   JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, JsWorkflowResult,
   RawCoreEffect, RawCoreRequest, RawCoreResult, RawJsCoreEngine, RawJsCoreFactory,
 } from './contracts';
+import { checkpointDiagnostic, diagnosticFirmwareVersion, firmwareEffectKind, reportFirmwareDiagnostic } from './firmwareDiagnostics';
 
 export class BotaJsHostError extends Error {
   readonly code: string;
@@ -10,15 +11,18 @@ export class BotaJsHostError extends Error {
   readonly retryable: boolean;
   readonly protocolStatus?: number;
   readonly reason?: string;
+  readonly installedVersion?: string;
 
-  constructor(code: string, operation: string, retryable = false, protocolStatus?: number, reason?: string) {
-    super(`${operation}: ${code}`);
+  constructor(code: string, operation: string, retryable = false, protocolStatus?: number, reason?: string, installedVersion?: string) {
+    super(reason === 'firmware_version_confirmation_timeout'
+      ? `${operation}: timed out confirming the installed firmware version` : `${operation}: ${code}`);
     this.name = 'BotaJsHostError';
     this.code = code;
     this.operation = operation;
     this.retryable = retryable;
     this.protocolStatus = protocolStatus;
     this.reason = reason;
+    this.installedVersion = installedVersion;
   }
 }
 
@@ -36,6 +40,8 @@ interface Owner {
   scanStartup?: Promise<void>;
   startKnownLinkDeadline?: () => void;
   knownLinkReady?: boolean;
+  activeScanRequest?: string;
+  scanAttempt: number;
   bleSubscriptions: Map<string, { effect: RawCoreEffect; peripheralId?: string }>;
   timers: Map<string, ReturnType<typeof setTimeout>>;
   cleanups: Array<() => Promise<void>>;
@@ -59,6 +65,10 @@ interface Owner {
   cleanupBarrier?: Promise<void>;
   cancelPromise?: Promise<void>;
   removeExternalAbort?: () => void;
+  firmwareCheckpointPhase?: string;
+  loadedFirmwarePhase?: string;
+  verifyRequestId?: string;
+  firmwareLinkNeedsSecurity?: boolean;
 }
 
 const record = (value: JsValue): { readonly [key: string]: JsValue } => {
@@ -177,7 +187,9 @@ export class BotaJsHostExecutor {
     } else if (owner.kind === 'workflow' && owner.operation === 'UpdateFirmware' &&
         owner.notifications.some(value => {
           const notification = record(value).FirmwareProgress;
-          return notification !== undefined && record(record(notification).progress!).phase === 'Reconnecting';
+          if (notification === undefined) return false;
+          const phase = record(record(notification).progress!).phase;
+          return phase === 'Reconnecting' || phase === 'Rebooting';
         })) {
       // The core already accepted the closed status stream and began recovery.
       // A later OS event belongs to that lost link, not a replacement operation.
@@ -359,7 +371,7 @@ export class BotaJsHostExecutor {
       operation: options.operation, operationId: options.operationId ?? `js-${generation}`,
       generation, cancellation: [], controller: new AbortController(), cleanupController: new AbortController(),
       requests: new Map(), queue: [], subscriptions: new Map(), bleSubscriptions: new Map(), timers: new Map(), cleanups: [],
-      pending: new Set(), notifications: [], result, resolve, reject, settled, settle,
+      scanAttempt: 0, pending: new Set(), notifications: [], result, resolve, reject, settled, settle,
       status: 'Idle', options, pumping: false, cancelling: false, finished: false,
       cleaning: false, started: false,
     };
@@ -491,6 +503,8 @@ export class BotaJsHostExecutor {
         const event = await handler(value, context);
         if (event !== null) await this.emit(owner, effect, event);
       } catch (error) {
+        reportFirmwareDiagnostic(this.ports, context, { stage: 'effect', phase: 'failed',
+          effectFamily: family, effectKind: firmwareEffectKind(value) }, error);
         if (context.signal.aborted) return;
         if (['Completed', 'Cancelled', 'Failed'].includes(tag(owner.status)[0])) throw error;
         const failures: Record<string, string> = {
@@ -511,10 +525,23 @@ export class BotaJsHostExecutor {
         owner.options.onNotification?.(value);
         const [notification, payload] = tag(value);
         if (notification === 'Failed') {
-          const error = record(this.core.codec('normalizeWorkflowError', { error: record(payload).error! }));
+          const original = record(record(payload).error!);
+          const detail = typeof original.detail === 'string' ? original.detail : '';
+          const restartRequired = detail === 'firmware restart requires explicit confirmation';
+          const confirmationTimeout = detail === 'timed out confirming the installed firmware version';
+          reportFirmwareDiagnostic(this.ports, context, { stage: 'workflow', phase: 'failed',
+            protocolStatus: typeof original.protocol_status === 'number' ? original.protocol_status : undefined,
+            failureReason: restartRequired ? 'firmware_restart_required' : confirmationTimeout ? 'version_confirmation_timeout' : detail === 'firmware blob returned an invalid chunk' ? 'invalid_chunk' :
+              detail.startsWith('firmware blob read failed with code ') ? 'blob_read' :
+              detail.startsWith('firmware checkpoint failed with code ') ? 'checkpoint' :
+              detail === 'device rejected firmware upload or failed storage write' ? 'start_rejected' : 'other',
+          }, original);
+          const error = record(this.core.codec('normalizeWorkflowError', { error: original }));
           owner.failure = new BotaJsHostError(string(error.code), string(error.operation), error.retryable === true,
             typeof error.protocolStatus === 'number' ? error.protocolStatus : undefined,
-            typeof error.reason === 'string' ? error.reason : undefined);
+            restartRequired ? 'firmware_restart_required' :
+              confirmationTimeout ? 'firmware_version_confirmation_timeout' : typeof error.reason === 'string' ? error.reason : undefined,
+            owner.options.firmwareConfirmation?.installedVersion);
         }
         return;
       }
@@ -539,6 +566,8 @@ export class BotaJsHostExecutor {
       case 'Persistence':
         try { await this.persistence(owner, effect, value, context); }
         catch (error) {
+          reportFirmwareDiagnostic(this.ports, context, { stage: 'effect', phase: 'failed',
+            effectFamily: 'Persistence', effectKind: firmwareEffectKind(value) }, error);
           if (context.signal.aborted) return;
           if (['Completed', 'Cancelled', 'Failed'].includes(tag(owner.status)[0])) throw error;
           if (error instanceof BotaJsHostError) throw error;
@@ -546,6 +575,10 @@ export class BotaJsHostExecutor {
         }
         return;
       case 'Network':
+        if (owner.options.firmwareConfirmation && tag(value)[0] === 'Download') {
+          await owner.options.firmwareConfirmation.beforeTransfer(context);
+          this.check(context);
+        }
         try { await this.network(owner, effect, value, context); }
         catch (error) {
           if (context.signal.aborted) return;
@@ -598,28 +631,81 @@ export class BotaJsHostExecutor {
     const event = async (result: JsValue) => {
       if (!owner.cancelling || !context.signal.aborted) await this.emit(owner, effect, { Ble: result });
     };
+    const verify = owner.options.firmwareVerify;
+    const scanAttempt = owner.scanAttempt;
+    const observeLink = async (stage: 'ble_connect' | 'service_discovery' | 'link_security', id: string, work: () => Promise<void>) => {
+      if (!verify || !this.ports.onFirmwareDiagnostic) return this.gatt(context, work);
+      const evidence = { stage, scanAttempt, selectedStoredPeripheral: id === verify.peripheralId };
+      reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'started' });
+      try { await this.gatt(context, work); }
+      catch (error) {
+        reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'failed' }, error);
+        throw error;
+      }
+      reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'completed' });
+    };
     switch (kind) {
       case 'StartScan': {
         // Register the startup join before a port can synchronously report a
         // candidate whose shared-core response immediately requests StopScan.
-        owner.scanStartup = Promise.resolve().then(async () => {
-          this.check(context);
-          const subscription = await this.ports.ble.scan(fields.allow_duplicates === true, candidate => {
-            void event({ ScanResult: { candidate: candidate as unknown as JsValue } }).catch(error => {
-              owner.failure ??= error;
-              void this.cancel(owner.operationId).catch(() => {});
-            });
-          }, context, error => {
-            if (owner.finished || owner.controller.signal.aborted) return;
+        owner.activeScanRequest = effect.request_id;
+        const scanAttempt = ++owner.scanAttempt;
+        const scanStartedAt = Date.now();
+        let observations = 0, storedPeripheralSeen = false;
+        const report = (phase: 'started' | 'completed' | 'failed', error?: unknown) => {
+          reportFirmwareDiagnostic(this.ports, context, { stage: 'ble_scan', phase, scanAttempt,
+            scanOwner: owner.operation, scanStartedAt,
+            ...(verify ? { observations, storedPeripheralSeen } : {}),
+            scanEndedAt: phase === 'started' ? undefined : Date.now(),
+            remainingMs: owner.options.firmwareRemainingMs?.() }, error);
+        };
+        const current = () => owner.activeScanRequest === effect.request_id && !owner.controller.signal.aborted;
+        let failed = false;
+        const scanFailed = (error: unknown) => {
+          if (!current() || failed) return;
+          failed = true;
+          report('failed', error);
+          // Only the verified firmware reconnect scans in this workflow. Let the
+          // reducer stop this scan and wait for cleanup before scheduling another.
+          const code = error && typeof error === 'object' && 'errorCode' in error ? error.errorCode : undefined;
+          const unsupportedScan = error && typeof error === 'object' && 'androidScanCallbackCode' in error &&
+            error.androidScanCallbackCode === 4;
+          if (owner.operation === 'UpdateFirmware' && !unsupportedScan &&
+              (code === 600 || code === 103 || code === 104)) {
+            void this.externalBleEvent(owner, effect, { Failed: { platform_code: String(code) } });
+          } else {
             owner.failure ??= error;
             void this.cancel(owner.operationId).catch(() => {});
-          });
-          owner.subscriptions.set('scan', subscription);
+          }
+        };
+        owner.scanStartup = Promise.resolve().then(async () => {
+          this.check(context);
+          report('started');
+          try {
+            const subscription = await this.ports.ble.scan(fields.allow_duplicates === true, candidate => {
+              if (!current() || failed) return;
+              observations++;
+              if (verify && candidate.peripheral_id === verify.peripheralId) storedPeripheralSeen = true;
+              void event({ ScanResult: { candidate: candidate as unknown as JsValue } }).catch(error => {
+                owner.failure ??= error;
+                void this.cancel(owner.operationId).catch(() => {});
+              });
+            }, context, scanFailed);
+            owner.subscriptions.set('scan', { async remove() {
+              await subscription.remove();
+              if (!failed) report('completed');
+            } });
+          } catch (error) {
+            if (owner.operation !== 'UpdateFirmware' || (error && typeof error === 'object' &&
+                'code' in error && error.code === 'cleanup_incomplete')) throw error;
+            scanFailed(error);
+          }
         });
         await owner.scanStartup;
         return;
       }
       case 'StopScan': {
+        owner.activeScanRequest = undefined;
         // StartScan reports its own failure through shared policy. A failed
         // startup has no returned subscription for this StopScan to remove.
         await owner.scanStartup?.catch(() => {});
@@ -631,7 +717,7 @@ export class BotaJsHostExecutor {
         const id = string(fields.peripheral_id);
         const known = owner.options.knownPeripheralId;
         if (known && known !== id) throw new BotaJsHostError('identity_mismatch', owner.operation);
-        try { await this.gatt(context, () => this.ports.ble.connect(id, context, known ? 'known' : undefined)); }
+        try { await observeLink('ble_connect', id, () => this.ports.ble.connect(id, context, known ? 'known' : undefined)); }
         catch (error) {
           // Preserve explicit admission refusals. A generic radio failure goes through Rust.
           const code = (error as { code?: unknown } | null)?.code;
@@ -646,11 +732,12 @@ export class BotaJsHostExecutor {
           owner.startKnownLinkDeadline = undefined;
         }
         this.peripheralId = id;
+        if (verify) owner.firmwareLinkNeedsSecurity = true;
         await event({ Connected: { peripheral_id: id } }); return;
       }
       case 'DiscoverServices': {
         const id = string(fields.peripheral_id);
-        await this.gatt(context, () => this.ports.ble.discoverServices(id, context));
+        await observeLink('service_discovery', id, () => this.ports.ble.discoverServices(id, context));
         await event({ ServicesDiscovered: { peripheral_id: id } }); return;
       }
       case 'Disconnect': {
@@ -660,12 +747,77 @@ export class BotaJsHostExecutor {
         await event({ Disconnected: { peripheral_id: id, reason_code: null } }); return;
       }
       case 'Read': {
-        const result = await this.gatt(context, () => this.ports.ble.read(address(), context));
-        if (!(result instanceof Uint8Array)) throw new BotaJsHostError('missing_primitive:opaque_gatt_read', owner.operation);
+        const target = address();
+        const identity = verify && target.serviceUuid === verify.identityService;
+        const stage = identity && target.characteristicUuid === verify.versionCharacteristic ? 'version_read'
+          : identity && target.characteristicUuid === verify.serialCharacteristic ? 'serial_read' : undefined;
+        if (owner.operation === 'UpdateFirmware' && !this.peripheralId) {
+          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'failed', noLink: true });
+          await event({ Failed: { platform_code: null } });
+          return;
+        }
+        // The core requests the protected version after matching the public serial on
+        // a replacement link. Even reusing the same OS ID creates a new security session.
+        if (stage === 'version_read' && owner.firmwareLinkNeedsSecurity && target.peripheralId && this.ports.ble.ensureSecure) {
+          const id = target.peripheralId;
+          try {
+            await observeLink('link_security', id, () => this.ports.ble.ensureSecure!(id, context));
+          } catch (error) {
+            if (this.peripheralId === id) {
+              const cleanup = { ...context, signal: owner.cleanupController.signal };
+              try { await this.gatt(cleanup, () => this.ports.ble.disconnect(id, cleanup)); }
+              catch (failure) { this.markCleanupFailed(failure); throw failure; }
+              this.didDisconnect(id);
+            }
+            const code = (error as { code?: unknown } | null)?.code;
+            // A new scan cannot grant permission, reverse user refusal, or add firmware support.
+            if (code === 'ble_pairing_rejected' || code === 'ble_permission_required' ||
+                code === 'ble_security_unavailable' || code === 'ble_security_firmware_required') {
+              throw new BotaJsHostError(code, owner.operation);
+            }
+            throw error;
+          }
+          this.check(context);
+          owner.firmwareLinkNeedsSecurity = false;
+        }
+        if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'started' });
+        const result = await this.gatt(context, () => this.ports.ble.read(target, context)).catch(error => {
+          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'failed' }, error);
+          throw error;
+        });
+        if (!(result instanceof Uint8Array)) {
+          const error = new BotaJsHostError('missing_primitive:opaque_gatt_read', owner.operation);
+          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'failed' }, error);
+          throw error;
+        }
+        if (stage && this.ports.onFirmwareDiagnostic) {
+          let decoded: JsValue | undefined;
+          try { decoded = this.core.codec('decodeText', { bytes: Array.from(result), required: true }); }
+          catch { /* Invalid text is reported without retaining the payload. */ }
+          reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'completed',
+            ...(stage === 'serial_read' ? { serialMatched: decoded === verify!.serial }
+              : { installedVersion: diagnosticFirmwareVersion(decoded) }) });
+        }
         await event({ ReadCompleted: { value: Array.from(result) } }); return;
       }
       case 'Write': {
-        await this.gatt(context, () => this.ports.ble.write(address(), bytes(fields.payload), fields.with_response === true, context));
+        await this.gatt(context, async () => {
+          const target = address(), payload = bytes(fields.payload);
+          const write = () => this.ports.ble.write(target, payload, fields.with_response === true, context);
+          const verify = owner.options.firmwareVerify;
+          if (!verify || target.serviceUuid !== verify.service || target.characteristicUuid !== verify.control ||
+              payload.length !== 5 || payload[0] !== 0x09) return write();
+          // The status notification can arrive before the GATT write promise settles.
+          owner.verifyRequestId = effect.request_id;
+          const evidence = { stage: 'verify_write' as const, verifyFrameHex: hex(Array.from(payload)).toUpperCase() };
+          reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'started' });
+          try { await write(); }
+          catch (error) {
+            reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'failed' }, error);
+            throw error;
+          }
+          reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'completed' });
+        });
         await event('WriteCompleted'); return;
       }
       case 'Subscribe': {
@@ -684,6 +836,14 @@ export class BotaJsHostExecutor {
           if (!(notification instanceof Uint8Array)) {
             owner.failure ??= new BotaJsHostError('missing_primitive:opaque_gatt_notification', owner.operation);
             void this.cancel(owner.operationId).catch(() => {}); return;
+          }
+          const verify = owner.options.firmwareVerify;
+          if (owner.verifyRequestId && verify && fields.service_uuid === verify.service && characteristic === verify.status &&
+              notification.length >= 2 && notification[0] === 0x09) {
+            reportFirmwareDiagnostic(this.ports, context, { stage: 'verify_status',
+              phase: notification[1] === 0 ? 'completed' : 'failed', protocolStatus: notification[1],
+              verifyRequestId: owner.verifyRequestId, statusLength: notification.length,
+              statusHeaderHex: hex(Array.from(notification.subarray(0, 2))).toUpperCase() });
           }
           if (!ready) {
             if (!replayStartup) return;
@@ -728,12 +888,43 @@ export class BotaJsHostExecutor {
     switch (kind) {
       case 'LoadCheckpoint': {
         const checkpoint = await this.ports.persistence.load(key, context);
-        await this.emit(owner, effect, { CheckpointLoaded: { checkpoint } }); return;
+        const evidence = checkpointDiagnostic(checkpoint);
+        owner.loadedFirmwarePhase = evidence.checkpointPhase;
+        const recovery = owner.options.firmwareConfirmation;
+        const remaining = recovery?.restoreBudget(checkpoint) ?? 0;
+        reportFirmwareDiagnostic(this.ports, context, { stage: 'checkpoint_load', phase: 'completed', ...evidence,
+          ...(recovery ? { remainingMs: remaining, verifiedAtMs: remaining > 0 ? recovery.verifiedAt() : undefined, installedVersion: diagnosticFirmwareVersion(recovery.installedVersion) } : {}) });
+        if (recovery) {
+          await this.emit(owner, effect, { FirmwareCheckpointLoaded: { checkpoint,
+            installed_version: recovery.installedVersion, remaining_ms: remaining,
+            restart_requested: recovery.restartRequested } });
+        } else {
+          await this.emit(owner, effect, { CheckpointLoaded: { checkpoint } });
+        }
+        return;
       }
-      case 'SaveCheckpoint':
-        await this.ports.persistence.save(key, fields.checkpoint!, context);
+      case 'SaveCheckpoint': {
+        const checkpoint = record(fields.checkpoint!);
+        const recovery = owner.options.firmwareConfirmation;
+        const saved = recovery && checkpoint.phase === 'Reconnecting'
+          ? { ...checkpoint, verified_at_ms: recovery.verifiedAt(), package_sha256: owner.options.firmwareDownload?.sha256 ?? null,
+            verification_attempt: context.cancellationId }
+          : checkpoint;
+        await this.ports.persistence.save(key, saved, context);
+        {
+          const evidence = checkpointDiagnostic(fields.checkpoint);
+          const phase = evidence.checkpointPhase ?? 'unknown';
+          if (owner.firmwareCheckpointPhase !== phase) {
+            reportFirmwareDiagnostic(this.ports, context, { stage: 'checkpoint_save', phase: 'completed', ...evidence,
+              verifiedAtMs: recovery && phase === 'Reconnecting' ? recovery.verifiedAt() : undefined });
+            owner.firmwareCheckpointPhase = phase;
+          }
+        }
         await this.emit(owner, effect, 'CheckpointSaved'); return;
-      case 'DeleteCheckpoint': await this.ports.persistence.remove(key, context); return;
+      }
+      case 'DeleteCheckpoint':
+        await this.ports.persistence.remove(key, context);
+        reportFirmwareDiagnostic(this.ports, context, { stage: 'checkpoint_remove', phase: 'completed' }); return;
       case 'SaveConnectionIdentity':
         await this.ports.persistence.save(`connection/${string(fields.device)}`, payload, context);
         await this.emit(owner, effect, 'ConnectionIdentitySaved'); return;
@@ -760,7 +951,27 @@ export class BotaJsHostExecutor {
           download_id: id, completed_bytes: decimal(completed), total_bytes: total === null ? null : decimal(total),
         } } }).catch(error => { owner.failure ??= error; });
       }, context);
-      await this.emit(owner, effect, { Network: { DownloadCompleted: { download_id: id, crc32: result.crc32 } } });
+      let crc32 = result.crc32;
+      const expected = owner.options.firmwareDownload;
+      if (expected) {
+        this.check(context);
+        if (id !== expected.id || !this.ports.files) throw new BotaJsHostError('foreign_file_handle', owner.operation);
+        if (result.file && result.file.fileId !== expected.handle.id) throw new BotaJsHostError('foreign_file_handle', owner.operation);
+        const file = result.file ?? await this.ports.files.metadata(expected.handle, context);
+        if ('crc32' in file && typeof file.crc32 === 'number') crc32 = file.crc32;
+        this.check(context);
+        const sha256Matched = expected.sha256 === undefined ? undefined
+          : /^[0-9a-f]{64}$/i.test(expected.sha256) && expected.sha256.toLowerCase() === file.sha256?.toLowerCase();
+        const valid = expected.size > 0 && file.durableUnits === String(expected.size) && sha256Matched !== false;
+        reportFirmwareDiagnostic(this.ports, context, { stage: 'download_integrity', phase: valid ? 'completed' : 'failed',
+          downloadId: id, fileId: /^[0-9a-f]{64}$/.test(expected.handle.id) ? expected.handle.id : undefined,
+          firmwareVersion: diagnosticFirmwareVersion(owner.options.firmwareVerify?.version),
+          crc32: Number.isInteger(crc32) && crc32 >= 0 && crc32 <= 0xffffffff
+            ? '0x' + crc32.toString(16).padStart(8, '0').toUpperCase() : undefined,
+          checkpointPhase: owner.loadedFirmwarePhase, expectedSize: expected.size, fileSize: file.durableUnits, sha256Matched });
+        if (!valid) throw new BotaJsHostError('integrity_failed', owner.operation, true);
+      }
+      await this.emit(owner, effect, { Network: { DownloadCompleted: { download_id: id, crc32 } } });
     } else if (kind === 'Upload') {
       const id = decimal(fields.upload_id);
       await port.upload(id, string(fields.source), (completed, total) => {

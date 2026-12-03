@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { loadSource } from './loadSource.mjs';
 
@@ -1015,26 +1017,40 @@ test('destroy closes new device admission while captured file upload cancellatio
   } finally { release(); await destruction?.catch(() => {}); await f.adapter.destroy(); f.core.dispose(); }
 });
 
+const releaseBytes = Uint8Array.of(1, 2, 3);
+const releaseHash = createHash('sha256').update(releaseBytes).digest('hex');
+
 function otaFixture(options = {}) {
-  const imageBytes = Uint8Array.of(1, 2, 3);
+  const imageBytes = releaseBytes;
   const storage = new Map();
   const registrations = [], unregisters = [], observers = new Map();
   let f, notifyStatus, failStatus, rebooted = false, storedAttempts = 0;
   const files = {
-    async open(id, kind) { const handle = { id, kind, scope: 'account/project/user' }; storage.set(id, imageBytes); return handle; },
-    async metadata(handle) { return { durableUnits: String(storage.get(handle.id).length) }; },
+    async open(id, kind) { const handle = { id, kind, scope: 'account/project/user' }; storage.set(id, new Uint8Array()); return handle; },
+    async metadata(handle) {
+      const content = storage.get(handle.id);
+      return { durableUnits: String(content.length), sha256: createHash('sha256').update(content).digest('hex') };
+    },
     async read(handle, offset, maximum) { return storage.get(handle.id).slice(Number(offset), Number(offset) + maximum); },
     async append() { throw new Error('Unexpected append'); }, async truncate() {}, async finalize() { throw new Error('Unexpected finalize'); }, async remove() {},
   };
   const network = {
     async registerDownload(id, url, handle, context) { registrations.push({ id, url, handle, context }); await options.register?.(); },
     async unregister(id, context) { unregisters.push({ id, context }); await options.unregister?.(); },
-    async download(_id, progress) { progress('3', '3'); return { crc32: 0x11223344 }; },
+    async download(id, progress) {
+      const { handle } = registrations.find(entry => entry.id === id);
+      const content = options.downloadBytes ?? imageBytes;
+      storage.set(handle.id, content);
+      progress(String(content.length), String(content.length));
+      const crc = crc32(content);
+      if (!options.includeDownloadMetadata) return { crc32: crc };
+      return { crc32: crc, file: { fileId: handle.id, ...await files.metadata(handle) } };
+    },
     async upload() { throw new Error('Unexpected upload'); },
   };
   f = fixture({ core: options.core, files, network, adapterOptions: options.adapterOptions });
   const start = f.core.codec('encodeFirmwareUploadStart', { size: 3 })[0];
-  const verify = f.core.codec('encodeFirmwareVerify', { crc32: 0x11223344 })[0];
+  const verify = f.core.codec('encodeFirmwareVerify', { crc32: crc32(releaseBytes) })[0];
   const data = f.core.codec('encodeFirmwareData', { sequence: 0, payload: [...imageBytes] })[0];
   f.ports.ble.observeDisconnect = async (id, callback) => {
     observers.set(id, callback);
@@ -1081,10 +1097,10 @@ function otaFixture(options = {}) {
     }
   };
   f.adapter.onFirmwareUpdateProgress(value => {
-    if (value.phase === 'rebooting') reboot();
+    if (value.phase === 'rebooting' && !options.keepLink) reboot();
   });
   return { ...f, registrations, unregisters, observers, image: { version: '9.0.0', sizeUnits: 3,
-    crc32: 0x11223344, url: 'https://firmware.example.test/firmware.bin' }, data,
+    crc32: 0, url: 'https://firmware.example.test/firmware.bin' }, data,
     reboot, storedAttempts: () => storedAttempts };
 }
 
@@ -1092,9 +1108,34 @@ const firmwareDataWrites = f => f.calls.filter(call => Array.isArray(call) && ca
   && call[1].serviceUuid === f.metadata.SERVICE_BOTA_STORAGE
   && call[1].characteristicUuid === f.metadata.CHAR_RECORDING_TRANSFER && call[2][0] === f.data);
 
-test('public generated OTA maps every core phase through the client and manager before START and verified completion',
+for (const [description, content] of [
+  ['empty', Uint8Array.of()], ['truncated', Uint8Array.of(1, 2)], ['modified', Uint8Array.of(1, 2, 4)],
+]) {
+  test(`generated OTA rejects ${description} downloads before BLE START`, async t => {
+    const f = otaFixture({ downloadBytes: content, includeDownloadMetadata: description === 'modified' }), rows = [];
+    f.ports.onFirmwareDiagnostic = row => rows.push(row);
+    const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+    const runtime = createBotaReactNativeJsRuntime(f.ports);
+    t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+    await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+    const device = await runtime.client.devices.connect({ id: 'original', rssi: -50, discoveredAt: new Date(0) });
+    const firmware = { version: f.image.version, size: 3, url: f.image.url, checksum: releaseHash };
+    await assert.rejects(runtime.client.ota.performUpdate(device, firmware), { code: 'integrity_failed' });
+    const integrity = rows.find(row => row.stage === 'download_integrity');
+    assert.equal(integrity.phase, 'failed');
+    assert.equal(integrity.expectedSize, 3);
+    assert.equal(integrity.fileSize, String(content.length));
+    assert.equal(integrity.sha256Matched, false);
+    assert.equal(writesBeyondTimeSync(f).length, 0);
+    assert.equal(f.unregisters.length, 1);
+  });
+}
+
+test('public OTA retries a saved transfer with new firmware bytes, CRC and verified completion',
   { timeout: 15000 }, async t => {
-    const f = otaFixture();
+    const f = otaFixture({ includeDownloadMetadata: true });
+    const rows = [];
+    f.ports.onFirmwareDiagnostic = row => rows.push(row);
     const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
     const runtime = createBotaReactNativeJsRuntime(f.ports);
     t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
@@ -1111,9 +1152,13 @@ test('public generated OTA maps every core phase through the client and manager 
       if (progress.stage === 'restarting') f.reboot();
     });
     runtime.client.ota.on('completed', (id, version) => completed.push([id, version]));
+    // Stored by the previous firmware attempt; this registration opens an empty file.
+    f.saved.set('workflow/firmware', { workflow: 'FirmwareUpdate', operation: 'UpdateFirmware',
+      device: device.serialNumber, phase: 'Transferring', completed_units: '2', retry_count: 1,
+      last_sequence: 0, firmware_version: f.image.version, recording: null });
     const grant = Buffer.alloc(207, 1); grant[0] = 4;
     await runtime.client.ota.performUpdate(device, {
-      version: f.image.version, size: f.image.sizeUnits, url: f.image.url,
+      version: f.image.version, size: f.image.sizeUnits, url: f.image.url, checksum: releaseHash,
     }, grant.toString('base64'));
     assert.deepEqual([...new Set(phases)], [
       'downloading', 'awaiting_device', 'transferring', 'verifying', 'rebooting', 'reconnecting', 'complete',
@@ -1126,11 +1171,70 @@ test('public generated OTA maps every core phase through the client and manager 
     assert.ok(start > 0);
     assert.equal(writes[0][1].characteristicUuid, f.metadata.CHAR_DEVICE_COMMAND);
     assert.deepEqual(writes[start][2], [0x08, 3, 0, 0, 0]);
-    assert.equal(firmwareDataWrites(f).length, 1);
+    assert.deepEqual(firmwareDataWrites(f)[0][2], f.core.codec('encodeFirmwareData', { sequence: 0, payload: [...releaseBytes] }));
+    assert.ok(writes.some(call => call[1].characteristicUuid === f.metadata.CHAR_TRANSFER_CONTROL
+      && Buffer.from(call[2]).equals(Buffer.from(f.core.codec('encodeFirmwareVerify', { crc32: crc32(releaseBytes) })))));
+    const integrity = rows.find(row => row.stage === 'download_integrity');
+    assert.equal(integrity.crc32, '0x55BC801D');
+    assert.equal(integrity.firmwareVersion, f.image.version);
+    assert.equal(integrity.checkpointPhase, 'Transferring');
+    assert.equal(integrity.sha256Matched, true);
+    const writesLogged = rows.filter(row => row.stage === 'verify_write');
+    assert.deepEqual(writesLogged.map(row => row.phase), ['started', 'completed']);
+    assert.ok(writesLogged.every(row => row.verifyFrameHex === '091D80BC55' &&
+      row.requestId === writesLogged[0].requestId && row.attemptId === integrity.attemptId));
+    const reply = rows.find(row => row.stage === 'verify_status');
+    assert.ok(integrity.attemptId && writesLogged[0].requestId);
+    assert.equal(reply.attemptId, integrity.attemptId);
+    assert.equal(reply.verifyRequestId, writesLogged[0].requestId);
+    assert.equal(reply.statusHeaderHex, '0900');
     assert.deepEqual(completed, [[device.id, f.image.version]]);
     assert.ok(f.calls.some(call => Array.isArray(call) && call[0] === 'read'
       && call[1].peripheralId === 'rebooted' && call[1].characteristicUuid === f.metadata.CHAR_FIRMWARE_REVISION));
   });
+
+for (const failure of ['device rejects VERIFY', 'GATT write fails']) {
+  test('firmware CRC diagnostics when ' + failure, async t => {
+    const f = otaFixture();
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    const rows = [];
+    f.ports.onFirmwareDiagnostic = row => rows.push(row);
+    const metadata = f.ports.files.metadata;
+    // The effective CRC from file metadata takes precedence, even when zero.
+    f.ports.files.metadata = async (...args) => ({ ...await metadata(...args), crc32: 0 });
+    let notify;
+    const subscribe = f.ports.ble.subscribe;
+    f.ports.ble.subscribe = (address, callback, ...rest) => {
+      notify = callback;
+      return subscribe(address, callback, ...rest);
+    };
+    const write = f.ports.ble.write;
+    f.ports.ble.write = async (address, payload, ...rest) => {
+      if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_CONTROL || payload[0] !== 0x09) {
+        return write(address, payload, ...rest);
+      }
+      assert.deepEqual([...payload], [9, 0, 0, 0, 0]);
+      if (failure === 'GATT write fails') throw Object.assign(new Error('test failure'), { platformCode: -7 });
+      notify(Uint8Array.of(9, 1));
+    };
+    await f.adapter.configure({});
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+    await assert.rejects(f.adapter.updateFirmware(device, f.image));
+    const integrity = rows.find(row => row.stage === 'download_integrity');
+    assert.equal(integrity.crc32, '0x00000000');
+    const verify = rows.filter(row => row.stage.startsWith('verify_'));
+    assert.ok(verify.every(row => row.attemptId === integrity.attemptId));
+    assert.equal(verify[0].verifyFrameHex, '0900000000');
+    if (failure === 'GATT write fails') {
+      assert.deepEqual(verify.map(row => row.phase), ['started', 'failed']);
+      assert.equal(verify[1].platformCode, '-7');
+    } else {
+      assert.deepEqual(verify.map(row => row.phase), ['started', 'failed', 'completed']);
+      assert.equal(verify[1].statusHeaderHex, '0901');
+      assert.equal(verify[1].verifyRequestId, verify[0].requestId);
+    }
+  });
+}
 
 test('generated OTA rejects an unknown core firmware phase instead of publishing an invalid public value', async t => {
   const generated = createGeneratedJsCore();
@@ -1221,7 +1325,7 @@ for (const kind of ['status', 'wifi', 'logs', 'recording']) {
     assert.deepEqual(f.events, ['setup', 'remove', 'removed']);
     const grant = Buffer.alloc(207, 1); grant[0] = 4;
     await assert.rejects(settleSubscriptionWork(f.runtime.client.ota.performUpdate(f.device, {
-      version: f.image.version, size: f.image.sizeUnits, url: f.image.url,
+      version: f.image.version, size: f.image.sizeUnits, url: f.image.url, checksum: releaseHash,
     }, grant.toString('base64')), `${kind} OTA admission`), { code: 'download_failed' });
     assert.equal(f.registrations.length, 1, 'Grant and RegisterFirmware may proceed after cleanup');
   });
@@ -1305,6 +1409,46 @@ test('compatibility pause joins other submitted cleanup before reporting one rem
     wifiRemoval.release();
     assert.match((await settleSubscriptionWork(result, 'parallel failed cleanup pause'))?.message ?? '', /Synthetic subscription removal failure/);
   } finally { statusRemoval.release(); wifiRemoval.release(); manager.destroy(); }
+});
+
+test('generated OTA confirms a later target version on the original link without a disconnect', { timeout: 10000 }, async t => {
+  const f = otaFixture({ keepLink: true });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  let verifyingVersion = false, reads = 0;
+  f.adapter.onFirmwareUpdateProgress(event => { if (event.phase === 'rebooting') verifyingVersion = true; });
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, context) => {
+    if (verifyingVersion && address.characteristicUuid === f.metadata.CHAR_FIRMWARE_REVISION && ++reads === 2) {
+      f.values.set(f.metadata.CHAR_FIRMWARE_REVISION, Buffer.from(f.image.version));
+    }
+    return read(address, context);
+  };
+  await f.adapter.updateFirmware(device, f.image);
+  assert.ok(reads >= 2);
+  assert.ok(await f.adapter.nextClientPresence('original'));
+  assert.equal(f.calls.filter(call => call[0] === 'connect').length, 1);
+  assert.equal(firmwareDataWrites(f).length, 1);
+});
+
+test('firmware version confirmation timeout identifies the expired wait', async t => {
+  const f = otaFixture({ keepLink: true, adapterOptions: { firmwareRecoveryTimeoutMs: 100 } });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  f.image.sha256 = releaseHash;
+  const started = Date.now();
+  await assert.rejects(f.adapter.updateFirmware(device, f.image),
+    { code: 'timeout', reason: 'firmware_version_confirmation_timeout' });
+  assert.equal(firmwareDataWrites(f).length, 1);
+  const saved = f.saved.get('workflow/firmware');
+  assert.equal(saved.phase, 'Reconnecting');
+  assert.equal(saved.package_sha256, releaseHash);
+  assert.match(saved.verification_attempt, /^[a-f0-9]{32}$/);
+  assert.ok(saved.verified_at_ms >= started && saved.verified_at_ms <= Date.now());
+  await assert.rejects(f.adapter.updateFirmware(device, f.image), { reason: 'firmware_restart_required' });
+  assert.equal(firmwareDataWrites(f).length, 1);
 });
 
 test('generated OTA routes an expected reboot disconnect, adopts a changed peripheral, and never retransmits verified bytes', async t => {
@@ -1905,3 +2049,240 @@ test('unmatched notifications time out and a device transport rejection aborts w
   await assert.rejects(deliver(), {code:'operation_timeout'});
   assert.equal(frames.at(-1)[0], 0x63);
 });
+
+for (const scenario of ['retry', 'start-rejected', 'deadline', 'permission', 'powered-off']) {
+  test('saved firmware confirmation scan: ' + scenario, { timeout: 9000 }, async t => {
+    const f = otaFixture({ samePeripheral: true, adapterOptions: { firmwareRecoveryTimeoutMs: scenario === 'deadline' ? 3600 : 8000 } });
+    f.image.version = '1.0.28';
+    f.image.sha256 = releaseHash;
+    const rows = [];
+    f.ports.onFirmwareDiagnostic = row => { rows.push(row); };
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+    f.saved.set('workflow/firmware', { workflow: 'FirmwareUpdate', operation: 'UpdateFirmware',
+      device: device.serialNumber, phase: 'Reconnecting', completed_units: '3', retry_count: 0,
+      last_sequence: null, firmware_version: f.image.version, recording: null,
+      verified_at_ms: Date.now(), package_sha256: releaseHash, verification_attempt: 'aa'.repeat(16) });
+    let scans = 0, active = 0;
+    const code = scenario === 'permission' ? 101 : scenario === 'powered-off' ? 102 : 600;
+    const error = Object.assign(new Error('Scan failed'), { errorCode: code, rxScanReason: 6, androidScanCallbackCode: 2 });
+    f.ports.ble.scan = async (_dup, candidate, _context, onError) => {
+      assert.equal(active, 0, 'previous scan must settle before reacquisition');
+      scans++;
+      if (scans === 1 && scenario === 'start-rejected') throw error;
+      active++;
+      if (scans === 1 || scenario === 'deadline') {
+        setImmediate(() => { onError(error); onError(error); });
+      } else {
+        f.values.set(f.metadata.CHAR_FIRMWARE_REVISION, Buffer.from('1.0.28'));
+        setImmediate(() => candidate({ peripheral_id: 'original', name: 'Bota Note', advertised_address: null, rssi: -40 }));
+      }
+      return { async remove() { active--; } };
+    };
+    const result = f.adapter.updateFirmware(device, f.image);
+    if (scenario === 'deadline') {
+      await assert.rejects(result, { reason: 'firmware_version_confirmation_timeout' });
+      assert.equal(scans, 2);
+    } else if (code !== 600) {
+      await assert.rejects(result, err => err === error);
+      assert.equal(scans, 1);
+    } else {
+      await result;
+      assert.equal(scans, 2);
+      assert.equal(await f.adapter.readInstalledFirmwareVersion(device.serialNumber), '1.0.28');
+    }
+    assert.equal(active, 0);
+    assert.equal(firmwareDataWrites(f).length, 0);
+    const starts = rows.filter(row => row.stage === 'ble_scan' && row.phase === 'started');
+    if (scenario === 'retry') {
+      const attempt = rows.filter(row => row.scanAttempt === 2 && row.phase === 'completed');
+      const scan = attempt.find(row => row.stage === 'ble_scan');
+      assert.deepEqual([scan.observations, scan.storedPeripheralSeen], [1, true]);
+      for (const stage of ['ble_connect', 'service_discovery', 'serial_read', 'version_read']) {
+        assert.ok(attempt.some(row => row.stage === stage), stage);
+      }
+      assert.equal(attempt.find(row => row.stage === 'serial_read').serialMatched, true);
+      assert.equal(attempt.find(row => row.stage === 'version_read').installedVersion, '1.0.28');
+      assert.doesNotMatch(JSON.stringify(attempt), /original|C8SU2XXWHI/);
+    }
+    assert.equal(starts.length, scans);
+    assert.ok(starts.every(row => row.scanOwner === 'UpdateFirmware' && row.attemptId === starts[0].attemptId));
+    if (scans > 1) assert.ok(starts[1].remainingMs < starts[0].remainingMs);
+    const failure = rows.find(row => row.stage === 'ble_scan' && row.phase === 'failed');
+    assert.deepEqual([failure.bleErrorCode, failure.rxScanReason, failure.androidScanCallbackCode], [code, 6, 2]);
+  });
+}
+
+for (const scenario of ['legacy', 'expired', 'future', 'different image', 'installed', 'foreign device', 'two minutes elapsed']) {
+  test('restored OTA confirmation: ' + scenario, async t => {
+    const f = otaFixture({ keepLink: true }), rows = [];
+    f.values.set(f.metadata.CHAR_FIRMWARE_REVISION, Buffer.from('1.0.20'));
+    f.image.version = '1.0.28';
+    f.image.sha256 = releaseHash;
+    let grants = 0;
+    f.image.grantBlob = async () => {
+      grants++;
+      const blob = Buffer.alloc(207, 1);
+      blob[0] = 4;
+      return blob.toString('base64');
+    };
+    f.ports.onFirmwareDiagnostic = row => rows.push(row);
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    await f.adapter.configure({});
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+    const now = Date.now();
+    const checkpoint = { workflow: 'FirmwareUpdate', operation: 'UpdateFirmware', phase: 'Reconnecting',
+      device: scenario === 'foreign device' ? 'OTHER00001' : device.serialNumber,
+      completed_units: '3', retry_count: 0, recording: null, last_sequence: null, firmware_version: f.image.version };
+    if (scenario !== 'legacy') Object.assign(checkpoint, {
+      verified_at_ms: scenario === 'future' ? now + 120000 : now - (scenario === 'expired' ? 300001 : 120000),
+      verification_attempt: 'ab'.repeat(16), package_sha256: scenario === 'different image' ? '00'.repeat(32) : releaseHash,
+    });
+    f.saved.set('workflow/firmware', checkpoint);
+    if (scenario === 'installed' || scenario === 'foreign device') {
+      f.values.set(f.metadata.CHAR_FIRMWARE_REVISION, Buffer.from(f.image.version));
+      await f.adapter.updateFirmware(device, f.image);
+      assert.equal(f.saved.has('workflow/firmware'), scenario === 'foreign device');
+    } else if (scenario === 'two minutes elapsed') {
+      f.adapter.onFirmwareUpdateProgress(event => {
+        if (event.phase === 'rebooting') f.values.set(f.metadata.CHAR_FIRMWARE_REVISION, Buffer.from(f.image.version));
+      });
+      await f.adapter.updateFirmware(device, { ...f.image, restartRequested: true });
+      const loaded = rows.find(row => row.stage === 'checkpoint_load');
+      assert.equal(loaded.verifiedAtMs, checkpoint.verified_at_ms);
+      assert.ok(rows.some(row => row.stage === 'version_read' && row.installedVersion === f.image.version));
+      assert.ok(loaded.remainingMs > 177000 && loaded.remainingMs <= 180000);
+      assert.equal(f.saved.has('workflow/firmware'), false);
+    } else {
+      await assert.rejects(f.adapter.updateFirmware(device, f.image), { reason: 'firmware_restart_required' });
+      assert.deepEqual(f.saved.get('workflow/firmware'), checkpoint);
+      assert.equal(rows.some(row => row.stage === 'ble_scan' || row.stage === 'download_integrity'), false);
+      if (scenario === 'legacy') {
+        f.adapter.onFirmwareUpdateProgress(event => {
+          if (event.phase === 'rebooting') f.values.set(f.metadata.CHAR_FIRMWARE_REVISION, Buffer.from(f.image.version));
+        });
+        await f.adapter.updateFirmware(device, { ...f.image, restartRequested: true });
+        assert.equal(firmwareDataWrites(f).length, 1);
+        assert.equal(grants, 1);
+        return;
+      }
+    }
+    assert.equal(firmwareDataWrites(f).length, 0);
+    assert.equal(grants, 0);
+    assert.equal(rows.some(row => row.stage === 'ble_scan'), false);
+  });
+}
+
+test('successful recovery scans followed by failed version reads share one backoff', { timeout: 10000 }, async t => {
+  const f = otaFixture({ keepLink: true, samePeripheral: true, adapterOptions: { firmwareRecoveryTimeoutMs: 6500 } });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  const scans = [], failures = [];
+  f.ports.onFirmwareDiagnostic = row => {
+    if (row.stage === 'version_read' && row.phase === 'failed') failures.push(row);
+    if (row.stage === 'ble_scan' && row.phase === 'started') scans.push(row.scanStartedAt);
+  };
+  await f.adapter.configure({});
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  f.image.sha256 = releaseHash;
+  f.saved.set('workflow/firmware', { workflow: 'FirmwareUpdate', operation: 'UpdateFirmware', device: device.serialNumber,
+    phase: 'Reconnecting', completed_units: '3', retry_count: 0, firmware_version: f.image.version, recording: null,
+    verified_at_ms: Date.now(), verification_attempt: 'aa'.repeat(16), package_sha256: releaseHash });
+  const read = f.ports.ble.read;
+  f.ports.ble.read = async (address, context) => {
+    if (context.operation === 'UpdateFirmware' && address.characteristicUuid === f.metadata.CHAR_FIRMWARE_REVISION) {
+      throw Object.assign(new Error('PRIVATE'), { errorCode: 403, androidErrorCode: 133, attErrorCode: 14 });
+    }
+    return read(address, context);
+  };
+  await assert.rejects(f.adapter.updateFirmware(device, f.image), { reason: 'firmware_version_confirmation_timeout' });
+  assert.equal(scans.length, 3);
+  assert.ok(failures.some(row => row.bleErrorCode === 403 && row.androidErrorCode === 133 && row.attErrorCode === 14));
+  assert.ok(scans[1] - scans[0] >= 950 && scans[2] - scans[1] >= 1950);
+  assert.equal(firmwareDataWrites(f).length, 0);
+});
+
+for (const outcome of ['confirmed', 'fresh transfer', 'pairing rejected', 'probe failed', 'wrong serial', 'deadline during bond']) {
+  test('OTA secure readback on a replacement Android link: ' + outcome, { timeout: 9000 }, async t => {
+    const f = otaFixture({ keepLink: true, adapterOptions: { firmwareRecoveryTimeoutMs: 4500 } });
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    f.image.sha256 = releaseHash;
+    const rows = [], wire = [];
+    let generation = 0, disconnected, status, cancelBond;
+    const peripheral = { id: 'original', name: 'Bota Note', mtu: 247, rssi: -55,
+      async discoverAllServicesAndCharacteristics() { return this; } };
+    if (outcome !== 'fresh transfer') f.ports.onFirmwareDiagnostic = row => rows.push(row);
+    const { createSecureBlePlxPort } = loadSource('bleSecurity.ts');
+    f.ports.ble = createSecureBlePlxPort({
+      startDeviceScan(_filter, _opts, found) { setImmediate(() => found(null, peripheral)); },
+      stopDeviceScan() {},
+      async connectToDevice() { generation++; return peripheral; },
+      async requestMTUForDevice() { return peripheral; },
+      async cancelDeviceConnection() { return peripheral; },
+      onDeviceDisconnected(_id, notify) { disconnected = notify; return { remove() {} }; },
+      async readCharacteristicForDevice(_id, _service, characteristic) {
+        wire.push([generation, characteristic]);
+        if (generation > 1 && outcome === 'probe failed' && characteristic === f.metadata.CHAR_LINK_SECURITY) {
+          throw Object.assign(new Error('private native detail'), { errorCode: 403, androidErrorCode: 133, attErrorCode: 5 });
+        }
+        let value = f.values.get(characteristic);
+        if (characteristic === f.metadata.CHAR_LINK_SECURITY) value = [1, 1, 16, 0];
+        if (generation > 1 && characteristic === f.metadata.CHAR_FIRMWARE_REVISION) value = f.image.version;
+        if (generation > 1 && outcome === 'wrong serial' && characteristic === f.metadata.CHAR_SERIAL_NUMBER) value = 'OTHER00001';
+        return { value: Buffer.from(value).toString('base64') };
+      },
+      monitorCharacteristicForDevice(_id, _service, _characteristic, notify) { status = notify; return { remove() {} }; },
+      async writeCharacteristicWithResponseForDevice(_id, _service, characteristic, encoded) {
+        if (characteristic === f.metadata.CHAR_TRANSFER_CONTROL) {
+          const command = Buffer.from(encoded, 'base64')[0];
+          if (command === 8 || command === 9) status(null, { value: Buffer.from([command, 0]).toString('base64') });
+        }
+        return {};
+      },
+      async writeCharacteristicWithoutResponseForDevice() { return {}; },
+      cancelTransaction() {},
+    }, { platform: 'android', bonding: { async ensureBond() {
+      wire.push([generation, 'bond']);
+      if (generation > 1 && outcome === 'deadline during bond') await new Promise(resolve => { cancelBond = resolve; });
+      if (generation > 1 && outcome === 'pairing rejected') {
+        throw Object.assign(new Error('private bond detail'), { code: 'ble_pairing_rejected' });
+      }
+    }, async cancelBond() { cancelBond?.(); } } });
+    await f.adapter.configure({});
+    const device = await f.adapter.connectSelected({ id: peripheral.id, rssi: -55, discoveredAtMs: 0 });
+    const checkpoint = { workflow: 'FirmwareUpdate', operation: 'UpdateFirmware', phase: 'Reconnecting',
+      device: device.serialNumber, completed_units: '3', retry_count: 0, recording: null, last_sequence: null,
+      firmware_version: f.image.version, verified_at_ms: Date.now(), verification_attempt: 'aa'.repeat(16), package_sha256: releaseHash };
+    if (outcome !== 'fresh transfer') f.saved.set('workflow/firmware', checkpoint);
+    f.adapter.onFirmwareUpdateProgress(p => { if (p.phase === 'rebooting') disconnected(null, peripheral); });
+    const update = f.adapter.updateFirmware(device, f.image);
+    if (outcome === 'confirmed' || outcome === 'fresh transfer') {
+      await update;
+      assert.equal(f.saved.has('workflow/firmware'), false);
+      const reads = wire.filter(([g]) => g === 2).map(([, kind]) => kind);
+      assert.deepEqual(reads.slice(0, 4), [f.metadata.CHAR_SERIAL_NUMBER, 'bond', f.metadata.CHAR_LINK_SECURITY, f.metadata.CHAR_FIRMWARE_REVISION]);
+      if (outcome === 'fresh transfer') return; // Admission also works with the diagnostic observer disabled.
+      assert.deepEqual(rows.filter(r => r.scanAttempt === 1 && r.phase === 'completed').map(r => r.stage)
+        .filter(s => ['serial_read', 'link_security', 'version_read'].includes(s)), ['serial_read', 'link_security', 'version_read']);
+    } else {
+      if (outcome === 'pairing rejected') await assert.rejects(update, { code: 'ble_pairing_rejected' });
+      else if (outcome === 'deadline during bond') await assert.rejects(update, { reason: 'firmware_version_confirmation_timeout' });
+      else await assert.rejects(update);
+      assert.deepEqual(f.saved.get('workflow/firmware'), checkpoint);
+      assert(!wire.some(([g, kind]) => g > 1 && kind === f.metadata.CHAR_FIRMWARE_REVISION));
+      assert(generation >= 2, 'the same OS ID must represent a new physical connection');
+      if (outcome === 'wrong serial') {
+        assert(rows.some(r => r.stage === 'serial_read' && r.serialMatched === false));
+        assert(!wire.some(([g, kind]) => g > 1 && kind === 'bond'));
+      } else {
+        const failure = rows.find(r => r.stage === 'link_security' && r.phase === 'failed' && r.scanAttempt === 1);
+        const expected = { 'pairing rejected': 'ble_pairing_rejected', 'probe failed': 'ble_security_failed', 'deadline during bond': 'cancelled' };
+        assert.equal(failure?.errorCode, expected[outcome]);
+        assert.equal(failure.securityStep, outcome === 'probe failed' ? 'probe_read' : 'bond');
+        if (outcome === 'probe failed') assert.deepEqual([failure.bleErrorCode, failure.androidErrorCode, failure.attErrorCode], [403, 133, 5]);
+        if (outcome === 'pairing rejected') assert.equal(wire.filter(([g, kind]) => g > 1 && kind === 'bond').length, 1);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(rows), /private native|private bond|C8SU2XXWHI|OTHER00001/);
+  });
+}
