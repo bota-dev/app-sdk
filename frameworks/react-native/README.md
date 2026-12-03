@@ -169,9 +169,13 @@ import remains a compatibility gap outside the modern key target.
 Generated firmware update uses the canonical Rust OTA/reboot recovery loop.
 `firmwareRecovery.timeoutMs` can narrow its budget; `delayMs` is legacy-adapter
 behavior only. In generated JS mode, the first verified reboot/reconnect phase
-starts one recovery window; download/transfer time does not consume it and
-retries do not reset it. Fresh serial/version readback proves installation;
-an ACK cannot.
+starts one recovery window of up to five minutes. The SDK polls the connected
+device and reconnects on a lost link or failed read within the same window. The host persists the verification time, attempt identity and firmware SHA-256 with the device and target version.
+On restart, a fresh identity read can confirm the target immediately. A matching verified package can use the remaining
+window on the current link. When an expired or legacy record still reports the old version, the SDK returns
+`firmware_restart_required`. Passing `true` as the fourth argument of `performUpdateWithRecovery` authorizes a fresh transfer
+after that check. A live confirmation window still takes precedence. The generated host writes the device grant
+when the core admits the transfer. Repeated scans share exponential backoff across scan failures and failed version reads.
 Custom v2 providers use `readEncryptedUploadV2AuthNonce(operationId)` and the
 operation-scoped `registerEncryptedUploadV2Material`/`releaseEncryptedUploadV2Material`
 registry. Managed v2/BYO/status factories use supplied scoped HTTP effects.
@@ -500,3 +504,7 @@ This helper requires the matching qualified package before consumer enablement.
 The current direct recording activity, microphone/archive ownership, native
 bridges and consuming examples are documented in the [integration guide](../../docs/parity/recording-speech.md).
 This source preview is unreleased and requires backend and platform qualification.
+
+During OTA confirmation the host reports each scan's observation count and whether the stored peripheral ID was seen. Connect, discovery, serial comparison, link security admission and firmware reads carry the same scan attempt (zero denotes the original link), phase and available native BLE error numbers. A selected peripheral ID is a routing hint. The serial comparison identifies the device. Reports omit addresses, serials, packet contents and exception messages. These observations issue no additional BLE requests.
+
+On OTA reconnect the core matches the full public serial first. Before the first protected firmware-version read on each new connection, the host invokes the port’s security admission under the existing recovery deadline. The secure Android port confirms bonding and probes the protected link-security characteristic. Pairing refusal and missing permission return control to the caller. The diagnostic `link_security` includes the phase, scan attempt, stable SDK code and available numeric native errors. Consumers can use `diagnosticFirmwareErrorCode` from the runtime entry point to apply the same code allowlist to their exported journal.

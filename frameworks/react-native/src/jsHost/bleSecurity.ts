@@ -1,3 +1,4 @@
+import type { BleSecurityCode, BleSecurityStep } from './bleSecurityCodes';
 import { createBlePlxPort } from './blePlx';
 import type { BlePlxManager } from './blePlx';
 import type { JsBlePort, JsGattValue, JsHostContext, JsHostSubscription } from './contracts';
@@ -18,7 +19,18 @@ export interface BleLinkSecurityOptions {
 }
 
 let nextRequest = 0;
-const failure = (code: string, message: string) => Object.assign(new Error(message), { code });
+// Keep the numeric native diagnosis when normalizing an OS error. Native exception
+// text, peripheral identifiers and characteristic payloads must not leave the port.
+function failure(code: BleSecurityCode, message: string, native?: unknown) {
+  const evidence: Record<string, number> = {};
+  if (native && typeof native === 'object') {
+    for (const key of ['errorCode', 'androidErrorCode', 'attErrorCode', 'iosErrorCode', 'platformCode']) {
+      const value = (native as Record<string, unknown>)[key];
+      if (typeof value === 'number' && Number.isSafeInteger(value)) evidence[key] = value;
+    }
+  }
+  return Object.assign(new Error(message), evidence, { code });
+}
 const required = () => failure('ble_security_required', 'Secure Bluetooth pairing is required before device access.');
 
 /** BLE PLX transport with mandatory per-connection security admission. Install this
@@ -107,15 +119,18 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
       // Never treat an earlier read or a retained bond as evidence for this attempt.
       link.ready = false;
       const controller = new AbortController();
+      let securityStep: BleSecurityStep = options.platform === 'android' ? 'bond' : 'probe_read';
+      const atStep = (code: BleSecurityCode, message: string, native?: unknown) =>
+        Object.assign(failure(code, message, native), { securityStep });
       let reason: Error | undefined;
       const cancel = () => {
-        reason ??= failure('cancelled', 'Bluetooth security request was cancelled.');
+        reason ??= atStep('cancelled', 'Bluetooth security request was cancelled.');
         controller.abort();
       };
       context.signal.addEventListener('abort', cancel, { once: true });
       link.cancelled.signal.addEventListener('abort', cancel, { once: true });
       const timer = setTimeout(() => {
-        reason = failure('ble_security_timeout', 'Bluetooth pairing timed out. Retry the connection.');
+        reason = atStep('ble_security_timeout', 'Bluetooth pairing timed out. Retry the connection.');
         controller.abort();
       }, timeoutMs);
       const scoped = { ...context, signal: controller.signal };
@@ -139,6 +154,7 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
         const core = createGeneratedJsCore();
         try {
           const metadata = core.codec('protocolMetadata', {}) as Record<string, string>;
+          securityStep = 'probe_read';
           let value: JsGattValue;
           try {
             value = await base.read({ peripheralId: id, serviceUuid: metadata.SERVICE_BOTA_AUTH!,
@@ -146,11 +162,12 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
           } catch (error) {
             const code = (error as { code?: string } | null)?.code;
             if (code === 'characteristic_not_found' || code === 'service_not_found') {
-              throw failure('ble_security_firmware_required',
-                'This device lacks Bluetooth security support. Update its firmware before connecting.');
+              throw atStep('ble_security_firmware_required',
+                'This device lacks Bluetooth security support. Update its firmware before connecting.', error);
             }
             throw error;
           }
+          securityStep = 'proof_validation';
           if (!(value instanceof Uint8Array) || core.codec('validateBleLinkSecurity', { bytes: Array.from(value) }) !== true) {
             throw required();
           }
@@ -166,11 +183,12 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
         if (reason) throw reason;
         const code = (error as { code?: string } | null)?.code;
         if (code === 'ble_security_firmware_required') throw error;
-        if (code && ['ble_pairing_rejected', 'ble_pairing_failed', 'ble_pairing_busy',
-          'ble_permission_required', 'ble_security_timeout', 'ble_security_cleanup_failed', 'cancelled'].includes(code)) {
-          throw failure(code, 'Bluetooth pairing did not complete.');
+        if (code === 'ble_pairing_rejected' || code === 'ble_pairing_failed' || code === 'ble_pairing_busy' ||
+            code === 'ble_permission_required' || code === 'ble_security_timeout' || code === 'ble_security_cleanup_failed' ||
+            code === 'cancelled') {
+          throw atStep(code, 'Bluetooth pairing did not complete.', error);
         }
-        throw failure('ble_security_failed', 'Bluetooth security could not be established. Check pairing and firmware support.');
+        throw atStep('ble_security_failed', 'Bluetooth security could not be established. Check pairing and firmware support.', error);
       } finally {
         clearTimeout(timer);
         context.signal.removeEventListener('abort', cancel);

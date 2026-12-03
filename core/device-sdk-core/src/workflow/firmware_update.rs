@@ -9,7 +9,7 @@ use crate::{
     },
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol::{
-        CHAR_FIRMWARE_REVISION, CHAR_RECORDING_TRANSFER, CHAR_TRANSFER_CONTROL,
+        CHAR_FIRMWARE_REVISION, CHAR_RECORDING_TRANSFER, CHAR_SERIAL_NUMBER, CHAR_TRANSFER_CONTROL,
         CHAR_TRANSFER_STATUS, FIRMWARE_ACK, FIRMWARE_CHUNK_SIZE, FIRMWARE_UPLOAD_START,
         FIRMWARE_UPLOAD_VERIFY, SERVICE_BOTA_STORAGE, SERVICE_DEVICE_INFO,
     },
@@ -27,10 +27,10 @@ use crate::{
 const ACK_WINDOW: u16 = 8;
 const ACK_TIMEOUT_ID: u64 = 101;
 const ACK_TIMEOUT_MS: u64 = 5_000;
-const REBOOT_TIMEOUT_ID: u64 = 102;
-const REBOOT_TIMEOUT_MS: u64 = 30_000;
+const VERSION_POLL_ID: u64 = 102;
+const VERSION_POLL_MS: u64 = 2_000;
 const RECONNECT_TIMEOUT_ID: u64 = 103;
-pub const RECONNECT_TIMEOUT_MS: u64 = 120_000;
+pub const RECONNECT_TIMEOUT_MS: u64 = 300_000;
 const RECONNECT_RETRY_ID: u64 = 104;
 const RECONNECT_RETRY_MS: u64 = 1_000;
 const RESPONSE_TIMEOUT_ID: u64 = 105;
@@ -48,10 +48,11 @@ enum Phase {
     WaitingAck,
     Verifying,
     AwaitingVerify,
-    AwaitingReboot,
+    WaitingVersionPoll,
     Reconnecting,
     WaitingReconnectRetry,
     ReadingVersion,
+    CheckingSerial,
     Completed,
     Failed,
 }
@@ -69,8 +70,10 @@ pub(crate) struct FirmwareUpdateWorkflow {
     latest_ack: Option<u16>,
     waiting_ack: Option<u16>,
     ready_result: Option<u8>,
-    verify_result: Option<u8>,
+    pending_verify_write: Option<RequestId>,
     retry_count: u16,
+    reconnect_delay_ms: u64,
+    attempted_reconnect: bool,
     load_request_id: Option<RequestId>,
     download_request_id: Option<RequestId>,
     blob_request_id: Option<RequestId>,
@@ -79,6 +82,7 @@ pub(crate) struct FirmwareUpdateWorkflow {
     timer_request_id: Option<RequestId>,
     timer_id: Option<u64>,
     reconnect_timer_request_id: Option<RequestId>,
+    retired_read: Option<RequestId>,
     checkpoint_request_ids: BTreeSet<RequestId>,
     connection: Option<Box<ConnectionWorkflow>>,
     terminal_error: Option<DeviceSdkError>,
@@ -105,8 +109,10 @@ impl FirmwareUpdateWorkflow {
             latest_ack: None,
             waiting_ack: None,
             ready_result: None,
-            verify_result: None,
+            pending_verify_write: None,
             retry_count: 0,
+            reconnect_delay_ms: RECONNECT_RETRY_MS,
+            attempted_reconnect: false,
             load_request_id: None,
             download_request_id: None,
             blob_request_id: None,
@@ -115,6 +121,7 @@ impl FirmwareUpdateWorkflow {
             timer_request_id: None,
             timer_id: None,
             reconnect_timer_request_id: None,
+            retired_read: None,
             checkpoint_request_ids: BTreeSet::new(),
             connection: None,
             terminal_error: None,
@@ -216,8 +223,7 @@ impl FirmwareUpdateWorkflow {
     }
 
     fn begin_transfer(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
-        // Firmware recreates update.ufw on every UPLOAD_START, so retries reuse
-        // the downloaded host blob but restart the device transfer from zero.
+        // Firmware recreates update.ufw on every UPLOAD_START.
         self.offset = 0;
         self.next_sequence = 0;
         self.pending_chunk_units = 0;
@@ -273,7 +279,6 @@ impl FirmwareUpdateWorkflow {
 
     fn write_verify(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
         self.phase = Phase::Verifying;
-        self.verify_result = None;
         let request = context.request(Effect::Ble(BleEffect::Write {
             service_uuid: SERVICE_BOTA_STORAGE.into(),
             characteristic_uuid: CHAR_TRANSFER_CONTROL.into(),
@@ -293,8 +298,11 @@ impl FirmwareUpdateWorkflow {
         ]
     }
 
-    fn begin_reboot(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
-        self.phase = Phase::AwaitingReboot;
+    fn begin_version_confirmation(
+        &mut self,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
+        self.phase = Phase::WaitingVersionPoll;
         let mut effects = self.cancel_timer(context);
         effects.push(self.progress(
             FirmwareUpdatePhase::Rebooting,
@@ -302,31 +310,52 @@ impl FirmwareUpdateWorkflow {
             u64::from(self.image.size_bytes),
             context,
         ));
-        effects.extend(self.schedule_timer(REBOOT_TIMEOUT_ID, REBOOT_TIMEOUT_MS, context));
+        effects.push(self.start_recovery_deadline(RECONNECT_TIMEOUT_MS, context));
+        effects.push(self.checkpoint(CheckpointPhase::Reconnecting, context));
+        effects.extend(self.schedule_timer(VERSION_POLL_ID, VERSION_POLL_MS, context));
         effects
     }
 
     fn begin_reconnect(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
-        let mut effects = vec![
-            self.progress(
-                FirmwareUpdatePhase::Reconnecting,
-                u64::from(self.image.size_bytes),
-                u64::from(self.image.size_bytes),
-                context,
-            ),
-            self.checkpoint(CheckpointPhase::Reconnecting, context),
-        ];
-        let reconnect_timer = context.request(Effect::Timer(TimerEffect::Schedule {
-            timer_id: RECONNECT_TIMEOUT_ID,
-            delay_ms: RECONNECT_TIMEOUT_MS,
-        }));
-        self.reconnect_timer_request_id = Some(reconnect_timer.request_id);
-        effects.push(reconnect_timer);
-        effects.extend(self.start_reconnect_attempt(context));
+        let mut effects = vec![self.progress(
+            FirmwareUpdatePhase::Reconnecting,
+            u64::from(self.image.size_bytes),
+            u64::from(self.image.size_bytes),
+            context,
+        )];
+        if self.attempted_reconnect {
+            effects.extend(self.schedule_reconnect_retry(context));
+        } else {
+            effects.extend(self.start_reconnect_attempt(context));
+        }
         effects
     }
 
+    fn schedule_reconnect_retry(
+        &mut self,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
+        self.phase = Phase::WaitingReconnectRetry;
+        let delay = self.reconnect_delay_ms;
+        self.reconnect_delay_ms = (delay * 2).min(30_000);
+        self.schedule_timer(RECONNECT_RETRY_ID, delay, context)
+    }
+
+    fn start_recovery_deadline(
+        &mut self,
+        delay_ms: u64,
+        context: &mut WorkflowContext<'_>,
+    ) -> EffectRequest {
+        let timer = context.request(Effect::Timer(TimerEffect::Schedule {
+            timer_id: RECONNECT_TIMEOUT_ID,
+            delay_ms,
+        }));
+        self.reconnect_timer_request_id = Some(timer.request_id);
+        timer
+    }
+
     fn start_reconnect_attempt(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
+        self.attempted_reconnect = true;
         self.phase = Phase::Reconnecting;
         self.connection = Some(Box::new(ConnectionWorkflow::reconnect(
             self.device.clone(),
@@ -391,11 +420,21 @@ impl FirmwareUpdateWorkflow {
     }
 
     fn complete(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
+        self.finish_confirmation(true, context)
+    }
+
+    fn finish_confirmation(
+        &mut self,
+        clear_checkpoint: bool,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
         self.phase = Phase::Completed;
         let mut effects = self.cancel_timer(context);
         effects.extend(self.cancel_reconnect_timer(context));
         effects.extend(self.unsubscribe(context));
-        effects.push(context.request(Effect::Persistence(PersistenceEffect::DeleteCheckpoint)));
+        if clear_checkpoint {
+            effects.push(context.request(Effect::Persistence(PersistenceEffect::DeleteCheckpoint)));
+        }
         effects.push(self.progress(
             FirmwareUpdatePhase::Complete,
             u64::from(self.image.size_bytes),
@@ -500,11 +539,11 @@ impl FirmwareUpdateWorkflow {
                     ));
                 }
                 match self.phase {
-                    Phase::Verifying => {
-                        self.verify_result = Some(status.result);
-                        Ok(Vec::new())
+                    Phase::Verifying | Phase::AwaitingVerify => {
+                        // A peer can confirm verification before the OS finishes its write.
+                        self.pending_verify_write = self.write_request_id.take();
+                        Ok(self.begin_version_confirmation(context))
                     }
-                    Phase::AwaitingVerify => Ok(self.begin_reboot(context)),
                     _ => Ok(Vec::new()),
                 }
             }
@@ -517,31 +556,6 @@ impl FirmwareUpdateWorkflow {
         event: HostEvent,
         context: &mut WorkflowContext<'_>,
     ) -> Result<Vec<EffectRequest>, DeviceSdkError> {
-        if matches!(
-            event,
-            HostEvent {
-                request_id,
-                kind: HostEventKind::TimerFired {
-                    timer_id: RECONNECT_TIMEOUT_ID,
-                },
-            } if Some(request_id) == self.reconnect_timer_request_id
-        ) {
-            let mut effects = self
-                .connection
-                .as_mut()
-                .map(|connection| connection.cancel(context))
-                .map(Self::filter_connection_effects)
-                .unwrap_or_default();
-            effects.extend(
-                self.fail(
-                    DeviceSdkError::new(ErrorCode::Timeout, Operation::UpdateFirmware, true)
-                        .with_detail("timed out waiting for firmware reboot reconnect"),
-                    context,
-                ),
-            );
-            return Ok(effects);
-        }
-
         if self.phase == Phase::WaitingReconnectRetry {
             if matches!(
                 event.kind,
@@ -567,7 +581,6 @@ impl FirmwareUpdateWorkflow {
             Some(WorkflowStatus::Completed { .. }) => {
                 self.connection = None;
                 let mut filtered = Self::filter_connection_effects(effects);
-                filtered.extend(self.cancel_reconnect_timer(context));
                 filtered.extend(self.read_version(context));
                 Ok(filtered)
             }
@@ -582,14 +595,9 @@ impl FirmwareUpdateWorkflow {
                             | ErrorCode::Timeout
                     )
                 {
-                    self.phase = Phase::WaitingReconnectRetry;
                     self.retry_count = self.retry_count.saturating_add(1);
                     let mut filtered = Self::filter_connection_effects(effects);
-                    filtered.extend(self.schedule_timer(
-                        RECONNECT_RETRY_ID,
-                        RECONNECT_RETRY_MS,
-                        context,
-                    ));
+                    filtered.extend(self.schedule_reconnect_retry(context));
                     Ok(filtered)
                 } else {
                     Ok(self.fail(error, context))
@@ -615,6 +623,31 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
         event: HostEvent,
         context: &mut WorkflowContext<'_>,
     ) -> Result<Vec<EffectRequest>, DeviceSdkError> {
+        if matches!(
+            event,
+            HostEvent {
+                request_id,
+                kind: HostEventKind::TimerFired {
+                    timer_id: RECONNECT_TIMEOUT_ID,
+                },
+            } if Some(request_id) == self.reconnect_timer_request_id
+        ) {
+            let mut effects = self
+                .connection
+                .as_mut()
+                .map(|connection| connection.cancel(context))
+                .map(Self::filter_connection_effects)
+                .unwrap_or_default();
+            effects.extend(
+                self.fail(
+                    DeviceSdkError::new(ErrorCode::Timeout, Operation::UpdateFirmware, true)
+                        .with_detail("timed out confirming the installed firmware version"),
+                    context,
+                ),
+            );
+            return Ok(effects);
+        }
+
         if matches!(event.kind, HostEventKind::CheckpointSaved)
             && self.checkpoint_request_ids.remove(&event.request_id)
         {
@@ -643,6 +676,40 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
         }
 
         if matches!(
+            event.kind,
+            HostEventKind::TimerFired {
+                timer_id: VERSION_POLL_ID
+            }
+        ) {
+            if self.phase == Phase::WaitingVersionPoll
+                && Some(event.request_id) == self.timer_request_id
+            {
+                self.timer_id = None;
+                self.timer_request_id = None;
+                return Ok(self.read_version(context));
+            }
+            return Ok(Vec::new());
+        }
+        if Some(event.request_id) == self.pending_verify_write
+            && matches!(
+                event.kind,
+                HostEventKind::Ble(BleEvent::WriteCompleted | BleEvent::Failed { .. })
+            )
+        {
+            self.pending_verify_write = None;
+            return Ok(Vec::new());
+        }
+        if Some(event.request_id) == self.retired_read
+            && matches!(
+                event.kind,
+                HostEventKind::Ble(BleEvent::ReadCompleted { .. } | BleEvent::Failed { .. })
+            )
+        {
+            self.retired_read = None;
+            return Ok(Vec::new());
+        }
+
+        if matches!(
             self.phase,
             Phase::Reconnecting | Phase::WaitingReconnectRetry
         ) {
@@ -656,16 +723,27 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
             && Some(event.request_id) == self.subscription_request_id
             && characteristic_uuid == CHAR_TRANSFER_STATUS
         {
+            if self.reconnect_timer_request_id.is_some() {
+                return Ok(Vec::new());
+            }
             return self.handle_status_notification(value, context);
         }
 
-        if self.phase == Phase::AwaitingReboot
-            && (matches!(
-                event.kind,
-                HostEventKind::Ble(BleEvent::Disconnected { .. })
-            ) || (Some(event.request_id) == self.subscription_request_id
-                && matches!(event.kind, HostEventKind::Ble(BleEvent::Failed { .. }))))
+        if matches!(
+            self.phase,
+            Phase::WaitingVersionPoll | Phase::ReadingVersion | Phase::CheckingSerial
+        ) && (matches!(
+            event.kind,
+            HostEventKind::Ble(BleEvent::Disconnected { .. })
+        ) || ([self.subscription_request_id, self.write_request_id]
+            .contains(&Some(event.request_id))
+            && matches!(event.kind, HostEventKind::Ble(BleEvent::Failed { .. }))))
         {
+            if let Some(read) = self.write_request_id.take()
+                && read != event.request_id
+            {
+                self.retired_read = Some(read);
+            }
             // Android closes the notification stream with a transport error at reboot.
             // Recovery is permitted only after the device accepted image verification.
             let mut effects = self.cancel_timer(context);
@@ -676,6 +754,58 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
 
         let request_id = event.request_id;
         match (self.phase, event.kind) {
+            (
+                Phase::LoadingCheckpoint,
+                HostEventKind::FirmwareCheckpointLoaded {
+                    checkpoint,
+                    installed_version,
+                    remaining_ms,
+                    restart_requested,
+                },
+            ) if Some(request_id) == self.load_request_id => {
+                self.load_request_id = None;
+                let matched = checkpoint.filter(|value| self.checkpoint_matches(value));
+                if installed_version == self.image.version {
+                    return Ok(self.finish_confirmation(matched.is_some(), context));
+                }
+                if let Some(saved) = matched
+                    && saved.phase == CheckpointPhase::Reconnecting
+                {
+                    if remaining_ms > 0 {
+                        self.phase = Phase::WaitingVersionPoll;
+                        let mut effects = vec![
+                            self.progress(
+                                FirmwareUpdatePhase::Rebooting,
+                                self.image.size_bytes.into(),
+                                self.image.size_bytes.into(),
+                                context,
+                            ),
+                            self.start_recovery_deadline(
+                                u64::from(remaining_ms).min(RECONNECT_TIMEOUT_MS),
+                                context,
+                            ),
+                        ];
+                        effects.extend(self.schedule_timer(
+                            VERSION_POLL_ID,
+                            VERSION_POLL_MS,
+                            context,
+                        ));
+                        return Ok(effects);
+                    }
+                    if !restart_requested {
+                        return Ok(self.fail(
+                            DeviceSdkError::new(
+                                ErrorCode::Timeout,
+                                Operation::UpdateFirmware,
+                                true,
+                            )
+                            .with_detail("firmware restart requires explicit confirmation"),
+                            context,
+                        ));
+                    }
+                }
+                Ok(self.begin_download(context))
+            }
             (Phase::LoadingCheckpoint, HostEventKind::CheckpointLoaded { checkpoint })
                 if Some(request_id) == self.load_request_id =>
             {
@@ -684,10 +814,14 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                 {
                     self.retry_count = checkpoint.retry_count.saturating_add(1);
                     return match checkpoint.phase {
-                        CheckpointPhase::Reconnecting => Ok(self.begin_reconnect(context)),
-                        CheckpointPhase::Transferring | CheckpointPhase::Verifying => {
-                            Ok(self.subscribe(context))
+                        CheckpointPhase::Reconnecting => {
+                            let mut effects =
+                                vec![self.start_recovery_deadline(RECONNECT_TIMEOUT_MS, context)];
+                            effects.extend(self.begin_reconnect(context));
+                            Ok(effects)
                         }
+                        // The checkpoint carries no file identity. A new attempt must fetch
+                        // its own image and CRC before it can issue UPLOAD_START.
                         _ => Ok(self.begin_download(context)),
                     };
                 }
@@ -830,23 +964,9 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                 if Some(request_id) == self.write_request_id =>
             {
                 self.write_request_id = None;
-                if self.verify_result == Some(0) {
-                    Ok(self.begin_reboot(context))
-                } else {
-                    self.phase = Phase::AwaitingVerify;
-                    Ok(self.schedule_timer(RESPONSE_TIMEOUT_ID, RESPONSE_TIMEOUT_MS, context))
-                }
+                self.phase = Phase::AwaitingVerify;
+                Ok(self.schedule_timer(RESPONSE_TIMEOUT_ID, RESPONSE_TIMEOUT_MS, context))
             }
-            (
-                Phase::AwaitingReboot,
-                HostEventKind::TimerFired {
-                    timer_id: REBOOT_TIMEOUT_ID,
-                },
-            ) if Some(request_id) == self.timer_request_id => Ok(self.fail(
-                DeviceSdkError::new(ErrorCode::Timeout, Operation::UpdateFirmware, true)
-                    .with_detail("device did not reboot after firmware verification"),
-                context,
-            )),
             (Phase::ReadingVersion, HostEventKind::Ble(BleEvent::ReadCompleted { value }))
                 if Some(request_id) == self.write_request_id =>
             {
@@ -855,19 +975,39 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                     .unwrap_or_default()
                     .trim_matches(['\0', ' ', '\r', '\n'])
                     .to_owned();
-                if version == self.image.version {
+                if version != self.image.version {
+                    self.phase = Phase::WaitingVersionPoll;
+                    Ok(self.schedule_timer(VERSION_POLL_ID, VERSION_POLL_MS, context))
+                } else if self.subscription_request_id.is_some() {
+                    // The original link stayed usable. Verify its serial just as the
+                    // reconnect workflow does before accepting the reported version.
+                    self.phase = Phase::CheckingSerial;
+                    let read = context.request(Effect::Ble(BleEffect::Read {
+                        service_uuid: SERVICE_DEVICE_INFO.into(),
+                        characteristic_uuid: CHAR_SERIAL_NUMBER.into(),
+                    }));
+                    self.write_request_id = Some(read.request_id);
+                    Ok(vec![read])
+                } else {
+                    Ok(self.complete(context))
+                }
+            }
+            (Phase::CheckingSerial, HostEventKind::Ble(BleEvent::ReadCompleted { value }))
+                if Some(request_id) == self.write_request_id =>
+            {
+                self.write_request_id = None;
+                if std::str::from_utf8(&value).is_ok_and(|serial| {
+                    serial.trim_matches(['\0', ' ', '\r', '\n']) == self.device.as_str()
+                }) {
                     Ok(self.complete(context))
                 } else {
                     Ok(self.fail(
                         DeviceSdkError::new(
-                            ErrorCode::ProtocolRejected,
+                            ErrorCode::IdentityMismatch,
                             Operation::UpdateFirmware,
-                            true,
+                            false,
                         )
-                        .with_detail(format!(
-                            "device reports firmware {version}, expected {}",
-                            self.image.version
-                        )),
+                        .with_detail("firmware readback device identity mismatch"),
                         context,
                     ))
                 }
@@ -990,10 +1130,11 @@ mod tests {
             Phase::WaitingAck,
             Phase::Verifying,
             Phase::AwaitingVerify,
-            Phase::AwaitingReboot,
+            Phase::WaitingVersionPoll,
             Phase::Reconnecting,
             Phase::WaitingReconnectRetry,
             Phase::ReadingVersion,
+            Phase::CheckingSerial,
         ] {
             let mut workflow = FirmwareUpdateWorkflow::new(
                 DeviceSerialNumber::new("EVFXXW67KP").unwrap(),

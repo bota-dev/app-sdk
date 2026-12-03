@@ -1,4 +1,5 @@
 import type { JsLocalWifiPort } from './localWifi';
+import type { JsFirmwareDiagnostic } from './firmwareDiagnostics';
 /** Primitive host contracts. Implementations supply OS effects, never Bota workflows. */
 export type JsValue = null | boolean | number | string | readonly JsValue[] |
   { readonly [key: string]: JsValue };
@@ -131,7 +132,10 @@ export interface JsNetworkPort {
   /** Registrations hold the exact request/headers/file; no Bota endpoint is inferred. */
   download(registrationId: Decimal,
     onProgress: (completed: Decimal, total: Decimal | null) => void,
-    context: JsHostContext): Promise<{ crc32: number }>;
+    context: JsHostContext): Promise<{ crc32: number;
+      /** Metadata measured on the registered destination after the last write. */
+      file?: { fileId: string; durableUnits: Decimal; sha256?: string };
+    }>;
   upload(registrationId: Decimal, source: string,
     onProgress: (completed: Decimal, total: Decimal) => void,
     context: JsHostContext): Promise<void>;
@@ -163,11 +167,23 @@ export interface BotaJsHostPorts {
   readonly localWifi?: JsLocalWifiPort;
   readonly material?: JsHostMaterialPort;
   readonly lifecycle?: JsLifecyclePort;
+  /** Optional bounded firmware evidence. Observer failures never affect the workflow. */
+  readonly onFirmwareDiagnostic?: (event: Readonly<JsFirmwareDiagnostic>) => void | Promise<void>;
 }
 
 export interface JsWorkflowOptions {
   /** Exact bound peripheral waiting in the system connection queue. */
   knownPeripheralId?: string;
+  firmwareConfirmation?: {
+    installedVersion: string;
+    restartRequested: boolean;
+    restoreBudget(checkpoint: JsValue | null): number;
+    verifiedAt(): number;
+    beforeTransfer(context: JsHostContext): Promise<void>;
+  };
+  firmwareRemainingMs?: () => number | undefined;
+  firmwareVerify?: { peripheralId: string; serial: string; serialCharacteristic: string; identityService: string; versionCharacteristic: string; version: string; service: string; control: string; status: string };
+  firmwareDownload?: { id: Decimal; handle: OpaqueHostHandle; size: number; sha256?: string };
   operation: string;
   operationId?: string;
   capabilities?: readonly CoreCapability[];

@@ -313,6 +313,12 @@ export type BotaUploadOwnershipResult =
     };
 
 export type BotaFirmwareImage = {
+  /** User explicitly requested a new transfer after an expired confirmation. */
+  restartRequested?: boolean;
+  /** Signed device grant, submitted only when the generated host starts a transfer. */
+  grantBlob?: string | (() => Promise<string>);
+  /** Published digest for the generated JS-host firmware download. */
+  sha256?: string;
   version: string;
   sizeBytes: number;
   crc32: number;
@@ -335,6 +341,7 @@ export type BotaFirmwareUpdateProgress = {
 };
 
 export type BotaDeviceSDKOTAClient = {
+  readonly grantsOnTransfer?: boolean;
   updateFirmware(
     device: ConnectedDevice,
     image: BotaFirmwareImage,
@@ -1444,6 +1451,7 @@ export const createBotaDeviceSDK = (
   };
 
   const ota: BotaDeviceSDKOTAClient = {
+    grantsOnTransfer: options.generatedPolicy !== undefined,
     async updateFirmware(device, image, onProgress) {
       const module = requireNativeModule('updateFirmware');
       if (firmwareOperation) throw new BotaRuntimeCompatibilityError('operation_in_progress', 'updateFirmware');
@@ -1458,7 +1466,7 @@ export const createBotaDeviceSDK = (
             if (!controller.signal.aborted) onProgress?.(mapFirmwareProgress(event));
           });
           try {
-            await module.updateFirmware(toNativeConnectedDevice(device), nativeImage);
+            await module.updateFirmware(toNativeConnectedDevice(device), { ...nativeImage, sha256: image.sha256, ...(image.grantBlob ? { grantBlob: image.grantBlob } : {}), ...(image.restartRequested ? { restartRequested: true } : {}) });
             if (controller.signal.aborted) throw new BotaRuntimeCompatibilityError('operation_cancelled', 'updateFirmware');
           } finally { subscription.remove(); }
         } else await updateFirmwareWithRecovery(module, toNativeConnectedDevice(device), nativeImage,

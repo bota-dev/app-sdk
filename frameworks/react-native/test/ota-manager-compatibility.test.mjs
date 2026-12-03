@@ -102,6 +102,7 @@ test('OTAManager keeps performUpdate native and translates phases', async () => 
   assert.deepEqual(fake.image, {
     version: firmware.version,
     sizeBytes: firmware.size,
+    sha256: firmware.checksum,
     crc32: 0,
     url: firmware.url,
   });
@@ -121,6 +122,17 @@ test('OTAManager keeps performUpdate native and translates phases', async () => 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(fake.cancelCount, 1);
   assert.equal(manager.listenerCount('progress'), 0);
+});
+
+test('invalid release metadata fails before the OTA grant or download', async () => {
+  const fake = createFakeOTAClient();
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new OTAManager(fake.deviceManager);
+  for (const checksum of [undefined, '', 'a'.repeat(63), 'g'.repeat(64)]) {
+    await assert.rejects(manager.performUpdate(device, { ...firmware, checksum }, 'grant'), /SHA-256/);
+  }
+  await assert.rejects(manager.performUpdate(device, { ...firmware, size: 0 }, 'grant'), /release size/);
+  assert.deepEqual(fake.calls, []);
 });
 
 const device = {
