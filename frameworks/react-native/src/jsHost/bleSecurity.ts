@@ -1,4 +1,4 @@
-import { createBlePlxPort } from './blePlx';
+import { createPlatformBlePlxPort } from './blePlx';
 import type { BlePlxManager } from './blePlx';
 import type { JsBlePort, JsGattValue, JsHostContext, JsHostSubscription } from './contracts';
 import { createGeneratedJsCore } from './core';
@@ -25,7 +25,7 @@ const required = () => failure('ble_security_required', 'Secure Bluetooth pairin
  * port in the generated runtime; it calls ensureSecure before adopting a link.
  * Unsupported firmware or missing Android native code fails without a downgrade. */
 export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkSecurityOptions): JsBlePort {
-  const base = createBlePlxPort(manager);
+  const base = createPlatformBlePlxPort(manager, options.platform);
   const timeoutMs = options.timeoutMs ?? 60_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
     throw new Error('BLE security timeout must be between 1 and 120000 milliseconds');

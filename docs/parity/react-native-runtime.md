@@ -407,13 +407,18 @@ and observes the current exact connection for up to ten attempts, 200 ms apart,
 using Rust-declared bounds. Stale disconnects and MTU observations cannot mutate
 a replacement connection.
 
-October 14 Android acceptance found that BLE PLX `devices()` reads its scan
-cache, where MTU can be null even after a successful 512-byte negotiation.
-The corrected OS adapter obtains capacity through the connected
-`requestMTUForDevice` result with a captured, cancellable transaction. Identity,
-physical-generation and Rust retry bounds remain enforced. The regression
-reproduces beta.17's `invalid_mtu` failure before this source correction; package
-publication and the resumed physical test remain separate gates.
+Android BLE PLX completes the requested MTU exchange before returning from
+`connectToDevice`. During the first MTU observation the secure Android port
+reuses this result if service discovery returned the same peripheral and MTU
+on that physical link. The value must be an integer above the default and at
+most 517. A disconnect or replacement discards it, even for the same OS ID.
+This removes one redundant native request on a matching link. Both serial
+checks, Android bonding and the protected security read still run.
+
+Unconfirmed values, later observations, iOS and the generic port use the
+connected `requestMTUForDevice` transaction with the existing cancellation,
+identity, physical-generation and retry checks. Never infer capacity from the
+Android `devices()` scan cache, which can omit the negotiated MTU.
 
 Optional `readBluetoothState` and `observeBluetoothState` ports expose the OS
 radio and permission state. Generated Rust normalizes those observations for
