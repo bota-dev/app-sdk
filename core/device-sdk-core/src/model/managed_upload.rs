@@ -4,7 +4,7 @@ use crate::generated::protocol::{
     ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK, UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET,
     UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_WIDTH,
 };
-use crate::protocol::{LocalWifiCheckpoint, LocalWifiRecovery};
+use crate::protocol::{LocalWifiCheckpoint, LocalWifiRecovery, OrdinaryRecipientProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -525,7 +525,44 @@ impl ManagedUploadInput {
         }
         Ok(())
     }
+    fn admit_recipient(&self, profile: OrdinaryRecipientProfile) -> Result<()> {
+        if profile.extended() {
+            let caps = crate::protocol::decode_encrypted_upload_v2_capabilities(&unhex(
+                &self.capability.raw_value_hex,
+            )?)
+            .map_err(|_| ManagedUploadError::InvalidDocument)?;
+            if caps.flags != self.capability.flags
+                || !profile.supported_by(caps)
+                || self.recording.markers_required == Some(true)
+            {
+                return Err(ManagedUploadError::InvalidDocument);
+            }
+        }
+        Ok(())
+    }
+
+    fn authorization_document(&self, s: &ManagedUploadSession) -> Result<Vec<u8>> {
+        let encoded = &s.authorization_base64;
+        let padding = encoded.ends_with('=') as usize + encoded.ends_with("==") as usize;
+        let size = (encoded.len() / 4 * 3)
+            .checked_sub(padding)
+            .ok_or(ManagedUploadError::InvalidDocument)?;
+        let profile = OrdinaryRecipientProfile::for_authorization_length(size)
+            .ok_or(ManagedUploadError::InvalidDocument)?;
+        self.admit_recipient(profile)?;
+        let bytes = document(encoded, size, Some(&s.authorization_sha256))?;
+        if profile.extended() {
+            OrdinaryRecipientProfile::from_authorization(&bytes)
+                .map_err(|_| ManagedUploadError::InvalidDocument)?;
+        }
+        Ok(bytes)
+    }
+
     fn verify(&self, evidence: &ManagedUploadEvidence) -> Result<()> {
+        let profile =
+            OrdinaryRecipientProfile::for_manifest_length(usize::from(evidence.manifest_length))
+                .ok_or(ManagedUploadError::InvalidDocument)?;
+        self.admit_recipient(profile)?;
         if evidence.ciphertext_length != self.recording.ciphertext_length
             || evidence.ciphertext_sha256 != unhex(&self.recording.ciphertext_sha256)?
         {
@@ -942,7 +979,7 @@ impl ManagedUploadRequest {
                 let s: ManagedUploadSession = decode(response_json)?;
                 s.identity(input, entry)?;
                 date(&s.expires_at)?;
-                let bytes = document(&s.authorization_base64, 408, Some(&s.authorization_sha256))?;
+                let bytes = input.authorization_document(&s)?;
                 // UploadAuthorizationV2 auth_nonce occupies bytes 136..152.
                 json!({"nonceSha256":hash(&bytes[136..152])})
             }
@@ -1057,8 +1094,7 @@ impl ManagedUploadRequest {
                     && !retained_authorization_rejected
                     && s.has_ble_resume_checkpoint(input);
                 if retry_accepted_authorization {
-                    let authorization =
-                        document(&s.authorization_base64, 408, Some(&s.authorization_sha256))?;
+                    let authorization = input.authorization_document(&s)?;
                     let start = UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET;
                     let original_nonce =
                         &authorization[start..start + UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_WIDTH];
@@ -1113,8 +1149,7 @@ impl ManagedUploadRequest {
                 let s: ManagedUploadSession = decode(response_json)?;
                 s.pointer()?;
                 date(&s.expires_at)?;
-                let mut bytes =
-                    document(&s.authorization_base64, 408, Some(&s.authorization_sha256))?;
+                let mut bytes = input.authorization_document(&s)?;
                 if input.recording.markers_required == Some(true) {
                     #[derive(Deserialize)]
                     struct Admission {
@@ -1151,8 +1186,11 @@ impl ManagedUploadRequest {
                 needed,
             } => {
                 input.verify(evidence)?;
-                if bytes.len() != 580
-                    || evidence.manifest_length != 580
+                let profile = OrdinaryRecipientProfile::for_manifest_length(usize::from(
+                    evidence.manifest_length,
+                ))
+                .ok_or(ManagedUploadError::InvalidDocument)?;
+                if profile.validate_manifest(bytes).is_err()
                     || evidence.manifest_sha256 != Sha256::digest(bytes).as_slice()
                 {
                     return Err(ManagedUploadError::InvalidDocument);

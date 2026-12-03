@@ -271,3 +271,51 @@ fn recovery_refuses_foreign_object_authority_and_corrupt_bytes() {
     let (mut next, _) = successor();
     assert!(next.resume(Some(rebased), proof(330, &[8; 330])).is_err());
 }
+
+#[path = "support/recipient.rs"]
+mod recipient;
+
+#[test]
+fn ordinary_recipient_wifi_binds_exact_manifest_before_download_and_eof() {
+    for document in recipient::manifests() {
+        let mut r =
+            LocalWifiTransferReceiver::new_with_manifest_length(config(), document.len()).unwrap();
+        let bound = |kind| {
+            let mut bytes = evidence(kind);
+            bytes[92..124].copy_from_slice(&digest(&document));
+            bytes
+        };
+        r.prepared(&bound(p::LOCAL_WIFI_PREPARED)).unwrap();
+        for (i, chunk) in document.chunks(130).enumerate() {
+            let frame = encode_encrypted_upload_v2_transfer(
+                &EncryptedUploadV2Transfer::ManifestChunk(ManifestChunkV2 {
+                    common: CommonHeaderV2 {
+                        message_type: p::ENCRYPTED_UPLOAD_V2_MANIFEST_CHUNK,
+                        flags: 0,
+                        transport_session_id: 7,
+                    },
+                    total_manifest_length: document.len() as u16,
+                    chunk_offset: (i * 130) as u16,
+                    manifest_sha256: digest(&document),
+                    chunk,
+                }),
+            )
+            .unwrap();
+            assert_eq!(
+                r.manifest(&frame).unwrap(),
+                i * 130 + chunk.len() == document.len()
+            );
+        }
+        assert_eq!(r.manifest_bytes(), document);
+        r.resume(None, proof(0, &[])).unwrap();
+        r.response(headers(0)).unwrap();
+        r.chunk(330).unwrap();
+        let checkpoint = r.flushed(proof(330, &[9; 330])).unwrap();
+        r.saved(&checkpoint).unwrap();
+        r.reader_closed().unwrap();
+        r.finish().unwrap();
+        let completed = r.eof(&bound(p::LOCAL_WIFI_EOF)).unwrap();
+        assert_eq!(usize::from(completed.manifest_length), document.len());
+        assert_eq!(completed.manifest_sha256, digest(&document));
+    }
+}

@@ -28,13 +28,14 @@ function core() {
     if(!result.ok)throw Object.assign(new Error(result.error.code),result.error);return result.result;},
     createEngine(){const engine=core();return {request:input=>engine.invoke(input),dispose(){}};},invoke };
 }
-function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6 }={}) {
+function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest }={}) {
   const peer=localWifiControlPeer();
   const rust=core(), calls=[], saved=new Map(journal ? [['encrypted-upload-v2/test/local-wifi',journal]]:[]), callbacks=new Map();
   const codec=rust.codec.bind(rust);rust.codec=(name,input)=>{if(name==='localWifiTransfer'&&input.op==='ControlFree')calls.push('control-free');const result=codec(name,input);return name==='protocolMetadata'&&closeTimeout ? {...result,operationTimeoutMs:closeTimeout} : result;};
-  const data=Buffer.alloc(330,9), manifest=Buffer.alloc(580,manifestByte), scope='account/project/binding';
+  const data=Buffer.alloc(330,9), manifest=recipientManifest ?? Buffer.alloc(580,manifestByte), scope='account/project/binding';
   let file=Buffer.from(initialFile), reads=0;
   const cap=[1,2,24,0,127,1,0,0,0,4,0,4,244,0,16,0,8,0,0,0,16,0,0,0];
+  if (recipientManifest) cap[5] |= 0x0c;
   const request={local_wifi:true,device:'EVFXXW67KP',recording:Array(16).fill(2),recording_generation:3,
     storage_format:3,upload_session_uuid:Array(16).fill(successor?3:1),owner_revision:successor?6:5,transport_session_id:'7',material_id:'material',sink_id:'sink',
     selection:{policy:'V2Preferred',profile:'EncryptedUploadV2'},
@@ -50,7 +51,7 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
     async subscribe(address,accept){callbacks.set(address.characteristicUuid,accept);return {async remove(){calls.push('unsubscribe');callbacks.delete(address.characteristicUuid);}};},
     async write(address,bytes){if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_CONTROL)bytes=peer.open(bytes);calls.push(`write:${bytes[0]}`);
       if(bytes[0]===0x11){const frame=common(0x90,16);frame[15]=0x11;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
-      if(bytes[0]===0x30){request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();if(losePrepared){controller.abort();return;}emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb0));for(let offset=0;offset<580;offset+=130){const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);frame.writeUInt16LE(580,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);frame.set(hash(manifest),20);frame.set(part,52);emit('CHAR_RECORDING_TRANSFER_V2',frame);}}
+      if(bytes[0]===0x30){request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();if(losePrepared){controller.abort();return;}emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb0));for(let offset=0;offset<manifest.length;offset+=130){const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);frame.writeUInt16LE(manifest.length,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);frame.set(hash(manifest),20);frame.set(part,52);emit('CHAR_RECORDING_TRANSFER_V2',frame);}}
       if(bytes[0]===0x10){const frame=common(0x90,131);frame[14]=2;frame[15]=0x10;frame[16]=2;frame.writeUInt16LE(36,17);frame.set([192,168,4,1],19);frame.writeUInt16LE(443,23);frame.writeUInt32LE(60,25);frame[29]=4;frame.set(Buffer.from('BOTA'),30);frame[34]=32;frame.fill(65,35,67);frame.fill(3,67,99);frame.fill(4,99,131);emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x12){const frame=common(0x90,16);frame[15]=0x12;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x31){if(loseFinish)controller.abort();else emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb1));}
@@ -360,4 +361,21 @@ for (const [retained, failure] of [[200,null],[330,null],[330,'save'],[200,'corr
     assert.equal(next.saved.get('encrypted-upload-v2/test/local-wifi').checkpoint.owner_revision,6);
     assert.ok(next.calls.indexOf('save')<next.calls.indexOf('write:49'));
   } finally {await next.host.close();await backend?.dispose();}
+});
+
+test('local WiFi accepts the negotiated ordinary manifest through PREPARED, transfer and EOF', native, async () => {
+  for (const [length, ...suite] of [[613,16,1,3,2], [645,17,2,3,2], [692,0,0,0,3]]) {
+    const recipientManifest = Buffer.alloc(length);
+    recipientManifest.write('BOTAMNF2');
+    recipientManifest[8] = 2;
+    recipientManifest.writeUInt16LE(length, 10);
+    [18,20,22,26].forEach((offset, i) => recipientManifest.writeUInt16LE(suite[i], offset));
+    const f = fixture({ recipientManifest });
+    try {
+      await f.host.preflight(f.context);
+      const result = await f.host.run(f.context, Array(32).fill(4), String(length));
+      assert.equal(result.evidence.manifest_length, length);
+      assert.deepEqual(Buffer.from(result.manifest), recipientManifest);
+    } finally { await f.host.close(); }
+  }
 });

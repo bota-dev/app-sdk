@@ -228,6 +228,7 @@ struct CatalogError {
 }
 #[derive(Deserialize)]
 struct ReceiverConfig {
+    manifest_length: Option<usize>,
     config: EncryptedUploadV2ReceiverConfig,
 }
 #[derive(Deserialize)]
@@ -779,7 +780,13 @@ impl CodecState {
                     .next_receiver_id
                     .checked_add(1)
                     .ok_or_else(|| invalid("v2 receiver IDs exhausted"))?;
-                let value = EncryptedUploadV2Receiver::new(input::<ReceiverConfig>(value)?.config)?;
+                let input = input::<ReceiverConfig>(value)?;
+                let value = EncryptedUploadV2Receiver::new_with_manifest_length(
+                    input.config,
+                    input
+                        .manifest_length
+                        .unwrap_or(wire::UPLOAD_MANIFEST_V2_FIXED_LENGTH),
+                )?;
                 self.next_receiver_id = id;
                 self.receivers.insert(id, value);
                 public_output(object!({"receiverId":id}))

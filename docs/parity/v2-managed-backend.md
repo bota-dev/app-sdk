@@ -8,7 +8,7 @@ No Bota/BYO mode is sent to the firmware. Original ordinary clients retain their
 existing protocol and verification guarantees.
 
 The original storage capability (`B07A0004-0006`) retains its old flag set.
-New Apple, Android and JS hosts first read the optional
+New Apple, Android, Web and React Native hosts first read the optional
 `B07A000D-0000-1000-8000-00805F9B34FB` service's
 `B07A000D-0001-1000-8000-00805F9B34FB` characteristic. It contains the complete
 24-byte ordinary snapshot plus extension flags. Only explicit discovery absence
@@ -19,9 +19,21 @@ validates and hashes the selected exact bytes. Existing
 Apps never see the new bit through their old read, preserving Bota uploads.
 
 The capability manifest allocates `0x0400` (`generic_target_v1`). Authorization
-flag `0x0010` binds an immutable generic target; the ordinary 580-byte manifest
-and HPKE rules remain unchanged. A result-2 receipt is admitted only with the
-exact generic authorization and manifest: its publication digest is SHA256 of
+flag `0x0010` binds an immutable generic target. X25519 retains the 408-byte
+authorization and 580-byte manifest. Additional ordinary recipient profiles
+require both `0x0400` and `0x0800` plus enough space in the signed-blob and
+manifest limits at offsets 8 and 10. P-256 uses 441/613 bytes, P-384 uses
+473/645 and RSA-2048 uses 670/692. Marked sessions keep their original layout.
+See [wire layouts and test vectors](../../protocol/vectors/byo-recipient-envelopes/README.md).
+
+The relay derives the exact manifest size from the admitted authorization.
+Every chunk must declare that size, fit its bounds and belong to the same transfer.
+For extended profiles the assembled manifest must identify the same suite and
+bind the full authorization hash. The target and ciphertext digests follow the
+variable public key. Use their shifted positions when checking the receipt.
+
+A result-2 receipt requires the exact generic authorization and manifest.
+Its publication digest is SHA256 of
 `bota/enc-v2/target-completion/v1`, the 32-byte target digest, manifest digest and
 ciphertext digest concatenated in that order. It records target ciphertext
 verification and material delivery, not Bota plaintext/audio verification.

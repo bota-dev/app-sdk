@@ -112,12 +112,7 @@ pub struct EncryptedUploadV2AuthorizationIdentity {
 pub fn decode_encrypted_upload_v2_authorization_identity(
     bytes: &[u8],
 ) -> Result<EncryptedUploadV2AuthorizationIdentity, DeviceSdkError> {
-    validate_document(
-        bytes,
-        wire::UPLOAD_AUTHORIZATION_V2_MAGIC,
-        u16::from(wire::ENCRYPTED_UPLOAD_V2_DOCUMENT_VERSION),
-        wire::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH,
-    )?;
+    let recipient = super::OrdinaryRecipientProfile::from_authorization(bytes)?;
     let cursor = Cursor::new(bytes);
     Ok(EncryptedUploadV2AuthorizationIdentity {
         profile: cursor.u8(wire::UPLOAD_AUTHORIZATION_V2_REQUIRED_TRANSPORT_PROFILE_OFFSET)?,
@@ -142,7 +137,10 @@ pub fn decode_encrypted_upload_v2_authorization_identity(
             .try_into()
             .expect("checked slice"),
         ciphertext_sha256: cursor
-            .slice(wire::UPLOAD_AUTHORIZATION_V2_CIPHERTEXT_SHA256_OFFSET, 32)?
+            .slice(
+                wire::UPLOAD_AUTHORIZATION_V2_CIPHERTEXT_SHA256_OFFSET + recipient.digest_shift(),
+                32,
+            )?
             .try_into()
             .expect("checked slice"),
     })

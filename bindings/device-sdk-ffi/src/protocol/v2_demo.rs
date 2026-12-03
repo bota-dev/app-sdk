@@ -7,9 +7,10 @@ use bota_device_sdk_core::{
     error::DeviceSdkError,
     generated::protocol as wire,
     protocol::{
-        EncryptedUploadV2Capabilities, EncryptedUploadV2CatalogDecoder, RecordingEntryV2,
-        decode_encrypted_upload_v2_authorization_identity, decode_upload_context_document,
-        decode_upload_context_snapshot, validate_encrypted_upload_v2_admission,
+        EncryptedUploadV2Capabilities, EncryptedUploadV2CatalogDecoder, OrdinaryRecipientProfile,
+        RecordingEntryV2, decode_encrypted_upload_v2_authorization_identity,
+        decode_upload_context_document, decode_upload_context_snapshot,
+        validate_encrypted_upload_v2_admission,
     },
 };
 
@@ -28,9 +29,16 @@ pub(super) unsafe fn decode(
             &[f::VALUE, f::BLOB_KIND],
             wire::UPLOAD_CONTEXT_RESULT_FIXED_LENGTH,
         ),
-        k::PROTOCOL_DECODE_ENCRYPTED_UPLOAD_V2_AUTHORIZATION_IDENTITY => {
-            (&[f::VALUE], wire::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH)
-        }
+        k::PROTOCOL_DECODE_ENCRYPTED_UPLOAD_V2_AUTHORIZATION_IDENTITY => (
+            &[
+                f::VALUE,
+                f::CAPABILITY_FLAGS,
+                f::MAX_SIGNED_BLOB_BYTES,
+                f::MAX_MANIFEST_BYTES,
+                f::PAYLOAD,
+            ],
+            usize::from(wire::ENCRYPTED_UPLOAD_V2_RSA2048_AUTH_BYTES),
+        ),
         k::PROTOCOL_VALIDATE_ENCRYPTED_UPLOAD_V2_ADMISSION => (
             &[f::VALUE, f::REQUIRE_EXPIRED_SESSION_RECOVERY],
             wire::ENCRYPTED_UPLOAD_V2_CAPABILITY_FIXED_LENGTH,
@@ -63,7 +71,27 @@ pub(super) unsafe fn decode(
         }
         k::PROTOCOL_DECODE_ENCRYPTED_UPLOAD_V2_AUTHORIZATION_IDENTITY => {
             let identity = decode_encrypted_upload_v2_authorization_identity(&value)?;
+            let profile = if let Some(manifest) = fields.optional_bytes(f::PAYLOAD)? {
+                OrdinaryRecipientProfile::validate_pair(&value, &manifest)?
+            } else {
+                OrdinaryRecipientProfile::from_authorization(&value)?
+            };
+            match (
+                fields.optional_u64(f::CAPABILITY_FLAGS)?,
+                fields.optional_u64(f::MAX_SIGNED_BLOB_BYTES)?,
+                fields.optional_u64(f::MAX_MANIFEST_BYTES)?,
+            ) {
+                (None, None, None) => (),
+                (Some(flags), Some(signed), Some(manifest))
+                    if profile.supported_by_limits(
+                        u32::try_from(flags).map_err(|_| invalid("invalid capability flags"))?,
+                        u16::try_from(signed).map_err(|_| invalid("invalid signed blob limit"))?,
+                        u16::try_from(manifest).map_err(|_| invalid("invalid manifest limit"))?,
+                    ) => {}
+                _ => return Err(invalid("incomplete or unsupported recipient capabilities")),
+            }
             output
+                .with_u64(f::MANIFEST_LENGTH, profile.manifest_length as u64)
                 .with_u64(f::TRANSPORT_PROFILE, u64::from(identity.profile))
                 .with_u64(f::STORAGE_FORMAT, u64::from(identity.storage_format))
                 .with_u64(f::UPLOAD_SECURITY_POLICY, u64::from(identity.policy))
@@ -146,7 +174,10 @@ unsafe fn bound_value(
                 std::slice::from_raw_parts(packet.fields, packet.field_count as usize)
             }
         {
-            if field.field_id == f::VALUE && field.data.len > maximum as u64 {
+            if (field.field_id == f::VALUE && field.data.len > maximum as u64)
+                || (field.field_id == f::PAYLOAD
+                    && field.data.len > u64::from(wire::ENCRYPTED_UPLOAD_V2_RSA2048_MANIFEST_BYTES))
+            {
                 return Err(invalid("v2 codec input exceeds bound"));
             }
         }

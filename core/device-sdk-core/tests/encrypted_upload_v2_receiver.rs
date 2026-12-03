@@ -1083,3 +1083,68 @@ fn marker_shared_header_kind_and_document_count_bounds_cannot_be_bypassed() {
         ErrorCode::InvalidInput
     );
 }
+
+#[path = "support/recipient.rs"]
+mod recipient;
+
+#[test]
+fn ordinary_recipient_ble_resume_preserves_complete_manifest_and_rejects_cross_profile_chunks() {
+    let data = b"abcd";
+    let saved = Checkpoint {
+        revision: 9,
+        next_ciphertext_offset: 4,
+        prefix_sha256: hash(data),
+        highest_contiguous_sequence: Some(200),
+    };
+    for document in recipient::manifests() {
+        let receiver = || {
+            let mut r = EncryptedUploadV2Receiver::new_with_manifest_length(
+                config(data, saved.clone()),
+                document.len(),
+            )
+            .unwrap();
+            prepare(&mut r, data);
+            r
+        };
+        let mut r = receiver();
+        manifest(&mut r, &document);
+        let action = r.receive(&eof(0, data, &document)).unwrap();
+        let Action::Complete {
+            manifest: accepted,
+            evidence,
+            ..
+        } = flush(&mut r, action, data)
+        else {
+            panic!()
+        };
+        assert_eq!(accepted, document);
+        assert_eq!(usize::from(evidence.manifest_length), document.len());
+        assert_eq!(evidence.manifest_sha256, hash(&document));
+        let mut r = receiver();
+        let mut invalid = document.clone();
+        invalid[26] = 0;
+        manifest(&mut r, &invalid);
+        assert!(r.receive(&eof(0, data, &invalid)).is_err());
+        let mut r = receiver();
+        let frame = encode_encrypted_upload_v2_transfer(&EncryptedUploadV2Transfer::ManifestChunk(
+            ManifestChunkV2 {
+                common: common(protocol::ENCRYPTED_UPLOAD_V2_MANIFEST_CHUNK),
+                total_manifest_length: 580,
+                chunk_offset: 0,
+                manifest_sha256: hash(&document),
+                chunk: &document[..16],
+            },
+        ))
+        .unwrap();
+        assert!(r.receive(&frame).is_err());
+        let mut marked = config(data, saved.clone());
+        marked.markers_required = true;
+        assert!(
+            EncryptedUploadV2Receiver::new_with_manifest_length(marked, document.len()).is_err()
+        );
+    }
+    assert!(
+        EncryptedUploadV2Receiver::new_with_manifest_length(config(data, saved), usize::MAX)
+            .is_err()
+    );
+}

@@ -285,6 +285,21 @@ pub struct EncryptedUploadV2Receiver {
 impl EncryptedUploadV2Receiver {
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn new(config: EncryptedUploadV2ReceiverConfig) -> Result<Self, DeviceSdkError> {
+        Self::new_with_manifest_length(config, protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH)
+    }
+
+    pub fn new_with_manifest_length(
+        config: EncryptedUploadV2ReceiverConfig,
+        length: usize,
+    ) -> Result<Self, DeviceSdkError> {
+        if super::OrdinaryRecipientProfile::for_manifest_length(length).is_none()
+            || (config.markers_required && length != protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH)
+        {
+            return Err(failure(
+                ErrorCode::InvalidInput,
+                "unsupported manifest length",
+            ));
+        }
         let checkpoint = &config.checkpoint;
         let maximum_missing =
             (protocol::MAX_MTU - protocol::ENCRYPTED_UPLOAD_V2_WINDOW_ACK_MINIMUM_LENGTH) / 4;
@@ -319,8 +334,8 @@ impl EncryptedUploadV2Receiver {
             pending_window: None,
             acknowledged_window: None,
             acknowledged_packets: BTreeMap::new(),
-            manifest: vec![0; protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH],
-            manifest_present: vec![false; protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH],
+            manifest: vec![0; length],
+            manifest_present: vec![false; length],
             manifest_sha256: None,
             marker_count: None,
             marker_documents_persisted: 0,
@@ -772,6 +787,9 @@ impl EncryptedUploadV2Receiver {
                 "v2 EOF evidence mismatch",
             ));
         }
+        super::OrdinaryRecipientProfile::for_manifest_length(self.manifest.len())
+            .expect("bounded receiver manifest")
+            .validate_manifest(&self.manifest)?;
         let request_id = self.request(IoPurpose::FinalProof(value))?;
         Ok(EncryptedUploadV2ReceiverAction::InspectSink {
             request_id,
@@ -870,7 +888,7 @@ impl EncryptedUploadV2Receiver {
                     evidence: EncryptedUploadV2TransferEvidence {
                         ciphertext_length: eof.ciphertext_length,
                         ciphertext_sha256: eof.ciphertext_sha256,
-                        manifest_length: protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH as u16,
+                        manifest_length: self.manifest.len() as u16,
                         manifest_sha256: eof.manifest_sha256,
                         block_count: eof.block_count,
                     },

@@ -102,13 +102,13 @@ export class JsLocalWifiTransfer {
     this.rpc('Capabilities', { bytes: Array.from(bytes(value)), att_mtu: this.options.maximumWriteBytes + 3 });
     this.preflightDone = true;
   }
-  run(context: JsHostContext, authorizationSha256: JsValue): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
+  run(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null = null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
     if (this.active || !this.preflightDone || this.closed) throw new BotaJsHostError('stale_host_owner', context.operation);
     const abort = () => { this.controller.abort(); this.wake?.(); };
     context.signal.addEventListener('abort', abort, { once: true });
     if (context.signal.aborted) abort();
     this.context = { ...context, signal: this.controller.signal };
-    this.active = this.transfer(this.context, authorizationSha256).finally(async () => {
+    this.active = this.transfer(this.context, authorizationSha256, manifestLength).finally(async () => {
       context.signal.removeEventListener('abort', abort);
       await this.releaseNetwork();
     });
@@ -143,8 +143,8 @@ export class JsLocalWifiTransfer {
   async removeCheckpoint(context: JsHostContext): Promise<void> {
     await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
   }
-  private async transfer(context: JsHostContext, authorizationSha256: JsValue): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
-    const created = obj(this.rpc('Create', { request: this.request, authorization_sha256: authorizationSha256 }));
+  private async transfer(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
+    const created = obj(this.rpc('Create', { manifest_length: manifestLength, request: this.request, authorization_sha256: authorizationSha256 }));
     this.receiverId = number(created.id);
     const accept = (characteristic: string, value: unknown) => {
       if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.controlFinished) return;

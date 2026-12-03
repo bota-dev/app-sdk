@@ -1,6 +1,6 @@
 # Ordinary BYO recording-key envelopes
 
-The customer chooses a recipient key for a recording and retains its private key. The signed authorization binds that public key and its profile. The device wraps the 32-byte recording key for the recipient. A customer can check the authorization and manifest and open the envelope using the sample in `documents.py`. This directory defines and tests the proposed wire extension. Enabling a project requires matching platform, SDK and firmware support.
+The customer chooses a recipient key for a recording and retains its private key. The signed authorization binds that public key and its profile. The device wraps the 32-byte recording key for the recipient. A customer can check the authorization and manifest and open the envelope using the sample in `documents.py`. This directory defines and tests the ordinary batch wire extension. Enabling a project requires matching platform, SDK and firmware support.
 
 | Profile | KEM / KDF / AEAD (hex) | Key format | Public key bytes | Envelope bytes | BOTAAUT2 / BOTAMNF2 bytes |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -28,3 +28,5 @@ For HPKE, use `enc || ciphertext_with_tag`. The info is ASCII `bota/enc-v2/hpke-
 ## Local verification
 
 In a disposable Python environment, install `pyhpke==0.6.4` and `cryptography==46.0.7`. From this directory run `python -m unittest -v`. The tests generate transient recipient keys, exercise complete signed authorizations and authenticated manifests, then decrypt the repository's BOTAENC2 storage fixture and verify the plaintext digest. They also check the existing X25519 fixture byte for byte at the consumer and reject wrong keys, inconsistent documents, altered bytes and unsupported profiles. The example requires the caller to obtain Bota's signing public key through a trusted channel and check its expected recording, scope, validity time and policy.
+
+To pass the same freshly signed grants and authenticated manifests through the SDK relay, first run `cargo build -p bota-device-sdk-js --bin js-trace` from the repository root. Then run `BOTA_TEST_RECIPIENT_RELAY=1 python -m unittest -v` here. This checks the relay's extraction of the ciphertext digest after each variable key and its admission of the exact document pair before recipient decryption. Device transport and live customer storage still need their own tests.

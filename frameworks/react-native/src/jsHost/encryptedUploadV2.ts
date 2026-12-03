@@ -479,6 +479,7 @@ export class JsEncryptedUploadV2Host {
   private markers: JsEncryptedUploadV2MarkerDocument[] = [];
   private markersRequired = false;
   private authorization: Uint8Array | null = null;
+  private extendedManifestLength: string | null = null;
   private authorizationSha256: JsValue | null = null;
   private receipt: { bytes: Uint8Array; sha256: JsValue; blobKind: number } | null = null;
   private transferAttempted = false;
@@ -704,6 +705,7 @@ export class JsEncryptedUploadV2Host {
         ...(this.options.expectedMarkersRequired === undefined ? {} : { markersRequired: this.options.expectedMarkersRequired }) }));
       this.markersRequired = admitted.markersRequired === true;
       if (this.markersRequired && !this.options.material!.submitMarkers) throw new BotaJsHostError('missing_primitive:markers', context.operation);
+      this.extendedManifestLength = admitted.extendedManifestLength == null ? null : decimal(admitted.extendedManifestLength);
       this.authorizationSha256 = admitted.sha256 ?? null;
       this.authorization?.fill(0);
       this.authorization = authorization.slice();
@@ -747,7 +749,7 @@ export class JsEncryptedUploadV2Host {
       if (!this.localWifi) throw new BotaJsHostError('unsupported_capability', context.operation);
       this.startContext = context;
       await context.emit(event('TransferStarted'));
-      this.pumpPromise = this.localWifi.run(context, this.authorizationSha256!).then(async result => {
+      this.pumpPromise = this.localWifi.run(context, this.authorizationSha256!, this.extendedManifestLength).then(async result => {
         this.requireOwner(context);
         this.manifest = result.manifest; this.evidence = result.evidence;
         await context.emit(event('TransferCompleted', result.evidence));
@@ -784,7 +786,7 @@ export class JsEncryptedUploadV2Host {
       native = this.loadedReceiverCheckpoint;
     }
     const capabilities = object(request.capabilities!);
-    const created = object(this.codec('createEncryptedUploadV2Receiver', { config: {
+    const created = object(this.codec('createEncryptedUploadV2Receiver', { manifest_length: this.extendedManifestLength, config: {
       transport_session_id: request.transport_session_id!, expected_ciphertext_length: request.ciphertext_length!,
       expected_ciphertext_sha256: request.ciphertext_sha256!, maximum_data_payload_bytes: request.data_payload_bytes!,
       maximum_window_packets: request.window_packets!, maximum_missing_sequences: capabilities.maximum_missing_sequences!,
@@ -1019,6 +1021,10 @@ export class JsEncryptedUploadV2Host {
     this.protectedPorts(context);
     if (!this.manifest || !this.evidence || canonical(fields.evidence!) !== canonical(this.evidence)) throw new BotaJsHostError('integrity_failed', context.operation);
     const material = this.options.material!;
+    if (this.extendedManifestLength !== null) {
+      this.codec('validateEncryptedUploadV2Manifest', { authorization: publicMetadataBytes(this.authorization!),
+        manifest: publicMetadataBytes(this.manifest) });
+    }
     const put = material.reconcileStaging ? await this.step(context,
       () => material.reconcileStaging!(this.manifest!, this.evidence!, context)) : true;
     if (put) await this.step(context, () => material.stageCiphertext(this.options.sink, this.evidence!, context));

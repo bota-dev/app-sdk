@@ -3,6 +3,7 @@ import initWasm, {
   decodeUploadContextSnapshot,
   validateUploadContextDocument,
   decodeUploadAuthorizationIdentity,
+  admittedManifestLength, validateRecipientMaterial,
   WebCoreBridge as GeneratedWebCoreBridge,
   WebIntegrityHasher as GeneratedWebIntegrityHasher,
   decodeConnectionSettings as decodeGeneratedConnectionSettings,
@@ -500,6 +501,16 @@ class WasmCoreAdapter implements CoreBridge {
 
   validateUploadContextDocument(kind: 3 | 4, value: Uint8Array): void {
     try { validateUploadContextDocument(kind, value) }
+    catch (error) { throw normalizePrivateCoreError(error, 'decode') }
+  }
+
+  admittedManifestLength(input: Uint8Array, capabilities: EncryptedUploadV2Capabilities) {
+    try { return admittedManifestLength(input, capabilities.flags, capabilities.maximumSignedBlobBytes, capabilities.maximumManifestBytes) }
+    catch (error) { throw normalizePrivateCoreError(error, 'decode') }
+  }
+
+  validateRecipientMaterial(authorization: Uint8Array, manifest: Uint8Array, receipt = new Uint8Array()) {
+    try { return validateRecipientMaterial(authorization, manifest, receipt) }
     catch (error) { throw normalizePrivateCoreError(error, 'decode') }
   }
 

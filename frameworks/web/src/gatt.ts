@@ -1,3 +1,4 @@
+import { BrowserTransportError } from './transport.ts'
 import * as protocol from './protocolIdentifiers.ts'
 
 const BLUETOOTH_BASE_UUID_SUFFIX = '-0000-1000-8000-00805f9b34fb'
@@ -33,6 +34,10 @@ export const PROVISIONING_RESULT_CHARACTERISTIC =
   canonicalGattUuid(protocol.CHAR_PROVISIONING_RESULT)
 export const DEVICE_SETTINGS_CHARACTERISTIC =
   canonicalGattUuid(protocol.CHAR_DEVICE_SETTINGS)
+export const BOTA_UPLOAD_EXTENSIONS_SERVICE =
+  canonicalGattUuid(protocol.SERVICE_BOTA_UPLOAD_EXTENSIONS)
+export const EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC =
+  canonicalGattUuid(protocol.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT)
 export const BOTA_STORAGE_SERVICE =
   canonicalGattUuid(protocol.SERVICE_BOTA_STORAGE)
 export const RECORDING_LIST_CHARACTERISTIC =
@@ -92,6 +97,7 @@ export const FOREGROUND_GATT_SERVICES = Object.freeze([
   BOTA_PROVISIONING_SERVICE,
   canonicalGattUuid(protocol.SERVICE_BOTA_CREDENTIAL),
   BOTA_STORAGE_SERVICE,
+  BOTA_UPLOAD_EXTENSIONS_SERVICE,
   BOTA_AUTH_SERVICE,
   BOTA_WIFI_CONFIG_SERVICE,
   BOTA_DIAGNOSTICS_SERVICE,
@@ -107,4 +113,17 @@ export function canonicalGattUuid(uuid: string): string {
     return `${normalized}${BLUETOOTH_BASE_UUID_SUFFIX}`
   }
   return normalized
+}
+
+/** Fall back only when the optional extension is absent. Decode the chosen
+ * snapshot unchanged so the provider and device bind the same capability hash. */
+export async function readUploadCapability(
+  read: (service: string, characteristic: string) => Promise<Uint8Array>,
+): Promise<Uint8Array> {
+  try {
+    return await read(BOTA_UPLOAD_EXTENSIONS_SERVICE, EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC)
+  } catch (error) {
+    if (!(error instanceof BrowserTransportError && error.code === 'characteristic_not_found')) throw error
+  }
+  return read(BOTA_STORAGE_SERVICE, ENCRYPTED_UPLOAD_V2_CAPABILITY_CHARACTERISTIC)
 }
