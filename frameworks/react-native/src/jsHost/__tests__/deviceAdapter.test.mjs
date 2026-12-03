@@ -94,14 +94,14 @@ test('Android power cycles retire the secure link and reconnect to the paired de
     const peripheral = { id: 'android-pin', mtu: 247,
       async discoverAllServicesAndCharacteristics() { return this; } };
     const connects = [], losses = [], events = [];
-    let onPower, bonds = 0, probes = 0;
+    let onPower, bonds = 0, probes = 0, extraMtuRequests = 0;
     f.values.set(f.metadata.CHAR_LINK_SECURITY, Uint8Array.of(1, 1, 16, 0));
     f.ports.ble = createSecureBlePlxPort({
       state: async () => 'PoweredOn', onStateChange(listener) { onPower = listener; return { remove() {} }; },
       onDeviceDisconnected(_id, callback) { losses.push(callback); return { remove() {} }; },
       async connectToDevice(id, options) { connects.push([id, options.autoConnect === true]); return peripheral; },
       async isDeviceConnected() { probes++; return true; },
-      async cancelDeviceConnection() { return peripheral; }, async requestMTUForDevice() { return peripheral; },
+      async cancelDeviceConnection() { return peripheral; }, async requestMTUForDevice() { extraMtuRequests++; return peripheral; },
       async readCharacteristicForDevice(_id, _service, characteristic) {
         return { value: Buffer.from(f.values.get(characteristic)).toString('base64') };
       },
@@ -134,6 +134,9 @@ test('Android power cycles retire the secure link and reconnect to the paired de
     assert.equal(probes, 1);
     assert.deepEqual(manager.getConnectedDevices(), [second]);
     assert.deepEqual(connects, [[first.id, false], [first.id, true]]);
+    assert.equal(extraMtuRequests, 0, 'both physical links already negotiated MTU during connect');
+    assert.equal(first.mtu, 247);
+    assert.equal(second.mtu, 247);
     assert.equal(bonds, 2, 'the replacement performs its own link-security admission');
     assert.deepEqual(events, ['lost', 'ready']);
     await manager.pauseAutoReconnect();

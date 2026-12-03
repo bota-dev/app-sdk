@@ -42,6 +42,10 @@ export interface BlePlxManager {
 
 /** JS OS integration through an installed BLE library; contains no Bota packet formats. */
 export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
+  return createPlatformBlePlxPort(manager);
+}
+
+export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: string): JsBlePort {
   const policy = (() => {
     const core = createGeneratedJsCore();
     try {
@@ -50,7 +54,7 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
     } finally { core.dispose(); }
   })();
   let scan: JsHostSubscription | undefined;
-  const connected = new Map<string, Peripheral>();
+  const connected = new Map<string, { device: Peripheral; connectMtu?: number; discovered?: boolean }>();
   const connectionGenerations = new Map<string, bigint>();
   const linkLossObservers = new Set<(peripheralId: string, generation: bigint, reason?: string) => void>();
   // PLX routes disconnects by peripheral ID, including delayed duplicate
@@ -333,7 +337,12 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
           throw radioLoss();
         }
         if (!device) throw connectionError;
-        connected.set(peripheralId, device);
+        // Android BLE PLX completes requestMTU before returning the connected
+        // peripheral. Android can negotiate 517 even when we requested 512.
+        const connectMtu = platform === 'android' && device.id === peripheralId &&
+          Number.isInteger(device.mtu) && device.mtu > policy.DEFAULT_MTU && device.mtu <= 517
+          ? device.mtu : undefined;
+        connected.set(peripheralId, { device, connectMtu });
         connectionGenerations.set(peripheralId, ++connectionGeneration);
       } finally {
         context.signal.removeEventListener('abort', abort);
@@ -342,23 +351,24 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
     },
     async discoverServices(peripheralId, context) {
       check(context);
-      const device = connected.get(peripheralId);
+      const link = connected.get(peripheralId);
       const generation = connectionGenerations.get(peripheralId);
-      if (!device || generation === undefined) throw new Error('Peripheral has no local connection');
-      const discovered = await device.discoverAllServicesAndCharacteristics();
+      if (!link || generation === undefined) throw new Error('Peripheral has no local connection');
+      const discovered = await link.device.discoverAllServicesAndCharacteristics();
       check(context);
-      if (connectionGenerations.get(peripheralId) !== generation) throw Object.assign(
-        new Error('Peripheral disconnected during service discovery'), { code: 'connection_failed' });
-      connected.set(peripheralId, discovered);
+      if (connectionGenerations.get(peripheralId) !== generation || connected.get(peripheralId) !== link) throw Object.assign(
+        new Error('Peripheral changed during service discovery'), { code: 'connection_failed' });
+      connected.set(peripheralId, { device: discovered, discovered: true,
+        connectMtu: discovered.id === peripheralId && discovered.mtu === link.connectMtu ? link.connectMtu : undefined });
     },
     ...(manager.servicesForDevice ? { async hasService(peripheralId: string, serviceUuid: string, context: JsHostContext) {
       check(context);
-      const device = connected.get(peripheralId);
+      const link = connected.get(peripheralId);
       const generation = connectionGenerations.get(peripheralId);
-      if (!device || generation === undefined) throw new Error('Peripheral has no local connection');
+      if (!link || generation === undefined) throw new Error('Peripheral has no local connection');
       const services = await manager.servicesForDevice!(peripheralId);
       check(context);
-      if (connected.get(peripheralId) !== device || connectionGenerations.get(peripheralId) !== generation) {
+      if (connected.get(peripheralId) !== link || connectionGenerations.get(peripheralId) !== generation) {
         throw new Error('Peripheral connection changed during service inspection');
       }
       const canonicalUuid = (uuid: string) => {
@@ -395,8 +405,13 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
     },
     async getMtu(peripheralId, context) {
       check(context);
-      const device = connected.get(peripheralId);
-      if (!device) throw new Error('Peripheral has no local connection');
+      const link = connected.get(peripheralId);
+      if (!link) throw new Error('Peripheral has no local connection');
+      // Only the first observation on this physical connection can consume
+      // the negotiation, and discovery must agree. Never consult scan results.
+      const negotiated = link.connectMtu;
+      link.connectMtu = undefined;
+      if (link.discovered && negotiated !== undefined) return negotiated;
       const generation = connectionGenerations.get(peripheralId);
       for (let attempt = 0; attempt < policy.mtuObservationAttempts; attempt++) {
         // Android's devices() returns scan-cache entries, whose MTU can be null.
@@ -410,7 +425,7 @@ export function createBlePlxPort(manager: BlePlxManager): JsBlePort {
           new Error('MTU observation returned a foreign peripheral'), { code: 'identity_mismatch' });
         if (!Number.isInteger(fresh.mtu) || fresh.mtu < policy.DEFAULT_MTU) throw Object.assign(
           new Error('MTU observation returned an invalid value'), { code: 'invalid_mtu' });
-        connected.set(peripheralId, fresh);
+        connected.set(peripheralId, { device: fresh });
         if (fresh.mtu > policy.DEFAULT_MTU || attempt + 1 === policy.mtuObservationAttempts) return fresh.mtu;
         await new Promise<void>((resolve, reject) => {
           const done = () => { context.signal.removeEventListener('abort', abort); resolve(); };
