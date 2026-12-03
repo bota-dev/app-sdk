@@ -31,7 +31,9 @@ public struct BotaConfiguration: @unchecked Sendable {
             )
             let network = URLSessionNetworkHost()
             let material = ApplicationMaterialHost()
-            let encryptedUploadV2Material = EncryptedUploadV2MaterialRegistry()
+            let encryptedUploadV2Material = EncryptedUploadV2MaterialRegistry { auth, manifest in
+                try mapper.encryptedUploadV2ManifestLength(auth, manifest: manifest)
+            }
             let encryptedUploadV2SignedBlobWriter = EncryptedUploadV2SignedBlobWriter(
                 bluetooth: bluetooth,
                 mapper: mapper

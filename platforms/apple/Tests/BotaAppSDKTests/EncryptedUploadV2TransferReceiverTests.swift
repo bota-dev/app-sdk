@@ -387,6 +387,35 @@ final class EncryptedUploadV2TransferReceiverTests: XCTestCase {
         )
     }
 
+    func testReceiverRequiresAuthorizedLengthOnEveryChunk() async throws {
+        let ciphertext = Data([1, 2, 3, 4])
+        for length in [613, 645, 692] {
+            let manifest = Data(repeating: 7, count: length)
+            let digest = Self.sha256(manifest)
+            let (fixture, receiver) = try await preparedResume(ciphertext, offset: 4, manifestLength: length)
+            for offset in stride(from: 0, to: length, by: 300) {
+                _ = try await receiver.receive(Self.manifestChunk(
+                    sessionID: fixture.sessionID, totalLength: UInt16(length), offset: UInt16(offset),
+                    digest: digest, bytes: Data(manifest[offset..<min(offset + 300, length)])
+                ))
+            }
+            let result = try await receiver.receive(Self.eof(
+                sessionID: fixture.sessionID, finalSequence: 0, blockCount: 1, ciphertextLength: 4,
+                ciphertextSHA256: Self.sha256(ciphertext), manifestSHA256: digest
+            ))
+            guard case .completed(let value) = result else { return XCTFail("expected completed transfer") }
+            XCTAssertEqual(value.manifest, manifest)
+            XCTAssertEqual(value.evidence.manifestLength, UInt16(length))
+            let (other, conflicting) = try await preparedResume(ciphertext, offset: 4, manifestLength: length)
+            _ = try await conflicting.receive(Self.manifestChunk(
+                sessionID: other.sessionID, totalLength: UInt16(length), offset: 0, digest: digest, bytes: Data([7])
+            ))
+            await XCTAssertThrowsErrorAsync(try await conflicting.receive(Self.manifestChunk(
+                sessionID: other.sessionID, totalLength: 580, offset: 1, digest: digest, bytes: Data([7])
+            )))
+        }
+    }
+
     func testCompletedResumeStillRejectsStaleSequenceAndInvalidIntegrityEvidence() async throws {
         let ciphertext = Data([1, 2, 3, 4])
         let manifest = Data(repeating: 7, count: 580)
@@ -465,7 +494,7 @@ final class EncryptedUploadV2TransferReceiverTests: XCTestCase {
     }
 
     private func preparedResume(
-        _ ciphertext: Data, offset: Int
+        _ ciphertext: Data, offset: Int, manifestLength: Int = 580
     ) async throws -> (Fixture, EncryptedUploadV2TransferReceiver) {
         let fixture = try Fixture()
         try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
@@ -473,7 +502,7 @@ final class EncryptedUploadV2TransferReceiverTests: XCTestCase {
         let receiver = try fixture.receiver(expectedCiphertext: ciphertext, checkpoint: .init(
             revision: 34, nextCiphertextOffset: UInt64(offset), prefixSHA256: Self.sha256(Data(ciphertext.prefix(offset))),
             highestContiguousSequence: 339
-        ))
+        ), manifestLength: manifestLength)
         try await receiver.prepare()
         try await receiver.resumeAccepted()
         return (fixture, receiver)
@@ -494,7 +523,7 @@ final class EncryptedUploadV2TransferReceiverTests: XCTestCase {
 
         func receiver(
             expectedCiphertext: Data,
-            checkpoint: EncryptedUploadV2CheckpointValue? = nil
+            checkpoint: EncryptedUploadV2CheckpointValue? = nil, manifestLength: Int = 580
         ) throws -> EncryptedUploadV2TransferReceiver {
             try EncryptedUploadV2TransferReceiver(
                 rootDirectory: root,
@@ -510,7 +539,7 @@ final class EncryptedUploadV2TransferReceiverTests: XCTestCase {
                     nextCiphertextOffset: 0,
                     prefixSHA256: SelfTest.sha256(Data())
                 ),
-                mapper: try CoreModelMapper()
+                mapper: try CoreModelMapper(), manifestLength: manifestLength
             )
         }
     }

@@ -39,6 +39,15 @@ class EncryptedUploadV2MaterialValidationTest {
     }
 
     @Test
+    fun genericTargetNeedsDeviceSupportAndRejectsUnknownFlags() {
+        val generic = auth.copy(flags = 17u)
+        assertFalse(validateEncryptedUploadV2Material(material(), recording, null, generic, capabilityFlags = 0x400u))
+        assertThrows(EncryptedUploadV2MaterialRegistryException::class.java) {
+            validateEncryptedUploadV2Material(material(), recording, null, generic.copy(flags = 49u), capabilityFlags = 0x400u)
+        }
+    }
+
+    @Test
     fun historicalCheckpointCanStillResumeOnlyExactOwner() {
         assertFalse(validateEncryptedUploadV2Material(material(), recording,
             checkpoint(id = session, owner = 2u, identity = false), auth.copy(flags = 1u)))

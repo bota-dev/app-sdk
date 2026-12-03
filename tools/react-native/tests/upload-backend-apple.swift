@@ -44,12 +44,13 @@ private struct AppleUploadTests {
     try await createRejectionRollback()
     try await uncertainCreateRetention()
     try await rollbackGuardsAndDurability()
+    try await extendedDocuments()
     try await manifestReconciliation()
     try await markedUpload()
     try await markedAdmissionRecovery()
     try await markedSuccessorCompletionFences()
     try await markedPostManifestAdmissionFences()
-    print("PASS Apple upload: 23 suites including retained authorization recovery")
+    print("PASS Apple upload including extended envelopes and retained authorization recovery")
   }
 
   @MainActor private static func protectedStreamingStatus() async throws {
@@ -766,6 +767,29 @@ private struct AppleUploadTests {
           "Cancellation drains nonce hash with committed session pointer")
       }
     }
+  }
+
+  @MainActor private static func extendedDocuments() async throws {
+    let (input, journal, root, http, credentials) = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try journal.save(input, entry: .init(recordingId: "rec_one", sessionId: sessionID, ownerRevision: 1))
+    var auth = Data(count: 670)
+    auth[30] = 17
+    http.handler = { _ in
+      var status = session()
+      status["authorization_base64"] = auth.base64EncodedString()
+      status["authorization_sha256"] = UploadValidation.hash(auth)
+      return try json(status)
+    }
+    let op = operation(input, journal, http, credentials)
+    try expect(try await op.prepare().authorization == auth, "Preserve extended authorization")
+    let manifest = Data(repeating: 5, count: 692)
+    let evidence = UploadEvidence(ciphertextLength: 512, ciphertextSHA256: Data(repeating: 0xaa, count: 32),
+      manifestLength: 692, manifestSHA256: Data(SHA256.hash(data: manifest)))
+    http.handler = { _ in try json([:], status: 202) }
+    try await op.submitManifest(manifest, evidence: evidence)
+    let body = try JSONSerialization.jsonObject(with: http.requests.last!.httpBody!) as? [String: Any]
+    try expect(body?["manifest_base64"] as? String == manifest.base64EncodedString(), "Preserve extended manifest")
   }
 
   @MainActor private static func manifestReconciliation() async throws {

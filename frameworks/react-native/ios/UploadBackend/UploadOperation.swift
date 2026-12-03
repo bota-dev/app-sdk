@@ -204,7 +204,7 @@ struct UploadContext: Sendable {
     try selected.validatePointer()
     _ = try UploadValidation.date(selected.expires_at)
     guard UploadValidation.hex(selected.authorization_sha256, bytes: 32) else { throw UploadFailure.invalidDocument }
-    var authorization = try UploadValidation.document(selected.authorization_base64, hash: selected.authorization_sha256, size: 408)
+    var authorization = try UploadValidation.document(selected.authorization_base64, hash: selected.authorization_sha256, sizes: authorizationSizes)
     externalTarget = authorization[30] & 0x10 != 0
     if input.recording.markersRequired == true {
       struct Admission: Decodable {
@@ -281,7 +281,7 @@ struct UploadContext: Sendable {
            checkpoint.revision > 0, checkpoint.highestContiguousSequence != nil,
            try UploadValidation.integer(checkpoint.nextCiphertextOffset, maximum: .max) > 0,
            !retainedAuthorizationRejected {
-          let original = try UploadValidation.document(status.authorization_base64, hash: status.authorization_sha256, size: 408)
+          let original = try UploadValidation.document(status.authorization_base64, hash: status.authorization_sha256, sizes: authorizationSizes)
           // UploadAuthorizationV2.auth_nonce occupies bytes 136..<152.
           guard UploadValidation.hash(original.subdata(in: 136..<152)) == authorizationNonceSHA256 else {
             throw UploadFailure.identityConflict
@@ -309,6 +309,12 @@ struct UploadContext: Sendable {
       }
     }
     throw UploadFailure.expired
+  }
+
+  // Preserve opaque bytes for native SDK selection. Rust enforces the exact suite,
+  // both advertised limits and the manifest binding before these callbacks run.
+  private var authorizationSizes: ClosedRange<Int> {
+    input.recording.markersRequired == true ? 408...408 : 408...863
   }
 
   private func verify(_ evidence: UploadEvidence) throws {
@@ -367,7 +373,7 @@ struct UploadContext: Sendable {
 
   func submitManifest(_ manifest: Data, evidence: UploadEvidence) async throws {
     try verify(evidence)
-    guard manifest.count == 580, evidence.manifestLength == 580, evidence.manifestSHA256.count == 32,
+    guard manifest.count >= 580, evidence.manifestLength == manifest.count, evidence.manifestSHA256.count == 32,
           Data(SHA256.hash(data: manifest)) == evidence.manifestSHA256 else { throw UploadFailure.invalidDocument }
     guard needsManifest, let session else { return }
     _ = try await request(try sessionPath() + "/manifest", method: "POST", body: [

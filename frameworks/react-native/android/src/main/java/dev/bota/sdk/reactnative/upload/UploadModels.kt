@@ -20,9 +20,11 @@ internal fun hex(value: String): ByteArray {
   return value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }
 internal fun encoded(value: ByteArray): String = Base64.getEncoder().encodeToString(value)
-internal fun opaque(value: String, length: Int, hash: String? = null): ByteArray = sanitized("INVALID_DOCUMENT") {
+internal fun opaque(value: String, length: Int, hash: String? = null): ByteArray =
+  opaqueRange(value, length..length, hash)
+internal fun opaqueRange(value: String, lengths: IntRange, hash: String?): ByteArray = sanitized("INVALID_DOCUMENT") {
   val bytes = Base64.getDecoder().decode(value)
-  demand(bytes.size == length && encoded(bytes) == value && (hash == null || digest(bytes) == hash), "INVALID_DOCUMENT")
+  demand(bytes.size in lengths && encoded(bytes) == value && (hash == null || digest(bytes) == hash), "INVALID_DOCUMENT")
   bytes
 }
 internal fun JSONObject.string(key: String): String = (opt(key) as? String)?.also {

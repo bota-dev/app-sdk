@@ -71,8 +71,6 @@ actor EncryptedUploadV2TransferReceiver {
         var checkpointPersisted: Bool
     }
 
-    private static let manifestLength = 580
-
     private let rootDirectory: URL
     private let sinkID: String
     private let fileManager: FileManager
@@ -96,8 +94,8 @@ actor EncryptedUploadV2TransferReceiver {
     private var markerPartial = Data()
     private var markerDigest: Data?
     private var markerLength = 0
-    private var manifest = Data(repeating: 0, count: manifestLength)
-    private var manifestBytesPresent = [Bool](repeating: false, count: manifestLength)
+    private var manifest: Data
+    private var manifestBytesPresent: [Bool]
     private var manifestSHA256: Data?
     private var terminal = false
     private var completed = false
@@ -114,9 +112,10 @@ actor EncryptedUploadV2TransferReceiver {
         checkpoint: EncryptedUploadV2CheckpointValue,
         mapper: CoreModelMapper,
         fileManager: FileManager = .default,
-        markersRequired: Bool = false
+        markersRequired: Bool = false,
+        manifestLength: Int = 580
     ) throws {
-        guard UUID(uuidString: sinkID) != nil,
+        guard (1...Int(UInt16.max)).contains(manifestLength), UUID(uuidString: sinkID) != nil,
               transportSessionID != 0,
               expectedCiphertextLength > 0,
               expectedCiphertextSHA256.count == 32,
@@ -143,6 +142,8 @@ actor EncryptedUploadV2TransferReceiver {
         self.mapper = mapper
         self.fileManager = fileManager
         self.markersRequired = markersRequired
+        manifest = Data(count: manifestLength)
+        manifestBytesPresent = [Bool](repeating: false, count: manifestLength)
     }
 
     func prepare() throws {
@@ -433,11 +434,11 @@ actor EncryptedUploadV2TransferReceiver {
             value.bytes.count
         )
         guard pendingWindow == nil,
-              value.totalManifestLength == Self.manifestLength,
+              value.totalManifestLength == manifest.count,
               value.manifestSHA256.count == 32,
               !value.bytes.isEmpty,
               !offsetOverflow,
-              end <= Self.manifestLength,
+              end <= manifest.count,
               manifestSHA256 == nil
                 || Self.secureEqual(manifestSHA256 ?? Data(), value.manifestSHA256)
         else {
@@ -509,7 +510,7 @@ actor EncryptedUploadV2TransferReceiver {
         let evidence = EncryptedUploadV2TransferEvidence(
             ciphertextLength: value.ciphertextLength,
             ciphertextSHA256: value.ciphertextSHA256,
-            manifestLength: UInt16(Self.manifestLength),
+            manifestLength: UInt16(manifest.count),
             manifestSHA256: value.manifestSHA256,
             blockCount: value.blockCount
         )

@@ -129,6 +129,7 @@ struct EncryptedUploadV2PreparedMaterial: Equatable, Sendable {
     let authorization: Data
     let authorizationSHA256: Data
     let lease: EncryptedUploadV2MaterialLease
+    let manifestLength: Int
 }
 
 struct EncryptedUploadV2MaterialLease: Equatable, Sendable {
@@ -144,6 +145,7 @@ actor EncryptedUploadV2MaterialRegistry {
     private struct Entry: Sendable {
         let registrationID: UUID
         let provider: EncryptedUploadV2MaterialProvider
+        let manifestLength: Int
     }
 
     private static let authorizationByteCount = 408
@@ -154,18 +156,35 @@ actor EncryptedUploadV2MaterialRegistry {
 
     private var providers: [String: Entry] = [:]
 
+    private let profileLength: @Sendable (Data, Data?) throws -> Int
+
+    init(profileLength: @escaping @Sendable (Data, Data?) throws -> Int = {
+        try CoreModelMapper().encryptedUploadV2ManifestLength($0, manifest: $1)
+    }) {
+        self.profileLength = profileLength
+    }
+
     func register(id: String, provider: EncryptedUploadV2MaterialProvider) throws {
         guard Self.isValidMaterialID(id) else {
             throw EncryptedUploadV2MaterialRegistryError.invalidMaterialID
         }
-        guard [Self.authorizationByteCount, 864].contains(provider.authorization.count),
-              provider.authorization.count != 864 || provider.submitMarkers != nil else {
-            throw EncryptedUploadV2MaterialRegistryError.invalidAuthorization
+        let length: Int
+        switch provider.authorization.count {
+        case Self.authorizationByteCount:
+            length = Self.manifestByteCount
+        case 864:
+            guard provider.submitMarkers != nil else { throw EncryptedUploadV2MaterialRegistryError.invalidAuthorization }
+            length = Self.manifestByteCount
+        default:
+            guard let expected = try? profileLength(provider.authorization, nil) else {
+                throw EncryptedUploadV2MaterialRegistryError.invalidAuthorization
+            }
+            length = expected
         }
         guard providers[id] == nil else {
             throw EncryptedUploadV2MaterialRegistryError.duplicateMaterialID
         }
-        providers[id] = Entry(registrationID: UUID(), provider: provider)
+        providers[id] = Entry(registrationID: UUID(), provider: provider, manifestLength: length)
     }
 
     func preparedMaterial(id: String) throws -> EncryptedUploadV2PreparedMaterial {
@@ -173,8 +192,9 @@ actor EncryptedUploadV2MaterialRegistry {
         let provider = entry.provider
         return EncryptedUploadV2PreparedMaterial(
             authorization: provider.authorization,
-            authorizationSHA256: Self.sha256(provider.authorization.prefix(Self.authorizationByteCount)),
-            lease: .init(registrationID: entry.registrationID)
+            authorizationSHA256: Self.sha256(provider.authorization.count == 864
+                ? provider.authorization.prefix(Self.authorizationByteCount) : provider.authorization),
+            lease: .init(registrationID: entry.registrationID), manifestLength: entry.manifestLength
         )
     }
 
@@ -183,8 +203,8 @@ actor EncryptedUploadV2MaterialRegistry {
         lease: EncryptedUploadV2MaterialLease,
         evidence: EncryptedUploadV2TransferEvidence
     ) async throws -> URLRequest {
-        try Self.validate(evidence)
         let entry = try requiredEntry(id, lease: lease)
+        try Self.validate(evidence, entry: entry)
         let request = try await entry.provider.stagingRequest(for: evidence)
         try requireCurrent(id: id, registrationID: entry.registrationID)
         guard request.url?.scheme?.lowercased() == "https",
@@ -201,14 +221,14 @@ actor EncryptedUploadV2MaterialRegistry {
         id: String, lease: EncryptedUploadV2MaterialLease, evidence: EncryptedUploadV2TransferEvidence,
         manifest: Data? = nil
     ) async throws -> Bool {
-        try Self.validate(evidence)
         let entry = try requiredEntry(id, lease: lease)
+        try Self.validate(evidence, entry: entry)
         let result: Bool
-        if let reconcile = entry.provider.reconcileStaging {
-            guard let manifest, manifest.count == Self.manifestByteCount,
-                  Self.sha256(manifest) == evidence.manifestSHA256 else {
-                throw EncryptedUploadV2MaterialRegistryError.invalidManifest
-            }
+        if entry.provider.reconcileStaging != nil || entry.manifestLength != Self.manifestByteCount {
+            guard let manifest else { throw EncryptedUploadV2MaterialRegistryError.invalidManifest }
+            try validateManifest(manifest, evidence: evidence, entry: entry)
+        }
+        if let reconcile = entry.provider.reconcileStaging, let manifest {
             result = try await reconcile(manifest, evidence)
         } else {
             result = try await entry.provider.shouldUploadCiphertext(evidence)
@@ -246,14 +266,9 @@ actor EncryptedUploadV2MaterialRegistry {
         manifest: Data,
         evidence: EncryptedUploadV2TransferEvidence
     ) async throws {
-        try Self.validate(evidence)
-        guard manifest.count == Self.manifestByteCount,
-              evidence.manifestLength == Self.manifestByteCount,
-              Self.sha256(manifest) == evidence.manifestSHA256
-        else {
-            throw EncryptedUploadV2MaterialRegistryError.invalidManifest
-        }
         let entry = try requiredEntry(id, lease: lease)
+        try Self.validate(evidence, entry: entry)
+        try validateManifest(manifest, evidence: evidence, entry: entry)
         try await entry.provider.submit(.init(manifest: manifest, evidence: evidence))
         try requireCurrent(id: id, registrationID: entry.registrationID)
     }
@@ -262,8 +277,8 @@ actor EncryptedUploadV2MaterialRegistry {
         id: String, lease: EncryptedUploadV2MaterialLease,
         documents: [Data], evidence: EncryptedUploadV2TransferEvidence
     ) async throws {
-        try Self.validate(evidence)
         let entry = try requiredEntry(id, lease: lease)
+        try Self.validate(evidence, entry: entry)
         if entry.provider.authorization.count == 864 {
             guard (2...4097).contains(documents.count), documents.first?.count == 200,
                   documents.allSatisfy({ (200...402).contains($0.count) }),
@@ -282,8 +297,8 @@ actor EncryptedUploadV2MaterialRegistry {
         lease: EncryptedUploadV2MaterialLease,
         evidence: EncryptedUploadV2TransferEvidence
     ) async throws -> EncryptedUploadV2AcceptedReceipt {
-        try Self.validate(evidence)
         let entry = try requiredEntry(id, lease: lease)
+        try Self.validate(evidence, entry: entry)
         try await entry.provider.finalize(evidence)
         try requireCurrent(id: id, registrationID: entry.registrationID)
         let receipt = try await entry.provider.completionReceipt(evidence)
@@ -352,10 +367,20 @@ actor EncryptedUploadV2MaterialRegistry {
         }
     }
 
-    private static func validate(_ evidence: EncryptedUploadV2TransferEvidence) throws {
+    private func validateManifest(
+        _ manifest: Data, evidence: EncryptedUploadV2TransferEvidence, entry: Entry
+    ) throws {
+        guard manifest.count == entry.manifestLength, Self.sha256(manifest) == evidence.manifestSHA256,
+              entry.manifestLength == Self.manifestByteCount ||
+                (try? profileLength(entry.provider.authorization, manifest)) == entry.manifestLength else {
+            throw EncryptedUploadV2MaterialRegistryError.invalidManifest
+        }
+    }
+
+    private static func validate(_ evidence: EncryptedUploadV2TransferEvidence, entry: Entry) throws {
         guard evidence.ciphertextLength > 0,
               evidence.ciphertextSHA256.count == digestByteCount,
-              evidence.manifestLength == manifestByteCount,
+              evidence.manifestLength == entry.manifestLength,
               evidence.manifestSHA256.count == digestByteCount,
               evidence.blockCount > 0
         else {

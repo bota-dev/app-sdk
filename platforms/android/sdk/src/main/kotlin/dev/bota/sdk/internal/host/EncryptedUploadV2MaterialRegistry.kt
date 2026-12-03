@@ -25,6 +25,7 @@ internal class EncryptedUploadV2PreparedMaterial(
     authorization: ByteArray,
     authorizationSha256: ByteArray,
     val lease: EncryptedUploadV2MaterialLease,
+    val manifestLength: Int,
 ) {
     val authorization: ByteArray = authorization.copyOf()
     val authorizationSha256: ByteArray = authorizationSha256.copyOf()
@@ -35,21 +36,26 @@ internal class EncryptedUploadV2AcceptedReceipt(receipt: ByteArray, receiptSha25
     val receiptSha256: ByteArray = receiptSha256.copyOf()
 }
 
-internal class EncryptedUploadV2MaterialRegistry {
-    private data class Entry(val registrationId: UUID, val material: EncryptedUploadV2Material)
+internal class EncryptedUploadV2MaterialRegistry(
+    private val profileLength: (ByteArray, ByteArray?) -> Int = { _, _ ->
+        throw EncryptedUploadV2MaterialRegistryException("recipient profile validation unavailable")
+    },
+) {
+    private data class Entry(val registrationId: UUID, val material: EncryptedUploadV2Material, val manifestLength: Int)
 
     private val mutex = Mutex()
     private val entries = mutableMapOf<String, Entry>()
 
     suspend fun register(id: String, material: EncryptedUploadV2Material) {
         requireMaterialId(id)
-        if (material.authorization.size !in setOf(AuthorizationBytes, 864) ||
-            (material.authorization.size == 864 && material.submitMarkers == null)) {
-            throw EncryptedUploadV2MaterialRegistryException("authorization must be exactly $AuthorizationBytes bytes")
+        val length = when (material.authorization.size) {
+            AuthorizationBytes -> ManifestBytes
+            864 -> if (material.submitMarkers != null) ManifestBytes else invalidAuthorization()
+            else -> try { profileLength(material.authorization, null) } catch (_: Exception) { invalidAuthorization() }
         }
         mutex.withLock {
             if (id in entries) throw EncryptedUploadV2MaterialRegistryException("material ID is already registered")
-            entries[id] = Entry(UUID.randomUUID(), material)
+            entries[id] = Entry(UUID.randomUUID(), material, length)
         }
     }
 
@@ -57,8 +63,8 @@ internal class EncryptedUploadV2MaterialRegistry {
         val entry = requiredEntry(id)
         return EncryptedUploadV2PreparedMaterial(
             entry.material.authorization,
-            sha256(entry.material.authorization.copyOfRange(0, AuthorizationBytes)),
-            EncryptedUploadV2MaterialLease(entry.registrationId),
+            sha256(entry.material.authorization.let { if (it.size == 864) it.copyOf(AuthorizationBytes) else it }),
+            EncryptedUploadV2MaterialLease(entry.registrationId), entry.manifestLength,
         )
     }
 
@@ -71,8 +77,8 @@ internal class EncryptedUploadV2MaterialRegistry {
         lease: EncryptedUploadV2MaterialLease,
         evidence: EncryptedUploadV2TransferEvidence,
     ): Request {
-        validateEvidence(evidence)
         val entry = requiredEntry(id, lease)
+        validateEvidence(evidence, entry)
         val request = entry.material.stagingRequest(evidence)
         requireCurrent(id, entry.registrationId)
         val contentLength = request.body?.contentLength() ?: 0
@@ -92,14 +98,12 @@ internal class EncryptedUploadV2MaterialRegistry {
         evidence: EncryptedUploadV2TransferEvidence,
         manifest: ByteArray? = null,
     ): Boolean {
-        validateEvidence(evidence)
         val entry = requiredEntry(id, lease)
+        validateEvidence(evidence, entry)
         val reconcile = entry.material.reconcileStaging
+        if (reconcile != null || entry.manifestLength != ManifestBytes) validateManifest(entry, evidence, manifest)
         val result = if (reconcile != null) {
-            if (manifest == null || manifest.size != ManifestBytes || !sha256(manifest).contentEquals(evidence.manifestSha256)) {
-                throw EncryptedUploadV2MaterialRegistryException("manifest evidence is invalid", 18u)
-            }
-            reconcile(manifest.copyOf(), evidence)
+            reconcile(requireNotNull(manifest).copyOf(), evidence)
         } else entry.material.shouldUploadCiphertext(evidence)
         requireCurrent(id, entry.registrationId)
         return result
@@ -133,22 +137,17 @@ internal class EncryptedUploadV2MaterialRegistry {
         manifest: ByteArray,
         evidence: EncryptedUploadV2TransferEvidence,
     ) {
-        validateEvidence(evidence)
-        if (manifest.size != ManifestBytes ||
-            evidence.manifestLength.toInt() != ManifestBytes ||
-            !sha256(manifest).contentEquals(evidence.manifestSha256)
-        ) {
-            throw EncryptedUploadV2MaterialRegistryException("manifest evidence is invalid", 18u)
-        }
         val entry = requiredEntry(id, lease)
+        validateEvidence(evidence, entry)
+        validateManifest(entry, evidence, manifest)
         entry.material.submitManifest(manifest.copyOf(), evidence)
         requireCurrent(id, entry.registrationId)
     }
 
     suspend fun submitMarkers(id: String, lease: EncryptedUploadV2MaterialLease,
         documents: List<ByteArray>, evidence: EncryptedUploadV2TransferEvidence) {
-        validateEvidence(evidence)
         val entry = requiredEntry(id, lease)
+        validateEvidence(evidence, entry)
         if (entry.material.authorization.size == 864) {
             if (documents.size !in 2..4097 || documents[0].size != 200 || documents.any { it.size !in 200..402 })
                 throw EncryptedUploadV2MaterialRegistryException("incomplete marker documents", 18u)
@@ -163,8 +162,8 @@ internal class EncryptedUploadV2MaterialRegistry {
         lease: EncryptedUploadV2MaterialLease,
         evidence: EncryptedUploadV2TransferEvidence,
     ): EncryptedUploadV2AcceptedReceipt {
-        validateEvidence(evidence)
         val entry = requiredEntry(id, lease)
+        validateEvidence(evidence, entry)
         entry.material.finalize(evidence)
         requireCurrent(id, entry.registrationId)
         val receipt = entry.material.completionReceipt(evidence)
@@ -213,10 +212,22 @@ internal class EncryptedUploadV2MaterialRegistry {
         }
     }
 
-    private fun validateEvidence(value: EncryptedUploadV2TransferEvidence) {
+    private fun invalidAuthorization(): Nothing =
+        throw EncryptedUploadV2MaterialRegistryException("invalid upload authorization")
+
+    private fun validateManifest(entry: Entry, evidence: EncryptedUploadV2TransferEvidence, manifest: ByteArray?) {
+        if (manifest == null || manifest.size != entry.manifestLength ||
+            !sha256(manifest).contentEquals(evidence.manifestSha256) ||
+            (entry.manifestLength != ManifestBytes && runCatching {
+                profileLength(entry.material.authorization, manifest)
+            }.getOrNull() != entry.manifestLength)
+        ) throw EncryptedUploadV2MaterialRegistryException("manifest evidence is invalid", 18u)
+    }
+
+    private fun validateEvidence(value: EncryptedUploadV2TransferEvidence, entry: Entry) {
         if (value.ciphertextLength == 0uL ||
             value.ciphertextSha256.size != DigestBytes ||
-            value.manifestLength.toInt() != ManifestBytes ||
+            value.manifestLength.toInt() != entry.manifestLength ||
             value.manifestSha256.size != DigestBytes ||
             value.blockCount == 0u
         ) {

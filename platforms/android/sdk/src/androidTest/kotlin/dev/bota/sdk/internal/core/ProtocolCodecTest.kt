@@ -157,7 +157,7 @@ class ProtocolCodecTest {
         val digest = assets.open("EncryptedUploadV2Vectors/encrypted-upload-v2.sha256")
             .bufferedReader()
             .use { it.readText() }
-        assertEquals("58e9d78cccc1f82ef8ce63f93ab473dbb006e715e5aa288d7a7fd3a11005bdf7\n", digest)
+        assertEquals("352b1b042406b5d67f61fd99fdb876f54501aa80ee370dcc15ac756bbfb2583a\n", digest)
     }
 
     private fun encode(fixture: JSONObject, operation: String): ByteArray {

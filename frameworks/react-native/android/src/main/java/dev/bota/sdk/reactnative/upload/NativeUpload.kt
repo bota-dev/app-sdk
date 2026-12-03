@@ -246,7 +246,7 @@ internal class NativeUpload(
                 !checkpoint.isNull("highestContiguousSequence")
             } == true
           if (retryOriginal) {
-            val document = opaque(status.string("authorization_base64"), 408, status.string("authorization_sha256"))
+            val document = authorizationDocument(status)
             // BOTAAUT2 auth_nonce is the 16-byte field beginning at byte 136.
             demand(digest(document.copyOfRange(136, 152)) == authorizationNonceSha256, "IDENTITY_CONFLICT")
             originalAdmission = pointer
@@ -282,7 +282,7 @@ internal class NativeUpload(
         else -> fail("INVALID_DOCUMENT")
       }
       timestamp(selected.string("expires_at"))
-      var authorization = opaque(selected.string("authorization_base64"), 408, selected.string("authorization_sha256"))
+      var authorization = authorizationDocument(selected)
       externalTarget = authorization[30].toInt() and 0x10 != 0
       if (input.recording.markersRequired) {
         val path = sessionPath() + "/markers/authorization"
@@ -353,6 +353,13 @@ internal class NativeUpload(
         else -> fail("STATE")
       }
     }
+    // Preserve opaque bytes for native SDK selection. Rust enforces the exact suite,
+    // both advertised limits and the manifest binding before these callbacks run.
+    private fun authorizationDocument(session: JSONObject): ByteArray = opaqueRange(
+      session.string("authorization_base64"), if (input.recording.markersRequired) 408..408 else 408 until 864,
+      session.string("authorization_sha256"),
+    )
+
     private fun verifyEvidence(evidence: EncryptedUploadV2TransferEvidence) {
       operation.check()
       demand(evidence.ciphertextLength == input.recording.ciphertextLength.toULong() &&
@@ -401,7 +408,7 @@ internal class NativeUpload(
     }
     private suspend fun manifest(bytes: ByteArray, evidence: EncryptedUploadV2TransferEvidence) {
       verifyEvidence(evidence)
-      demand(bytes.size == 580 && evidence.manifestLength.toInt() == 580 &&
+      demand(bytes.size >= 580 && evidence.manifestLength.toInt() == bytes.size &&
         digest(bytes) == evidence.manifestSha256.joinToString("") { "%02x".format(it.toInt() and 255) }, "INVALID_DOCUMENT")
       if (!sendManifest) return
       request(sessionPath() + "/manifest", JSONObject().put("owner_revision", pointer!!.ownerRevision)
