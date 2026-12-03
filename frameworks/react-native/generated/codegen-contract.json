@@ -306,6 +306,13 @@
                 "typeAnnotation": {
                   "type": "BooleanTypeAnnotation"
                 }
+              },
+              {
+                "name": "wifiNoInternet",
+                "optional": true,
+                "typeAnnotation": {
+                  "type": "BooleanTypeAnnotation"
+                }
               }
             ]
           },
@@ -4605,7 +4612,7 @@
       },
       {
         "path": "jni/react/renderer/components/BotaDeviceSDKSpec/BotaDeviceSDKSpecJSI.h",
-        "sha256": "20c89dda026cf5d7e323ac375759192bf77d0f57bc4abda443c6c3f63c4e4894"
+        "sha256": "f6747148237030821ae6c4ab9616d9ac24d70e5cea790ca55005af37c76d198e"
       }
     ],
     "ios": [
@@ -4619,9 +4626,9 @@
       },
       {
         "path": "BotaDeviceSDKSpecJSI.h",
-        "sha256": "20c89dda026cf5d7e323ac375759192bf77d0f57bc4abda443c6c3f63c4e4894"
+        "sha256": "f6747148237030821ae6c4ab9616d9ac24d70e5cea790ca55005af37c76d198e"
       }
     ]
   },
-  "contractDigest": "5cdda90b76bc4273ea5eb481825f0f5793f7898f42b7a31130a2a0ca9e7dc20e"
+  "contractDigest": "2f4f462542bfb1ca9ade1de3505b0e3633b5842d18f0227a55db3fec636605a4"
 }

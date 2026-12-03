@@ -1699,6 +1699,7 @@ function normalizeDeviceStatus(value: unknown): DeviceStatus {
       wifiConnected: boolean(flags.wifi_connected),
       lteConnected: boolean(flags.lte_connected),
       syncActive: boolean(flags.sync_active),
+      wifiNoInternet: boolean(flags.wifi_no_internet),
     },
     lteStatusRaw: number(status.lte_status_raw),
     lteSignalQuality: optionalNumber(status.lte_signal_quality),

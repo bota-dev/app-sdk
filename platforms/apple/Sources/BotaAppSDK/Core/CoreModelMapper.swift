@@ -112,7 +112,8 @@ final class CoreModelMapper: @unchecked Sendable {
                 storageFull: flagBits & 0x04 != 0,
                 wifiConnected: flagBits & 0x08 != 0,
                 lteConnected: flagBits & 0x10 != 0,
-                syncActive: flagBits & 0x20 != 0
+                syncActive: flagBits & 0x20 != 0,
+                wifiNoInternet: flagBits & 0x40 != 0
             ),
             timestamp: timestamp,
             lteStatus: Self.lteStatus(try fields.requiredUInt8(UInt32(BOTA_DEVICE_SDK_V1_FIELD_LTE_STATUS_RAW))),

@@ -19,6 +19,10 @@ tracked separately.
 
 ## Unreleased
 
+- Decode the device-reported Wi-Fi no-Internet flag for connected networks
+  in the Android, Apple, React Native and Web SDKs. Older firmware and
+  unverified Internet reachability keep existing Wi-Fi connection behavior.
+
 - Ordinary encrypted uploads can relay customer P-256, P-384 and RSA-2048
   recording-key envelopes when firmware advertises the profiles and both
   document limits fit. BLE and local Wi-Fi use the selected manifest size.

@@ -2249,6 +2249,7 @@ public final class BotaDeviceSDKAppleBridge: NSObject, @unchecked Sendable {
             "wifiConnected": flags.wifiConnected,
             "lteConnected": flags.lteConnected,
             "syncActive": flags.syncActive,
+            "wifiNoInternet": flags.wifiNoInternet,
         ]
     }
 
