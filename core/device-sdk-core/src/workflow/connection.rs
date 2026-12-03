@@ -50,6 +50,7 @@ pub(crate) struct ConnectionWorkflow {
     scan_request_id: Option<RequestId>,
     scan_timer_request_id: Option<RequestId>,
     scan_timer_id: Option<u64>,
+    scan_failure: Option<DeviceSdkError>,
     stop_scan_request_id: Option<RequestId>,
     connect_request_id: Option<RequestId>,
     attempt_timer_request_id: Option<RequestId>,
@@ -128,6 +129,7 @@ impl ConnectionWorkflow {
             scan_request_id: None,
             scan_timer_request_id: None,
             scan_timer_id: None,
+            scan_failure: None,
             stop_scan_request_id: None,
             connect_request_id: None,
             attempt_timer_request_id: None,
@@ -482,6 +484,15 @@ impl WorkflowReducer for ConnectionWorkflow {
                     Ok(Vec::new())
                 }
             }
+            (Phase::Scanning, HostEventKind::Ble(BleEvent::Failed { platform_code }))
+                if Some(request_id) == self.scan_request_id =>
+            {
+                self.scan_failure = Some(
+                    DeviceSdkError::new(ErrorCode::ConnectionFailed, self.operation(), true)
+                        .with_detail(format!("BLE scan failed with code {platform_code:?}")),
+                );
+                Ok(self.stop_scan(context))
+            }
             (Phase::Scanning, HostEventKind::TimerFired { timer_id })
                 if Some(request_id) == self.scan_timer_request_id
                     && Some(timer_id) == self.scan_timer_id =>
@@ -491,11 +502,10 @@ impl WorkflowReducer for ConnectionWorkflow {
             // Removing the native scan subscription is asynchronous. Ignore
             // only its exact already-queued callbacks until StopScan settles;
             // they must not replace the selected candidate or start another IO.
-            (Phase::StoppingScan, HostEventKind::Ble(BleEvent::ScanResult { .. }))
-                if Some(request_id) == self.scan_request_id =>
-            {
-                Ok(Vec::new())
-            }
+            (
+                Phase::StoppingScan,
+                HostEventKind::Ble(BleEvent::ScanResult { .. } | BleEvent::Failed { .. }),
+            ) if Some(request_id) == self.scan_request_id => Ok(Vec::new()),
             (Phase::StoppingScan, HostEventKind::TimerFired { timer_id })
                 if Some(request_id) == self.scan_timer_request_id
                     && Some(timer_id) == self.scan_timer_id =>
@@ -509,6 +519,9 @@ impl WorkflowReducer for ConnectionWorkflow {
                 self.scan_timer_request_id = None;
                 self.scan_timer_id = None;
                 self.stop_scan_request_id = None;
+                if let Some(error) = self.scan_failure.take() {
+                    return Ok(self.fail(error, context));
+                }
                 if let Some(candidate) = self.active_candidate.clone() {
                     Ok(self.begin_connection(candidate, true, context))
                 } else {

@@ -102,7 +102,7 @@ for (const bytes of [[1, 0, 16, 0], [1, 1, 7, 0], [2, 1, 16, 0], [1, 1, 16], [1,
   test(`rejects invalid security proof ${bytes} without allowing business writes`, async () => {
     const f = fixture(), ctx = context(); f.setValue(bytes);
     await f.port.connect('device', ctx);
-    await assert.rejects(f.port.ensureSecure('device', ctx), { code: 'ble_security_failed' });
+    await assert.rejects(f.port.ensureSecure('device', ctx), { code: 'ble_security_failed', securityStep: 'proof_validation' });
     await assert.rejects(f.port.write(f.address, Uint8Array.of(5), true, ctx), { code: 'ble_security_required' });
     assert(!f.calls.includes('write'));
   });

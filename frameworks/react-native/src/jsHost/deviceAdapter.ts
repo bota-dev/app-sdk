@@ -39,6 +39,7 @@ export interface JsDeviceAdapterOptions {
 export type JsDeviceAdapter = BotaDeviceAdapter & {
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
+  readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
   context(operationId: string, signal?: AbortSignal): JsHostContext;
@@ -135,7 +136,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     emit, gatt: (context, body) => executor.gatt(context, body),
     onCleanupFailure: error => executor.markCleanupFailed(error) });
   const fileEffects = ports.files ? new JsFileEffects(ports.files, ports.persistence.namespace,
-    handle => recordingUploads?.acquireWritable(handle) ?? (() => {})) : undefined;
+    handle => recordingUploads?.acquireWritable(handle) ?? (() => {}), ports.onFirmwareDiagnostic) : undefined;
   const checkLease = (lease: OperationLease, operation: string) => {
     if (connection?.generation !== lease.physicalGeneration || connection.device.id !== lease.device.id ||
         connection.device.serialNumber !== lease.device.serialNumber || ports.persistence.namespace !== lease.scope ||
@@ -446,6 +447,26 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           });
         } finally { context.signal.removeEventListener('abort', attempt.cancel); }
       }, attempt.signal) as T;
+    },
+    async readInstalledFirmwareVersion(serialNumber) {
+      const device = captured();
+      if (device.serialNumber !== serialNumber) throw new BotaJsHostError('identity_mismatch', 'readIdentity');
+      return await queueControl('readIdentity', [device], async context => {
+        const identity = await deviceControls.execute('readIdentity', [device], context) as Partial<NativeConnectedDevice>;
+        if (identity.serialNumber !== serialNumber || !identity.firmwareVersion) {
+          throw new BotaJsHostError('identity_mismatch', 'readIdentity');
+        }
+        const saved = await ports.persistence.load('workflow/firmware', context);
+        if (saved) {
+          const checkpoint = object(saved);
+          if (checkpoint.workflow === 'FirmwareUpdate' && checkpoint.operation === 'UpdateFirmware' &&
+              checkpoint.phase === 'Reconnecting' && checkpoint.device === serialNumber &&
+              checkpoint.firmware_version === identity.firmwareVersion) {
+            await ports.persistence.remove('workflow/firmware', context);
+          }
+        }
+        return identity.firmwareVersion;
+      }) as string;
     },
     async readNonce(operationId) {
       const context = adapter.context(operationId);
@@ -960,6 +981,8 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         let registrationAttempted = false;
         let cleanupPromise: Promise<void> | undefined;
         let recoveryDeadline: number | undefined;
+        let discardOldConfirmation = false;
+        let verifiedAtMs: number | undefined;
         let deadlineExpired = false;
         let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
         let completedProgress: { phase: string; completedUnits: number; totalUnits: number } | undefined;
@@ -976,10 +999,17 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           } catch (error) { executor.markCleanupFailed(error); throw error; }
         })();
         try {
-          await executor.direct('RegisterFirmware', async context => {
+          const { destination, installedVersion } = await executor.direct('RegisterFirmware', async context => {
             registrationContext = context;
             try {
-              await deviceControls.execute('readIdentity', [device], context);
+              const identity = await deviceControls.execute('readIdentity', [device], context).catch(error => {
+                executor.check(context);
+                if (error instanceof BotaJsHostError && error.code === 'identity_mismatch') throw error;
+                throw new BotaJsHostError('connection_failed', 'RegisterFirmware', true, undefined, 'firmware_version_unavailable');
+              }) as Partial<NativeConnectedDevice>;
+              if (identity.serialNumber !== device.serialNumber || !identity.firmwareVersion) {
+                throw new BotaJsHostError('identity_mismatch', 'RegisterFirmware');
+              }
               const handle = await ports.files!.open(`firmware/${downloadId}`, 'firmware', context);
               fileEffects.registerFirmware(downloadId, handle);
               fileRegistered = true;
@@ -987,6 +1017,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               registrationAttempted = true;
               await ports.network!.registerDownload!(downloadId, image.url, handle, context);
               executor.check(context);
+              return { destination: handle, installedVersion: identity.firmwareVersion };
             } catch (error) { await cleanupRegistration(context); throw error; }
           }, { signal: operation.controller.signal });
           await executor.run({ UpdateFirmware: { device: device.serialNumber,
@@ -994,6 +1025,45 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
             reconnect_hint: { stored_peripheral_id: device.id, advertised_address: null, stored_name: null,
               scan_timeout_ms: '5000', connection_timeout_ms: '10000' } } }, {
             operation: 'UpdateFirmware', operationId: 'firmware', signal: operation.controller.signal,
+            firmwareConfirmation: {
+              installedVersion,
+              restartRequested: image.restartRequested === true,
+              verifiedAt: () => verifiedAtMs ??= Date.now(),
+              async beforeTransfer(context) {
+                const grant = typeof image.grantBlob === 'function' ? await image.grantBlob() : image.grantBlob;
+                executor.check(context);
+                if (image.grantBlob !== undefined) {
+                  if (!grant) throw new BotaJsHostError('authorization_required', 'UpdateFirmware');
+                  await deviceControls.execute('writeGrant', [device, grant], context);
+                }
+                if (discardOldConfirmation) await ports.persistence.remove('workflow/firmware', context);
+              },
+              restoreBudget(checkpoint) {
+                if (!checkpoint) return 0;
+                const saved = object(checkpoint);
+                const started = saved.verified_at_ms;
+                if (saved.workflow !== 'FirmwareUpdate' || saved.operation !== 'UpdateFirmware' ||
+                    saved.device !== device.serialNumber || saved.firmware_version !== image.version ||
+                    saved.phase !== 'Reconnecting') return 0;
+                discardOldConfirmation = image.restartRequested === true;
+                if (!image.sha256 || !/^[0-9a-f]{64}$/i.test(image.sha256) || typeof saved.package_sha256 !== 'string' ||
+                    saved.package_sha256.toLowerCase() !== image.sha256.toLowerCase() ||
+                    typeof saved.verification_attempt !== 'string' || !/^[a-f0-9]{32}$/i.test(saved.verification_attempt) ||
+                    typeof started !== 'number' || !Number.isSafeInteger(started)) return 0;
+                const elapsed = Date.now() - started;
+                if (elapsed < 0 || elapsed >= budget) return 0;
+                verifiedAtMs = started;
+                recoveryDeadline = performance.now() + budget - elapsed;
+                return budget - elapsed;
+              },
+            },
+            firmwareRemainingMs: () => recoveryDeadline === undefined ? undefined :
+              Math.max(0, Math.ceil(recoveryDeadline - performance.now())),
+            firmwareVerify: { peripheralId: device.id, serial: device.serialNumber, serialCharacteristic: text(metadata.CHAR_SERIAL_NUMBER),
+              identityService: text(metadata.SERVICE_DEVICE_INFO), versionCharacteristic: text(metadata.CHAR_FIRMWARE_REVISION),
+              version: image.version, service: text(metadata.SERVICE_BOTA_STORAGE),
+              control: text(metadata.CHAR_TRANSFER_CONTROL), status: text(metadata.CHAR_TRANSFER_STATUS) },
+            firmwareDownload: { id: downloadId, handle: destination, size: image.sizeUnits, sha256: image.sha256 },
             onNotification(value) {
               const notification = object(value).FirmwareProgress;
               if (!notification) return;
@@ -1007,11 +1077,12 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 connectionGeneration++;
                 emit('onDeviceDisconnected', {});
               }
-              if (recoveryDeadline === undefined && (phase === 'rebooting' || phase === 'reconnecting')) {
+              if (!recoveryTimer && (phase === 'rebooting' || phase === 'reconnecting')) {
                 // Generated core notifications are consumed in this executor: the
                 // first verified phase starts one budget shared with readback.
                 // Download and transfer time must not consume recovery time.
-                recoveryDeadline = performance.now() + budget;
+                verifiedAtMs ??= Date.now();
+                recoveryDeadline ??= performance.now() + budget;
                 recoveryTimer = setTimeout(() => { deadlineExpired = true; operation.controller.abort(); },
                   Math.max(0, recoveryDeadline - performance.now()));
               }
@@ -1020,17 +1091,22 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               else emit('onFirmwareUpdateProgress', event);
             },
           }, cleanupRegistration);
+          if (installedVersion === image.version && completedProgress) {
+            captured(device);
+            emit('onFirmwareUpdateProgress', completedProgress);
+            return;
+          }
           const peripheralId = executor.connectedPeripheralId;
           if (!peripheralId || recoveryDeadline === undefined) throw new BotaJsHostError('connection_not_verified', 'UpdateFirmware');
           const remaining = recoveryDeadline - performance.now();
-          if (remaining <= 0) throw new BotaJsHostError('timeout', 'UpdateFirmware', true);
+          if (remaining <= 0) throw new BotaJsHostError('timeout', 'UpdateFirmware', true, undefined, 'firmware_version_confirmation_timeout');
           await adoptConnection({ ...device, id: peripheralId, firmwareVersion: '', connectionState: 'connected' },
             'VerifyFirmwareConnection', image.version, operation.controller.signal);
           if (completedProgress) emit('onFirmwareUpdateProgress', completedProgress);
         } catch (error) {
           if (deadlineExpired && error instanceof BotaJsHostError &&
               ['operation_cancelled', 'stale_host_owner'].includes(error.code)) {
-            throw new BotaJsHostError('timeout', 'UpdateFirmware', true);
+            throw new BotaJsHostError('timeout', 'UpdateFirmware', true, undefined, 'firmware_version_confirmation_timeout');
           }
           throw error;
         } finally {

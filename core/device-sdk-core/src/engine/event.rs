@@ -24,6 +24,13 @@ pub enum HostEventKind {
     CheckpointLoaded {
         checkpoint: Option<WorkflowCheckpoint>,
     },
+    /// A host with a fresh device identity and durable image-specific verification evidence.
+    FirmwareCheckpointLoaded {
+        checkpoint: Option<WorkflowCheckpoint>,
+        installed_version: String,
+        remaining_ms: u32,
+        restart_requested: bool,
+    },
     CheckpointSaved,
     ConnectionIdentitySaved,
     FactoryResetResultSaved,

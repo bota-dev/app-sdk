@@ -92,6 +92,11 @@ tracked separately.
   an owned Web Audio branch; native hosts supply an independent media bridge and
   may coordinate audio ownership through a lease. Host integration, real RTC and
   physical audio coexistence remain unqualified.
+- Confirm verified firmware by reading the target version on the original device
+  within five minutes. Resume confirmation without resending the image and
+  establish link security again before protected reads after reconnect.
+- Report bounded firmware checkpoint, file integrity, VERIFY frame, scan and
+  link-security diagnostics before host errors are converted.
 - Document the new firmware-only ordinary encrypted WS contract, including
   ciphertext replay, byte-zero full HTTP fallback and signed receipt cleanup.
   This reference update adds no SDK runtime API or released package capability.

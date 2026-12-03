@@ -578,12 +578,14 @@
       ],
       "inputs": [
         "transfer_checkpoint_loaded",
+        "downloaded",
         "subscribed",
         "device_ready",
         "blob_read_zero"
       ],
       "effects": [
         "load_checkpoint",
+        "download",
         "subscribe",
         "start_upload",
         "read_blob_from_zero"

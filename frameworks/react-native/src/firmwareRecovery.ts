@@ -10,9 +10,9 @@ export interface BotaFirmwareRecoveryPolicy {
 }
 
 export function normalizeFirmwareRecoveryPolicy(policy: BotaFirmwareRecoveryPolicy = {}) {
-  const timeoutMs = policy.timeoutMs ?? 120_000;
+  const timeoutMs = policy.timeoutMs ?? 300_000;
   const delayMs = policy.delayMs ?? 1000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 ||
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000 ||
     !Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > timeoutMs) {
     throw new Error('Invalid firmware recovery policy');
   }

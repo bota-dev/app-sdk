@@ -71,7 +71,7 @@ test('generated completion polling recognizes exact 425 and preserves its two-mi
 
 test('firmware recovery metadata comes from the canonical shared core timeout', () => {
   const core = createGeneratedJsCore();
-  try { assert.equal(core.codec('protocolMetadata', {}).firmwareRecoveryTimeoutMs, 120000); }
+  try { assert.equal(core.codec('protocolMetadata', {}).firmwareRecoveryTimeoutMs, 300000); }
   finally { core.dispose(); }
 });
 

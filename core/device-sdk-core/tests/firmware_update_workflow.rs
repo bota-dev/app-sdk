@@ -100,7 +100,14 @@ fn complete_download(
     size_bytes: u32,
 ) -> (RequestId, Vec<EffectRequest>) {
     let downloading = start_with_checkpoint(engine, size_bytes, None);
-    let download_request = request_id(&downloading, |effect| {
+    finish_pending_download(engine, &downloading)
+}
+
+fn finish_pending_download(
+    engine: &mut WorkflowEngine,
+    downloading: &[EffectRequest],
+) -> (RequestId, Vec<EffectRequest>) {
+    let download_request = request_id(downloading, |effect| {
         matches!(
             effect,
             Effect::Network(NetworkEffect::Download {
@@ -125,7 +132,14 @@ fn reach_first_chunk(
     size_bytes: u32,
 ) -> (RequestId, Vec<EffectRequest>) {
     let (_, subscribing) = complete_download(engine, size_bytes);
-    let subscription_request = request_id(&subscribing, |effect| {
+    start_device_transfer(engine, &subscribing)
+}
+
+fn start_device_transfer(
+    engine: &mut WorkflowEngine,
+    subscribing: &[EffectRequest],
+) -> (RequestId, Vec<EffectRequest>) {
+    let subscription_request = request_id(subscribing, |effect| {
         matches!(
             effect,
             Effect::Ble(BleEffect::Subscribe { characteristic_uuid, .. })
@@ -236,7 +250,7 @@ fn reach_verify(
     (subscription_request, verify_request, verifying)
 }
 
-fn reach_reconnect(engine: &mut WorkflowEngine) -> Vec<EffectRequest> {
+fn reach_confirmation(engine: &mut WorkflowEngine) -> (RequestId, Vec<EffectRequest>) {
     let (subscription_request, verify_request, _) = reach_verify(engine, 500);
     engine
         .dispatch(host(
@@ -253,12 +267,12 @@ fn reach_reconnect(engine: &mut WorkflowEngine) -> Vec<EffectRequest> {
             }),
         ))
         .unwrap();
-    assert!(
-        rebooting
-            .iter()
-            .any(|request| matches!(request.effect, Effect::Timer(TimerEffect::Schedule { .. })))
-    );
-    engine
+    (subscription_request, rebooting)
+}
+
+fn reach_reconnect(engine: &mut WorkflowEngine) -> Vec<EffectRequest> {
+    let (subscription_request, mut recovery) = reach_confirmation(engine);
+    let reconnecting = engine
         .dispatch(host(
             subscription_request,
             HostEventKind::Ble(BleEvent::Disconnected {
@@ -266,7 +280,13 @@ fn reach_reconnect(engine: &mut WorkflowEngine) -> Vec<EffectRequest> {
                 reason_code: None,
             }),
         ))
-        .unwrap()
+        .unwrap();
+    assert!(!reconnecting.iter().any(|req| matches!(
+        req.effect,
+        Effect::Timer(TimerEffect::Schedule { timer_id: 103, .. })
+    )));
+    recovery.extend(reconnecting);
+    recovery
 }
 
 fn reach_ready_wait(engine: &mut WorkflowEngine) -> (RequestId, RequestId) {
@@ -430,10 +450,13 @@ fn accepted_responses_disarm_deadlines_and_ignore_stale_timer_requests() {
         request.effect,
         Effect::Timer(TimerEffect::Cancel { timer_id: 105 })
     )));
-    let reboot_timer = request_id(&rebooting, |effect| {
+    let deadline = request_id(&rebooting, |effect| {
         matches!(
             effect,
-            Effect::Timer(TimerEffect::Schedule { timer_id: 102, .. })
+            Effect::Timer(TimerEffect::Schedule {
+                timer_id: 103,
+                delay_ms: 300_000
+            })
         )
     });
     assert!(
@@ -446,10 +469,7 @@ fn accepted_responses_disarm_deadlines_and_ignore_stale_timer_requests() {
             .is_empty()
     );
     engine
-        .dispatch(host(
-            reboot_timer,
-            HostEventKind::TimerFired { timer_id: 102 },
-        ))
+        .dispatch(host(deadline, HostEventKind::TimerFired { timer_id: 103 }))
         .unwrap();
     assert!(matches!(engine.status(), WorkflowStatus::Failed { error }
         if error.code == ErrorCode::Timeout));
@@ -668,7 +688,7 @@ fn early_window_ack_is_cached_and_ack_timeout_is_retryable() {
 }
 
 #[test]
-fn transfer_resume_reuses_blob_but_restarts_device_at_offset_zero() {
+fn retry_downloads_current_blob_before_ble_and_reconnect_only_resumes_readback() {
     let checkpoint = WorkflowCheckpoint {
         workflow: WorkflowKind::FirmwareUpdate,
         operation: Operation::UpdateFirmware,
@@ -680,49 +700,52 @@ fn transfer_resume_reuses_blob_but_restarts_device_at_offset_zero() {
         last_sequence: Some(3),
         firmware_version: Some("1.0.18".into()),
     };
-    let mut engine = WorkflowEngine::default();
-    let subscribing = start_with_checkpoint(&mut engine, 4_000, Some(checkpoint));
-    assert!(!subscribing.iter().any(|request| matches!(
-        request.effect,
-        Effect::Network(NetworkEffect::Download { .. })
-    )));
-    let subscription_request = request_id(&subscribing, |effect| {
-        matches!(effect, Effect::Ble(BleEffect::Subscribe { .. }))
-    });
-    let starting = engine
-        .dispatch(host(
-            subscription_request,
-            HostEventKind::Ble(BleEvent::Subscribed {
-                characteristic_uuid: CHAR_TRANSFER_STATUS.into(),
+    for phase in [
+        CheckpointPhase::Transferring,
+        CheckpointPhase::Verifying,
+        CheckpointPhase::Reconnecting,
+    ] {
+        let mut engine = WorkflowEngine::default();
+        let effects = start_with_checkpoint(
+            &mut engine,
+            4_000,
+            Some(WorkflowCheckpoint {
+                phase,
+                ..checkpoint.clone()
             }),
-        ))
-        .unwrap();
-    let start_request = request_id(&starting, |effect| {
-        matches!(effect, Effect::Ble(BleEffect::Write { .. }))
-    });
-    engine
-        .dispatch(host(
-            start_request,
-            HostEventKind::Ble(BleEvent::WriteCompleted),
-        ))
-        .unwrap();
-    let first_chunk = engine
-        .dispatch(host(
-            subscription_request,
-            HostEventKind::Ble(BleEvent::Notification {
-                characteristic_uuid: CHAR_TRANSFER_STATUS.into(),
-                value: vec![FIRMWARE_UPLOAD_START, 0],
-            }),
-        ))
-        .unwrap();
-    assert!(first_chunk.iter().any(|request| matches!(
-        request.effect,
-        Effect::FirmwareBlob(FirmwareBlobEffect::ReadChunk { offset: 0, .. })
-    )));
+        );
+        let downloads = effects
+            .iter()
+            .filter(|request| {
+                matches!(
+                    request.effect,
+                    Effect::Network(NetworkEffect::Download {
+                        download_id: DOWNLOAD_ID
+                    })
+                )
+            })
+            .count();
+        assert_eq!(
+            downloads,
+            usize::from(phase != CheckpointPhase::Reconnecting)
+        );
+        assert!(!effects.iter().any(|request| matches!(
+            request.effect,
+            Effect::Ble(BleEffect::Subscribe { .. } | BleEffect::Write { .. })
+        )));
+        if phase != CheckpointPhase::Reconnecting {
+            let (_, subscribing) = finish_pending_download(&mut engine, &effects);
+            let (_, reading) = start_device_transfer(&mut engine, &subscribing);
+            assert!(reading.iter().any(|request| matches!(
+                request.effect,
+                Effect::FirmwareBlob(FirmwareBlobEffect::ReadChunk { offset: 0, .. })
+            )));
+        }
+    }
 }
 
 #[test]
-fn verify_success_requires_expected_disconnect_and_reconnect_is_bounded() {
+fn disconnect_triggers_reconnect_within_the_original_confirmation_deadline() {
     let mut engine = WorkflowEngine::default();
     let reconnecting = reach_reconnect(&mut engine);
     assert!(
@@ -734,7 +757,7 @@ fn verify_success_requires_expected_disconnect_and_reconnect_is_bounded() {
         matches!(
             effect,
             Effect::Timer(TimerEffect::Schedule {
-                delay_ms: 120_000,
+                delay_ms: 300_000,
                 ..
             })
         )
@@ -744,7 +767,7 @@ fn verify_success_requires_expected_disconnect_and_reconnect_is_bounded() {
         .find_map(|request| match request.effect {
             Effect::Timer(TimerEffect::Schedule {
                 timer_id,
-                delay_ms: 120_000,
+                delay_ms: 300_000,
             }) => Some(timer_id),
             _ => None,
         })
@@ -759,6 +782,128 @@ fn verify_success_requires_expected_disconnect_and_reconnect_is_bounded() {
         engine.status(),
         WorkflowStatus::Failed { error } if error.code == ErrorCode::Timeout
     ));
+}
+
+#[test]
+fn unchanged_link_polls_old_version_and_checks_identity_before_success() {
+    for correct_serial in [true, false] {
+        let mut engine = WorkflowEngine::default();
+        let (_, mut pending) = reach_confirmation(&mut engine);
+        for version in ["1.0.17", "1.0.18"] {
+            let timer = request_id(&pending, |effect| {
+                matches!(
+                    effect,
+                    Effect::Timer(TimerEffect::Schedule { timer_id: 102, .. })
+                )
+            });
+            let reading = engine
+                .dispatch(host(timer, HostEventKind::TimerFired { timer_id: 102 }))
+                .unwrap();
+            let read = request_id(&reading, |effect| {
+                matches!(effect,
+                Effect::Ble(BleEffect::Read { characteristic_uuid, .. }) if characteristic_uuid == CHAR_FIRMWARE_REVISION)
+            });
+            pending = engine
+                .dispatch(host(
+                    read,
+                    HostEventKind::Ble(BleEvent::ReadCompleted {
+                        value: version.as_bytes().to_vec(),
+                    }),
+                ))
+                .unwrap();
+            assert!(!pending.iter().any(|req| matches!(
+                req.effect,
+                Effect::Timer(TimerEffect::Schedule { timer_id: 103, .. })
+            )));
+        }
+        let identity = request_id(&pending, |effect| {
+            matches!(effect,
+            Effect::Ble(BleEffect::Read { characteristic_uuid, .. }) if characteristic_uuid == CHAR_SERIAL_NUMBER)
+        });
+        let serial = if correct_serial {
+            device().as_str().to_owned()
+        } else {
+            "DIFFERENT".into()
+        };
+        engine
+            .dispatch(host(
+                identity,
+                HostEventKind::Ble(BleEvent::ReadCompleted {
+                    value: serial.into_bytes(),
+                }),
+            ))
+            .unwrap();
+        if correct_serial {
+            assert!(matches!(engine.status(), WorkflowStatus::Completed { .. }));
+        } else {
+            assert!(
+                matches!(engine.status(), WorkflowStatus::Failed { error } if error.code == ErrorCode::IdentityMismatch)
+            );
+        }
+    }
+}
+
+#[test]
+fn early_verify_ack_starts_confirmation_and_late_write_cannot_fail_recovery() {
+    let mut engine = WorkflowEngine::default();
+    let (subscription, verify_write, _) = reach_verify(&mut engine, 500);
+    let recovery = engine
+        .dispatch(host(
+            subscription,
+            HostEventKind::Ble(BleEvent::Notification {
+                characteristic_uuid: CHAR_TRANSFER_STATUS.into(),
+                value: vec![FIRMWARE_UPLOAD_VERIFY, 0],
+            }),
+        ))
+        .unwrap();
+    let poll = request_id(&recovery, |effect| {
+        matches!(
+            effect,
+            Effect::Timer(TimerEffect::Schedule { timer_id: 102, .. })
+        )
+    });
+    let reads = engine
+        .dispatch(host(poll, HostEventKind::TimerFired { timer_id: 102 }))
+        .unwrap();
+    let read = request_id(&reads, |effect| {
+        matches!(effect, Effect::Ble(BleEffect::Read { .. }))
+    });
+    let reconnect = engine
+        .dispatch(host(
+            subscription,
+            HostEventKind::Ble(BleEvent::Disconnected {
+                peripheral_id: "original".into(),
+                reason_code: None,
+            }),
+        ))
+        .unwrap();
+    assert!(
+        reconnect
+            .iter()
+            .any(|req| matches!(req.effect, Effect::Ble(BleEffect::StartScan { .. })))
+    );
+    assert!(
+        engine
+            .dispatch(host(
+                verify_write,
+                HostEventKind::Ble(BleEvent::Failed {
+                    platform_code: None
+                })
+            ))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        engine
+            .dispatch(host(
+                read,
+                HostEventKind::Ble(BleEvent::ReadCompleted {
+                    value: b"1.0.18".to_vec()
+                })
+            ))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -817,7 +962,7 @@ fn reboot_reconnect_retries_empty_scans_without_restarting_the_overall_deadline(
         matches!(
             effect,
             Effect::Timer(TimerEffect::Schedule {
-                delay_ms: 120_000,
+                delay_ms: 300_000,
                 ..
             })
         )
@@ -860,7 +1005,7 @@ fn reboot_reconnect_retries_empty_scans_without_restarting_the_overall_deadline(
     assert!(!next.iter().any(|request| matches!(
         request.effect,
         Effect::Timer(TimerEffect::Schedule {
-            delay_ms: 120_000,
+            delay_ms: 300_000,
             ..
         }) | Effect::Network(_)
     )));
