@@ -1434,7 +1434,7 @@ fn add_ble_cases(
         ),
         (
             "ble-capability-unknown-flag",
-            mutate(&capability, 5, 8),
+            mutate(&capability, 5, 16),
             "noncanonical_encoding",
         ),
         (

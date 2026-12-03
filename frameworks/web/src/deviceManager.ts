@@ -4,14 +4,13 @@ import { detectBrowserCapabilities } from './capabilities.ts'
 import { BotaSDKError, normalizeCoreError, type BotaOperation } from './errors.ts'
 import {
   BOTA_CONTROL_SERVICE,
-  BOTA_STORAGE_SERVICE,
+  readUploadCapability,
   DEVICE_INFORMATION_SERVICE,
   DEVICE_STATUS_CHARACTERISTIC,
   FIRMWARE_REVISION_CHARACTERISTIC,
   HARDWARE_REVISION_CHARACTERISTIC,
   MODEL_NUMBER_CHARACTERISTIC,
   SERIAL_NUMBER_CHARACTERISTIC,
-  STORAGE_TRANSFER_CAPABILITIES_V2_CHARACTERISTIC,
 } from './gatt.ts'
 import type {
   BrowserCapabilities,
@@ -595,12 +594,8 @@ export class DeviceManager {
     signal: AbortSignal,
   ): Promise<EncryptedUploadV2Capabilities | null> {
     try {
-      const bytes = await this.read(
-        device,
-        BOTA_STORAGE_SERVICE,
-        STORAGE_TRANSFER_CAPABILITIES_V2_CHARACTERISTIC,
-        signal,
-      )
+      const bytes = await readUploadCapability((service, characteristic) =>
+        this.read(device, service, characteristic, signal))
       return this.core.decodeEncryptedUploadV2Capabilities(bytes)
     } catch (error) {
       if (

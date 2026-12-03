@@ -365,8 +365,10 @@ unchanged through the SDK. It is independent of legacy plaintext and P10 relay.
    correlate ENTRY/END/errors to the transport session. Validate full UUID,
    generation, count and catalog digest before selecting a recording.
 5. Admit the exact authorization, owner revision, recording identity and file
-   evidence before START/RESUME. Ordinary `BOTAAUT2` is 408 bytes with document
-   version2, transport profile3 and storage format3. SDK structural validation
+   evidence before START/RESUME. Ordinary `BOTAAUT2` uses document version 2,
+   transport profile 3 and storage format 3. X25519 uses 408 bytes. See
+   [BYO Customer Storage](#byo-customer-storage) for extended ordinary lengths.
+   SDK structural validation
    does not replace firmware signature/time checks. Marked extensions below
    have their own lengths and proof requirements.
 6. Persist the exact received prefix before WINDOW_ACK. Validate the full
@@ -495,22 +497,47 @@ close/quarantine ordering. Marked recordings retain their separate dual proofs.
 ## BYO Customer Storage
 
 Storage selection is cloud-owned. Both destinations use ordinary encrypted-v2
-sessions, BOTAENC2, the 408-byte authorization, 580-byte manifest and 336-byte
-receipt. No customer JSON, BOTABYO1 footer or independent BLE v3 RPC is emitted.
+sessions, BOTAENC2 and the 336-byte receipt. The recipient profile determines
+the ordinary batch authorization and manifest lengths. No customer JSON, BOTABYO1 footer or independent BLE v3 RPC is emitted.
 The unpublished BYO RPC and native/public SDK workflow are retired; their
 allocated ABI identifiers stay reserved.
 
 `CAPABILITIES_V2.flags & 0x0400` advertises `generic_target_v1`. Only those
 clients may receive authorization flag `0x0010`, whose staging digest binds a
-provider-independent immutable target. Manifest HPKE info/AAD and wire size stay
-unchanged. Receipt result `2` confirms durable target ciphertext verification and
-material delivery; it is not Bota plaintext/audio verification (old result `1`).
+provider-independent immutable target. Receipt result `2` confirms durable
+target ciphertext verification and material delivery. Result `1` records Bota
+verification of the decrypted recording.
+
+| Ordinary batch recipient | BOTAAUT2 bytes | BOTAMNF2 bytes |
+| --- | ---: | ---: |
+| X25519 | 408 | 580 |
+| P-256 | 441 | 613 |
+| P-384 | 473 | 645 |
+| RSA-2048 OAEP-SHA256 | 670 | 692 |
+
+Keep the original storage characteristic unchanged. Advertise all three extra
+profiles together using `0x0800` alongside `0x0400` on the optional extended
+24-byte capability read (`B07A000D-0001`). Fall back to the old read only on
+explicit absence. Both maximum_signed_blob_bytes and maximum_manifest_bytes
+(LE16 at offsets 8 and 10) must fit the selected pair. These profiles apply to
+ordinary external batch authorizations only. Marked and streaming formats keep
+their own contracts.
+
+For BLE and local Wi-Fi, validate each MANIFEST_CHUNK total against the admitted
+profile and the device maximum before buffering. Reject changes of total, session
+or digest, conflicting bytes, incomplete coverage and an invalid final digest.
+Validate the document's own total, suite and authorization binding. Preserve
+all bytes through submission. The public key begins at offset 152 in BOTAAUT2.
+Its length shifts the five trailing digests. The signature covers everything
+before the final 64 bytes. BOTAMNF2 carries the envelope at offset 404 followed
+by the final 32-byte HMAC. See the [profile table and verification examples](protocol/vectors/byo-recipient-envelopes/README.md).
+
 Result `2` requires the accepted generic authorization and the completion digest
 SHA256(`bota/enc-v2/target-completion/v1` || target_digest[32] ||
 manifest_sha256[32] || ciphertext_sha256[32]). A downgrade to result `1` for that
 owner is rejected. Persist and reread the signed receipt before cleanup.
 
-The target grant supports bounded HTTPS PUT and provider headers, including
+The target grant supports bounded HTTPS PUT or raw-body POST and provider headers, including
 its own Authorization token. Do not forward the Bota control token to the
 target. Whole-file PUT retry does not establish target range-resume support.
 See [ordinary integration](docs/parity/v2-managed-backend.md#generic-target-extension-unreleased)

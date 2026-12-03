@@ -85,6 +85,7 @@ enum Phase {
 pub struct LocalWifiTransferReceiver {
     config: LocalWifiTransferConfig,
     evidence: Option<LocalWifiEvidence>,
+    recipient: super::OrdinaryRecipientProfile,
     manifest: Vec<u8>,
     phase: Phase,
     offset: u64,
@@ -100,6 +101,14 @@ fn invalid() -> DeviceSdkError {
 }
 impl LocalWifiTransferReceiver {
     pub fn new(config: LocalWifiTransferConfig) -> Result<Self, DeviceSdkError> {
+        Self::new_with_manifest_length(config, p::UPLOAD_MANIFEST_V2_FIXED_LENGTH)
+    }
+    pub fn new_with_manifest_length(
+        config: LocalWifiTransferConfig,
+        length: usize,
+    ) -> Result<Self, DeviceSdkError> {
+        let recipient =
+            super::OrdinaryRecipientProfile::for_manifest_length(length).ok_or_else(invalid)?;
         super::encode_local_wifi_prepare(&config.prepare)?;
         if config.ciphertext_length
             < (p::ENCRYPTED_UPLOAD_V2_STORAGE_HEADER_FIXED_LENGTH
@@ -110,6 +119,7 @@ impl LocalWifiTransferReceiver {
         Ok(Self {
             config,
             evidence: None,
+            recipient,
             manifest: Vec::new(),
             phase: Phase::Prepared,
             offset: 0,
@@ -149,17 +159,18 @@ impl LocalWifiTransferReceiver {
         };
         let e = self.evidence.as_ref().ok_or_else(invalid)?;
         if c.common.transport_session_id != e.common.transport_session_id
-            || usize::from(c.total_manifest_length) != p::UPLOAD_MANIFEST_V2_FIXED_LENGTH
+            || usize::from(c.total_manifest_length) != self.recipient.manifest_length
             || usize::from(c.chunk_offset) != self.manifest.len()
             || c.manifest_sha256 != e.manifest_sha256
             || c.chunk.is_empty()
-            || self.manifest.len() + c.chunk.len() > p::UPLOAD_MANIFEST_V2_FIXED_LENGTH
+            || self.manifest.len() + c.chunk.len() > self.recipient.manifest_length
         {
             return Err(invalid());
         }
         self.manifest.extend_from_slice(c.chunk);
-        let done = self.manifest.len() == p::UPLOAD_MANIFEST_V2_FIXED_LENGTH;
+        let done = self.manifest.len() == self.recipient.manifest_length;
         if done {
+            self.recipient.validate_manifest(&self.manifest)?;
             if <[u8; 32]>::from(Sha256::digest(&self.manifest)) != e.manifest_sha256 {
                 return Err(invalid());
             }
@@ -365,7 +376,7 @@ impl LocalWifiTransferReceiver {
         Ok(EncryptedUploadV2TransferEvidence {
             ciphertext_length: e.ciphertext_length,
             ciphertext_sha256: e.ciphertext_sha256,
-            manifest_length: p::UPLOAD_MANIFEST_V2_FIXED_LENGTH as u16,
+            manifest_length: self.recipient.manifest_length as u16,
             manifest_sha256: e.manifest_sha256,
             block_count: e.block_count,
         })

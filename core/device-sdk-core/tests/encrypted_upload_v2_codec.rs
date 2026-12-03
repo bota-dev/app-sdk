@@ -62,6 +62,9 @@ fn reserved_bytes_and_unknown_critical_bits_are_rejected() {
     assert_noncanonical(decode_encrypted_upload_v2_capabilities(&capability));
 
     let mut capability = valid_capability();
+    capability[4..8].copy_from_slice(&0x1000_u32.to_le_bytes());
+    assert_noncanonical(decode_encrypted_upload_v2_capabilities(&capability));
+    // Extended profiles alone cannot be used without generic targets.
     capability[4..8].copy_from_slice(&0x800_u32.to_le_bytes());
     assert_noncanonical(decode_encrypted_upload_v2_capabilities(&capability));
 

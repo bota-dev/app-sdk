@@ -494,6 +494,19 @@ wordConstantGroups:
     ENCRYPTED_UPLOAD_V2_HPKE_KEM_X25519_HKDF_SHA256: 32
     ENCRYPTED_UPLOAD_V2_HPKE_KDF_HKDF_SHA256: 1
     ENCRYPTED_UPLOAD_V2_HPKE_AEAD_CHACHA20_POLY1305: 3
+    ENCRYPTED_UPLOAD_V2_HPKE_KEM_P256_HKDF_SHA256: 16
+    ENCRYPTED_UPLOAD_V2_HPKE_KEM_P384_HKDF_SHA384: 17
+    ENCRYPTED_UPLOAD_V2_HPKE_KDF_HKDF_SHA384: 2
+    ENCRYPTED_UPLOAD_V2_KEY_FORMAT_X25519: 1
+    ENCRYPTED_UPLOAD_V2_KEY_FORMAT_SEC1: 2
+    ENCRYPTED_UPLOAD_V2_KEY_FORMAT_RSA_SPKI: 3
+  encrypted_upload_v2_recipient_lengths:
+    ENCRYPTED_UPLOAD_V2_P256_AUTH_BYTES: 441
+    ENCRYPTED_UPLOAD_V2_P256_MANIFEST_BYTES: 613
+    ENCRYPTED_UPLOAD_V2_P384_AUTH_BYTES: 473
+    ENCRYPTED_UPLOAD_V2_P384_MANIFEST_BYTES: 645
+    ENCRYPTED_UPLOAD_V2_RSA2048_AUTH_BYTES: 670
+    ENCRYPTED_UPLOAD_V2_RSA2048_MANIFEST_BYTES: 692
   encrypted_upload_v2_results:
     ENCRYPTED_UPLOAD_V2_RESULT_SUCCESS: 0
     ENCRYPTED_UPLOAD_V2_RESULT_UNSUPPORTED_VERSION: 1
@@ -530,7 +543,8 @@ dwordConstantGroups:
     ENCRYPTED_UPLOAD_V2_CAP_UPLOAD_CONTEXT: 256
     ENCRYPTED_UPLOAD_V2_CAP_EXPIRED_SESSION_RECOVERY: 512
     ENCRYPTED_UPLOAD_V2_CAP_GENERIC_TARGET: 1024
-    ENCRYPTED_UPLOAD_V2_CAP_KNOWN_MASK: 2047
+    ENCRYPTED_UPLOAD_V2_CAP_RECIPIENT_PROFILES: 2048
+    ENCRYPTED_UPLOAD_V2_CAP_KNOWN_MASK: 4095
     ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK: 383
     ENCRYPTED_UPLOAD_V2_CAP_RECOVERY_REQUIRED_MASK: 895
 
@@ -920,6 +934,8 @@ layouts:
       - { name: ciphertext_body_sha256, offset: 68, width: 32, encoding: bytes }
       - { name: auth_reserved, offset: 100, width: 12, encoding: zero }
       - { name: trailer_tag, offset: 112, width: 32, encoding: bytes }
+  # Base X25519 layout. For other ordinary profiles the recipient key grows,
+  # shifting the following digest fields and signature by total_length - 408.
   UPLOAD_AUTHORIZATION_V2:
     minimumLength: 408
     fixedLength: 408
@@ -960,6 +976,7 @@ layouts:
       - { name: staging_object_digest, offset: 280, width: 32, encoding: bytes }
       - { name: ciphertext_sha256, offset: 312, width: 32, encoding: bytes }
       - { name: signature, offset: 344, width: 64, encoding: p1363_signature }
+  # Base X25519 layout. Extended envelopes begin at 404 and end before the final tag.
   UPLOAD_MANIFEST_V2:
     minimumLength: 580
     fixedLength: 580

@@ -19,6 +19,11 @@ tracked separately.
 
 ## Unreleased
 
+- Ordinary encrypted uploads can relay customer P-256, P-384 and RSA-2048
+  recording-key envelopes when firmware advertises the profiles and both
+  document limits fit. BLE and local Wi-Fi use the selected manifest size.
+  Existing X25519 and marked recording formats keep their original sizes.
+
 - React Native hosts can keep a bound BLE connection and request same-device
   recovery during ordinary background and lock-screen use. The SDK verifies
   the serial, retries transient link and status setup failures, and cancels

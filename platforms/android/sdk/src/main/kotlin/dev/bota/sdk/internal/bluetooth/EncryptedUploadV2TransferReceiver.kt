@@ -65,6 +65,7 @@ internal class EncryptedUploadV2TransferReceiver(
     private val maximumMissingSequences: UShort,
     checkpoint: EncryptedUploadV2CheckpointValue,
     private val markersRequired: Boolean = false,
+    manifestLength: Int = 580,
 ) {
     private data class PacketMetadata(val offset: ULong, val length: ULong, val sha256: ByteArray) {
         val endOffset: ULong get() = offset + length
@@ -92,8 +93,8 @@ internal class EncryptedUploadV2TransferReceiver(
     private var markerPartial = byteArrayOf()
     private var markerDigest: ByteArray? = null
     private var markerLength = 0
-    private val manifest = ByteArray(ManifestLength)
-    private val manifestPresent = BooleanArray(ManifestLength)
+    private val manifest = ByteArray(manifestLength)
+    private val manifestPresent = BooleanArray(manifestLength)
     private var manifestSha256: ByteArray? = null
     private var prepared = false
     private var terminal = false
@@ -290,8 +291,8 @@ internal class EncryptedUploadV2TransferReceiver(
     private fun receiveManifest(value: EncryptedUploadV2ManifestChunkValue) {
         val end = value.chunkOffset.toInt() + value.bytes.size
         requireValid(
-            pendingWindow == null && value.totalManifestLength.toInt() == ManifestLength &&
-                value.manifestSha256.size == 32 && value.bytes.isNotEmpty() && end <= ManifestLength &&
+            pendingWindow == null && value.totalManifestLength.toInt() == manifest.size &&
+                value.manifestSha256.size == 32 && value.bytes.isNotEmpty() && end <= manifest.size &&
                 (manifestSha256 == null || secureEqual(manifestSha256!!, value.manifestSha256)),
             "manifest conflict",
         )
@@ -337,7 +338,7 @@ internal class EncryptedUploadV2TransferReceiver(
             file,
             manifest.copyOf(),
             EncryptedUploadV2TransferEvidence(
-                value.ciphertextLength, value.ciphertextSha256, ManifestLength.toUShort(),
+                value.ciphertextLength, value.ciphertextSha256, manifest.size.toUShort(),
                 value.manifestSha256, value.blockCount,
             ), markerDocuments.map { it.copyOf() },
         )
@@ -390,6 +391,5 @@ internal class EncryptedUploadV2TransferReceiver(
     private fun fail(detail: String): Nothing = throw EncryptedUploadV2TransferReceiverException(detail)
 
     private companion object {
-        const val ManifestLength = 580
     }
 }

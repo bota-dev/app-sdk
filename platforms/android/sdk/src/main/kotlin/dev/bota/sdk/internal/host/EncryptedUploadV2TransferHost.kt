@@ -118,6 +118,7 @@ internal class EncryptedUploadV2TransferHost(
     private var activeContext: Context? = null
     private var receiver: EncryptedUploadV2TransferReceiver? = null
     private var markersRequired = false
+    private var preparedManifestLength = 580
     private var preparedMaterialId: String? = null
     private var preparedAuthorizationSha256: ByteArray? = null
     private var materialLease: EncryptedUploadV2MaterialLease? = null
@@ -337,6 +338,7 @@ internal class EncryptedUploadV2TransferHost(
             throw error
         }
         markersRequired = prepared.authorization.size == 864
+        preparedManifestLength = prepared.manifestLength
         preparedMaterialId = materialId
         preparedAuthorizationSha256 = prepared.authorizationSha256
         materialLease = prepared.lease
@@ -732,7 +734,7 @@ internal class EncryptedUploadV2TransferHost(
         EncryptedUploadV2TransferReceiver(
             rootDirectory, context.sinkId, context.transportSessionId, context.ciphertextLength,
             context.ciphertextSha256, context.dataPayloadBytes, context.windowPackets,
-            context.maximumMissingSequences, checkpoint, markersRequired,
+            context.maximumMissingSequences, checkpoint, markersRequired, preparedManifestLength,
         )
 
     private suspend fun replayWindow(

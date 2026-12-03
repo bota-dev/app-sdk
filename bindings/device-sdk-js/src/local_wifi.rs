@@ -43,6 +43,7 @@ enum Request {
         att_mtu: u16,
     },
     Create {
+        manifest_length: Option<usize>,
         request: EncryptedUploadV2BatchRequest,
         authorization_sha256: [u8; 32],
     },
@@ -210,6 +211,7 @@ impl LocalWifiCodecs {
                 public_output(json!({"bandMask":c.band_mask}))
             }
             Request::Create {
+                manifest_length,
                 request,
                 authorization_sha256,
             } => {
@@ -226,11 +228,20 @@ impl LocalWifiCodecs {
                     authorization_sha256,
                 };
                 let frame = encode_local_wifi_prepare(&prepare)?;
-                let receiver = LocalWifiTransferReceiver::new(LocalWifiTransferConfig {
-                    prepare,
-                    ciphertext_length: request.ciphertext_length,
-                    ciphertext_sha256: request.ciphertext_sha256,
-                })?;
+                let length = manifest_length.unwrap_or(p::UPLOAD_MANIFEST_V2_FIXED_LENGTH);
+                if !OrdinaryRecipientProfile::for_manifest_length(length)
+                    .is_some_and(|p| p.supported_by(request.capabilities))
+                {
+                    return Err(invalid("unsupported local WiFi manifest length"));
+                }
+                let receiver = LocalWifiTransferReceiver::new_with_manifest_length(
+                    LocalWifiTransferConfig {
+                        prepare,
+                        ciphertext_length: request.ciphertext_length,
+                        ciphertext_sha256: request.ciphertext_sha256,
+                    },
+                    length,
+                )?;
                 self.next = self
                     .next
                     .checked_add(1)

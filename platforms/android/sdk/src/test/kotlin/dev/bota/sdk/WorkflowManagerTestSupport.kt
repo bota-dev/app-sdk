@@ -162,7 +162,7 @@ internal class ManagerRuntimeFixture(
             ) else null
         },
         validateEncryptedUploadV2Admission = { _, _ -> encryptedV2AdmissionFailure?.let { throw it } },
-        decodeEncryptedUploadV2Authorization = {
+        decodeEncryptedUploadV2Authorization = { _, _ ->
             dev.bota.sdk.internal.core.EncryptedUploadV2AuthorizationIdentity(
                 3u, 3u, 2u, 1u, 1u, 2u, 4u, 4_096u, 4_096u,
                 UUID.fromString("00112233-4455-6677-8899-aabbccddeeff"), recording.uuid, ByteArray(32),

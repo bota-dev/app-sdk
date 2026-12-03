@@ -172,7 +172,7 @@ internal class DeviceRuntime(
     },
     val findEncryptedUploadV2Capabilities: suspend (String) -> EncryptedUploadV2CapabilitySnapshot? = readEncryptedUploadV2Capabilities,
     val validateEncryptedUploadV2Admission: (ByteArray, Boolean) -> Unit = { _, _ -> error("v2 admission unavailable") },
-    val decodeEncryptedUploadV2Authorization: (ByteArray) -> dev.bota.sdk.internal.core.EncryptedUploadV2AuthorizationIdentity = {
+    val decodeEncryptedUploadV2Authorization: (ByteArray, dev.bota.sdk.EncryptedUploadV2Capabilities) -> dev.bota.sdk.internal.core.EncryptedUploadV2AuthorizationIdentity = { _, _ ->
         error("v2 authorization decoder unavailable")
     },
     val listEncryptedUploadV2Catalog: suspend (String, ULong) -> List<dev.bota.sdk.EncryptedUploadV2Recording> = { _, _ ->
@@ -219,7 +219,7 @@ internal class DeviceRuntime(
                 val firmwareBlob = FileFirmwareBlobHost().also { closeActions += it::close }
                 val mapper = CoreModelMapper().also { closeActions += it::close }
                 val connection = DeviceConnectionRegistry()
-                val encryptedMaterial = EncryptedUploadV2MaterialRegistry()
+                val encryptedMaterial = EncryptedUploadV2MaterialRegistry(mapper::encryptedUploadV2ManifestLength)
                 val encryptedCheckpoint = EncryptedUploadV2CheckpointStore(
                     AtomicFileJournalStore(File(root, "encrypted-upload-v2/checkpoints")),
                 )

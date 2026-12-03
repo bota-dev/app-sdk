@@ -16,7 +16,7 @@ import {
   UPLOAD_CONTEXT_V2_CHARACTERISTIC,
   BOTA_STORAGE_SERVICE,
   DEVICE_INFORMATION_SERVICE,
-  ENCRYPTED_UPLOAD_V2_CAPABILITY_CHARACTERISTIC,
+  readUploadCapability,
   RECORDING_LIST_CHARACTERISTIC,
   SERIAL_NUMBER_CHARACTERISTIC,
   TRANSFER_CONTROL_CHARACTERISTIC,
@@ -525,7 +525,7 @@ export class RecordingManager {
     let materialOwnedHere = true
     try {
       throwIfAborted(signal, 'transfer_recording')
-      validateEncryptedUploadV2Material(material, capability.decoded)
+      validateEncryptedUploadV2Material(this.core, material, capability.decoded, providerContext.recording)
       const state: PersistedEncryptedUploadV2State = {
         schemaVersion: 1,
         operationId,
@@ -645,19 +645,7 @@ export class RecordingManager {
     try {
       throwIfAborted(signal, 'transfer_recording')
       if (material.replacesSessionId !== undefined) {
-        validateEncryptedUploadV2Material(material, capability.decoded)
-        const identity = this.core.decodeUploadAuthorizationIdentity(material.authorization)
-        const policy = { legacy_allowed: 0, v2_preferred: 1, v2_required: 2 }[material.policy]
-        if (identity.profile !== 3 || identity.storageFormat !== state.recording.storageFormat ||
-          identity.policy !== policy || !(identity.channels & 1) || (identity.flags & ~0xf) !== 0 ||
-          (identity.flags & 9) !== 9 || identity.uploadSessionId !== material.uploadSessionId ||
-          identity.ownerRevision !== material.ownerRevision || identity.recordingUuid !== state.recording.uuid ||
-          identity.recordingGeneration !== state.recording.generation ||
-          identity.minimumCiphertextLength !== state.recording.ciphertextLength ||
-          identity.maximumCiphertextLength !== state.recording.ciphertextLength ||
-          hex(identity.ciphertextSha256) !== hex(state.recording.ciphertextSha256)) {
-          throw new BotaSDKError('resume_rejected', 'transfer_recording')
-        }
+        validateEncryptedUploadV2Material(this.core, material, capability.decoded, state.recording)
         if (!storage.replaceEncryptedUploadV2Operation || material.replacesSessionId !== state.uploadSessionId ||
           material.uploadSessionId === state.uploadSessionId || material.ownerRevision <= state.ownerRevision ||
           material.recordingId !== state.recordingId || material.materialId !== state.materialId ||
@@ -674,7 +662,7 @@ export class RecordingManager {
         state = replacement
         journal = restarted
       }
-      validateEncryptedUploadV2Material(material, capability.decoded, state)
+      validateEncryptedUploadV2Material(this.core, material, capability.decoded, state.recording, state)
       materialOwnedHere = false
       return await this.runEncryptedUploadV2(
         journal,
@@ -728,6 +716,7 @@ export class RecordingManager {
       }
       host = new EncryptedUploadV2Host({
         core: this.core,
+        capabilities,
         transport: this.transport,
         device: connection.device,
         storage,
@@ -897,15 +886,7 @@ export class RecordingManager {
     decoded: import('./models.ts').EncryptedUploadV2Capabilities
     nonce: Uint8Array
   }> {
-    const raw = await awaitWithSignal(
-      this.transport.read(
-        connection.device,
-        BOTA_STORAGE_SERVICE,
-        ENCRYPTED_UPLOAD_V2_CAPABILITY_CHARACTERISTIC,
-      ),
-      runtimeSignal,
-      'transfer_recording',
-    )
+    const raw = await this.readUploadCapability(connection.device, runtimeSignal)
     const decoded = this.core.decodeEncryptedUploadV2Capabilities(raw)
     await this.refreshUploadContext(connection, decoded, runtimeSignal)
     const nonce = await awaitWithSignal(this.transport.read(connection.device, BOTA_AUTH_SERVICE, AUTH_NONCE_CHARACTERISTIC), runtimeSignal, 'transfer_recording')
@@ -919,21 +900,19 @@ export class RecordingManager {
     }
   }
 
+  private async readUploadCapability(device: BrowserDeviceHandle, signal: AbortSignal): Promise<Uint8Array> {
+    return readUploadCapability((service, characteristic) => awaitWithSignal(
+      this.transport.read(device, service, characteristic), signal, 'transfer_recording',
+    ))
+  }
+
   private async readOptionalV2Capability(
     device: BrowserDeviceHandle,
     signal: AbortSignal,
   ): Promise<import('./models.ts').EncryptedUploadV2Capabilities | null> {
     let raw: Uint8Array
     try {
-      raw = await awaitWithSignal(
-        this.transport.read(
-          device,
-          BOTA_STORAGE_SERVICE,
-          ENCRYPTED_UPLOAD_V2_CAPABILITY_CHARACTERISTIC,
-        ),
-        signal,
-        'transfer_recording',
-      )
+      raw = await this.readUploadCapability(device, signal)
     } catch (error) {
       if (
         error instanceof BrowserTransportError
@@ -1649,8 +1628,10 @@ function negotiatedEncryptedUploadV2Bounds(
 }
 
 function validateEncryptedUploadV2Material(
+  core: CoreBridge,
   material: EncryptedUploadV2Material,
   capabilities: import('./models.ts').EncryptedUploadV2Capabilities,
+  recording: PersistedEncryptedUploadV2State['recording'],
   expected?: PersistedEncryptedUploadV2State,
 ): void {
   validateProviderIdentifier(material.materialId)
@@ -1663,7 +1644,7 @@ function validateEncryptedUploadV2Material(
       && material.policy !== 'v2_preferred'
       && material.policy !== 'v2_required')
     || !(material.authorization instanceof Uint8Array)
-    || material.authorization.byteLength !== 408
+    || !core.admittedManifestLength(material.authorization, capabilities)
     || material.authorization.byteLength > capabilities.maximumSignedBlobBytes
     || typeof material.stagingRequest !== 'function'
     || typeof material.submitManifest !== 'function'
@@ -1671,6 +1652,23 @@ function validateEncryptedUploadV2Material(
     || typeof material.completionReceipt !== 'function'
     || typeof material.cancel !== 'function'
   ) throw new BotaSDKError('upload_failed', 'upload')
+  const identity = core.decodeUploadAuthorizationIdentity(material.authorization)
+  const generic = (identity.flags & 0x10) !== 0
+  const replacement = material.replacesSessionId !== undefined
+  if (generic || replacement) {
+    const policy = { legacy_allowed: 0, v2_preferred: 1, v2_required: 2 }[material.policy]
+    if (identity.profile !== 3 || identity.storageFormat !== recording.storageFormat ||
+      identity.policy !== policy || !(identity.channels & 1) || (identity.flags & ~0x1f) !== 0 ||
+      (generic && !(capabilities.flags & 0x400)) || !(identity.flags & 1) ||
+      (replacement && !(identity.flags & 8)) || identity.uploadSessionId !== material.uploadSessionId ||
+      identity.ownerRevision !== material.ownerRevision || identity.recordingUuid !== recording.uuid ||
+      identity.recordingGeneration !== recording.generation ||
+      identity.minimumCiphertextLength !== recording.ciphertextLength ||
+      identity.maximumCiphertextLength !== recording.ciphertextLength ||
+      hex(identity.ciphertextSha256) !== hex(recording.ciphertextSha256)) {
+      throw new BotaSDKError(replacement ? 'resume_rejected' : 'integrity_failed', 'transfer_recording')
+    }
+  }
   if (
     expected
     && (

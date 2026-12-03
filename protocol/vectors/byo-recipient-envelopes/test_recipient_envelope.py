@@ -1,7 +1,9 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
 import unittest
 
 from cryptography.exceptions import InvalidSignature
@@ -38,6 +40,22 @@ class RecipientEnvelopeTests(unittest.TestCase):
         cls.audio = bytes.fromhex(cases["storage-partial-block"]["inputHex"])
         cls.expected_hash = normalized["plaintextSha256Hex"]
         cls.profiles = (*CURVES, RSA_PROFILE)
+
+    def check_relay(self, grant, manifest):
+        """Exercise the shipping Rust bridge using the same signed pair the recipient opens."""
+        trace = Path(__file__).resolve().parents[3] / "target" / "debug" / "js-trace"
+        requests = [
+            ("decodeUploadAuthorizationIdentity", {"bytes": list(grant)}),
+            ("validateEncryptedUploadV2Manifest", {"authorization": list(grant), "manifest": list(manifest)}),
+        ]
+        lines = [json.dumps({"version": 1, "action": "codec", "codec": name, "input": value})
+                 for name, value in requests]
+        result = subprocess.run([trace], input="\n".join(lines) + "\n", text=True,
+                                capture_output=True, check=True, timeout=30)
+        identity, pair = map(json.loads, result.stdout.splitlines())
+        self.assertTrue(identity["ok"])
+        self.assertEqual(bytes(identity["result"]["ciphertextSha256"]), manifest[276:308])
+        self.assertTrue(pair["ok"] and pair["result"])
 
     def check_audio(self, file_key):
         # This canonical storage fixture has one complete frame at offset 128.
@@ -82,6 +100,8 @@ class RecipientEnvelopeTests(unittest.TestCase):
                 manifest = unsigned + manifest_tag(self.file_key, unsigned)
                 def open_pair(grant, document):
                     return open_manifest_file_key(profile, key, self.signer.public_key(), grant, document)
+                if os.environ.get("BOTA_TEST_RECIPIENT_RELAY") == "1":
+                    self.check_relay(auth, manifest)
                 self.check_audio(open_pair(auth, manifest))
                 for offset in (10, 18, 26, 52, 228, 404, len(manifest) - 1):
                     changed = bytearray(manifest)

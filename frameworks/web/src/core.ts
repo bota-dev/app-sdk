@@ -665,6 +665,8 @@ export interface CoreBridge {
   encodeUploadContextBegin(attemptId: number): Uint8Array
   decodeUploadContextSnapshot(value: Uint8Array): { state: number; attemptId: number; result: number; payload: Uint8Array }
   validateUploadContextDocument(kind: 3 | 4, value: Uint8Array): void
+  admittedManifestLength(value: Uint8Array, capabilities: import('./models.ts').EncryptedUploadV2Capabilities): number
+  validateRecipientMaterial(authorization: Uint8Array, manifest: Uint8Array, receipt?: Uint8Array): boolean
   decodeUploadAuthorizationIdentity(value: Uint8Array): {
     profile: number; storageFormat: number; policy: number; channels: number; flags: number
     ownerRevision: number; recordingGeneration: number

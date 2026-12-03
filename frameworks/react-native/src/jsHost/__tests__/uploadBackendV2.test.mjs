@@ -687,3 +687,53 @@ test('a 404 from nonce recovery never triggers the missing-status fallback', asy
     assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
+
+test('managed relay preserves each extended grant, capabilities and manifest and refuses undersized devices', async () => {
+  for (const [authLength, manifestLength, ...suite] of [
+    [441, 613, 16, 1, 3, 2], [473, 645, 17, 2, 3, 2], [670, 692, 0, 0, 0, 3],
+  ]) {
+    const raw = Buffer.from('010218007f0f000000040004640004000800000004000000', 'hex');
+    raw.writeUInt16LE(authLength, 8);
+    raw.writeUInt16LE(manifestLength, 10);
+    const grant = Buffer.alloc(authLength);
+    grant.write('BOTAAUT2'); grant[8] = 2; grant.writeUInt16LE(authLength, 10); grant[30] = 17;
+    const document = Buffer.alloc(manifestLength);
+    document.write('BOTAMNF2'); document[8] = 2; document.writeUInt16LE(manifestLength, 10);
+    [20, 22, 24, 28].forEach((offset, i) => {
+      grant.writeUInt16LE(suite[i], offset); document.writeUInt16LE(suite[i], offset - 2);
+    });
+    hash(grant).copy(document, 228);
+    const proof = { ...evidence, manifest_length: manifestLength, manifest_sha256: [...hash(document)] };
+    const handler = (url, request) => {
+      if (url.endsWith('/sessions')) {
+        assert.equal(JSON.parse(request.body).capabilities_base64, raw.toString('base64'));
+        return response(url, 201, session({ authorization_base64: grant.toString('base64'), authorization_sha256: hex(grant) }));
+      }
+      if (url.endsWith('/manifest')) {
+        assert.equal(JSON.parse(request.body).manifest_base64, document.toString('base64'));
+        return response(url, 202, {});
+      }
+      return baseHandler(url, request);
+    };
+    const prepare = f => f.backend.prepare(JSON.stringify(input('upload-1', {
+      capability: { rawValueHex: raw.toString('hex'), flags: 0xf7f },
+    })));
+    const f = fixture(handler);
+    try {
+      await prepare(f);
+      const material = f.materials.get('upload-1');
+      assert.deepEqual(Buffer.from(await material.authorization(f.context())), grant);
+      f.core.codec('validateEncryptedUploadV2Manifest', { authorization: [...grant], manifest: [...document] });
+      const altered = Buffer.from(document); altered[228] ^= 1;
+      assert.throws(() => f.core.codec('validateEncryptedUploadV2Manifest', { authorization: [...grant], manifest: [...altered] }));
+      await material.submitManifest(document, proof, f.context());
+      assert.ok(f.calls.some(call => call.url.endsWith('/manifest')));
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+    raw.writeUInt16LE(manifestLength - 1, 10);
+    const limited = fixture(handler);
+    try {
+      await assert.rejects(prepare(limited));
+      assert.equal(limited.materials.size, 0);
+    } finally { await limited.backend.dispose(); limited.core.dispose?.(); }
+  }
+});

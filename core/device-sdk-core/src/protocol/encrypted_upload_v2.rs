@@ -256,6 +256,13 @@ pub fn decode_encrypted_upload_v2_capabilities(
     let flags = cursor.u32_le(protocol::ENCRYPTED_UPLOAD_V2_CAPABILITY_FLAGS_OFFSET)?;
     let known_flags = protocol::ENCRYPTED_UPLOAD_V2_CAP_KNOWN_MASK;
     require_known_bits(flags, known_flags, "capability flags")?;
+    if flags & protocol::ENCRYPTED_UPLOAD_V2_CAP_RECIPIENT_PROFILES != 0
+        && flags & protocol::ENCRYPTED_UPLOAD_V2_CAP_GENERIC_TARGET == 0
+    {
+        return Err(invalid_decode(
+            "recipient profiles require generic target support",
+        ));
+    }
     require_zero(
         cursor.slice(
             protocol::ENCRYPTED_UPLOAD_V2_CAPABILITY_RESERVED_OFFSET,
@@ -1212,11 +1219,11 @@ fn decode_manifest_chunk<'a>(
     )?;
     let total_manifest_length =
         cursor.u16_le(protocol::ENCRYPTED_UPLOAD_V2_MANIFEST_CHUNK_TOTAL_MANIFEST_LENGTH_OFFSET)?;
-    require_declared_length(
-        usize::from(total_manifest_length),
-        protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH,
-        "manifest total length",
-    )?;
+    if super::OrdinaryRecipientProfile::for_manifest_length(usize::from(total_manifest_length))
+        .is_none()
+    {
+        return Err(invalid_decode("unsupported manifest total length"));
+    }
     let chunk_offset =
         cursor.u16_le(protocol::ENCRYPTED_UPLOAD_V2_MANIFEST_CHUNK_CHUNK_OFFSET_OFFSET)?;
     let chunk_length = usize::from(
@@ -1674,7 +1681,11 @@ fn encode_window_ack(value: &WindowAckV2) -> Result<Vec<u8>, DeviceSdkError> {
 }
 
 fn encode_manifest_chunk(value: &ManifestChunkV2<'_>) -> Result<Vec<u8>, DeviceSdkError> {
-    if usize::from(value.total_manifest_length) != protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH {
+    if super::OrdinaryRecipientProfile::for_manifest_length(usize::from(
+        value.total_manifest_length,
+    ))
+    .is_none()
+    {
         return Err(invalid_encode("manifest total length is not canonical"));
     }
     if value.chunk.is_empty() {
@@ -1905,6 +1916,11 @@ fn decode_blob_prefix(cursor: &Cursor<'_>) -> Result<(u8, u32), DeviceSdkError> 
 
 fn validate_blob_length(kind: u8, total: u16, operation: Operation) -> Result<(), DeviceSdkError> {
     let limit = signed_document_limit(kind, operation)?;
+    if kind == protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_AUTHORIZATION
+        && super::OrdinaryRecipientProfile::for_authorization_length(usize::from(total)).is_some()
+    {
+        return Ok(());
+    }
     if kind == protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND
         && (1..=limit).contains(&usize::from(total))
     {
@@ -1921,9 +1937,9 @@ fn validate_blob_length(kind: u8, total: u16, operation: Operation) -> Result<()
 
 fn signed_document_limit(kind: u8, operation: Operation) -> Result<usize, DeviceSdkError> {
     match kind {
-        protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_AUTHORIZATION => {
-            Ok(protocol::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH)
-        }
+        protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_AUTHORIZATION => Ok(usize::from(
+            protocol::ENCRYPTED_UPLOAD_V2_RSA2048_AUTH_BYTES,
+        )),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_RECEIPT => {
             Ok(protocol::COMPLETION_RECEIPT_V2_FIXED_LENGTH)
         }

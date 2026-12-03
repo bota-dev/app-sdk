@@ -286,7 +286,7 @@ fn context_documents_and_signed_blob_kinds_remain_opaque_and_bounded() {
 #[test]
 fn capabilities_distinguish_readiness_admission_and_expired_recovery() {
     let engine = Engine::new();
-    for flags in [0, 0x7f, 0x17f, 0x37f, 0x3ff] {
+    for flags in [0, 0x7f, 0x17f, 0x37f, 0x3ff, 0xf7f] {
         assert!(
             engine
                 .call(packet(0x520, capabilities(flags)), false)
@@ -327,6 +327,8 @@ fn authorization_identity_extraction_is_typed_not_a_trust_decision() {
     bytes[..8].copy_from_slice(b"BOTAAUT2");
     bytes[8..12].copy_from_slice(&[2, 0, 152, 1]);
     bytes[13..17].copy_from_slice(&[3, 3, 2, 1]);
+    bytes[20..26].copy_from_slice(&[32, 0, 1, 0, 3, 0]);
+    bytes[28] = 1;
     bytes[30..32].copy_from_slice(&8_u16.to_le_bytes());
     bytes[32..36].copy_from_slice(&3_u32.to_le_bytes());
     bytes[40..44].copy_from_slice(&7_u32.to_le_bytes());
@@ -534,7 +536,7 @@ fn all_new_codecs_reject_missing_extra_duplicate_and_mistyped_inputs() {
     let mut trailing = snapshot(3, 0, &[]);
     trailing.push(0);
     assert!(engine.call(packet(0x529, trailing), false).is_err());
-    for bit in 11..32 {
+    for bit in 12..32 {
         assert!(
             engine
                 .call(packet(0x520, capabilities(0x37f | (1 << bit))), false)
@@ -616,5 +618,36 @@ fn context_blob_data_commit_abort_result_share_the_existing_wire_codec() {
                 )
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn native_profile_admission_checks_both_limits_and_returns_exact_manifest_length() {
+    let engine = Engine::new();
+    let mut auth = vec![0; 441];
+    auth[..8].copy_from_slice(b"BOTAAUT2");
+    auth[8] = 2;
+    auth[10..12].copy_from_slice(&441u16.to_le_bytes());
+    auth[20..26].copy_from_slice(&[16, 0, 1, 0, 3, 0]);
+    auth[28] = 2;
+    auth[30] = 17;
+    auth[345..377].fill(42);
+    let request = |flags, signed, manifest| {
+        packet(0x52b, auth.clone())
+            .with_u64(137, flags)
+            .with_u64(138, signed)
+            .with_u64(139, manifest)
+    };
+    let result = engine.call(request(0xc00, 441, 613), false).unwrap();
+    assert_eq!(get(&result, 168).value, 613);
+    assert_eq!(get(&result, 144).bytes, vec![42; 32]);
+    for args in [
+        request(0x400, 441, 613),
+        request(0xc00, 440, 613),
+        request(0xc00, 441, 612),
+        packet(0x52b, auth.clone()).with_u64(137, 0xc00),
+        request(0xc00, 441, 613).with_bytes(33, vec![0; 580]),
+    ] {
+        assert!(engine.call(args, false).is_err());
     }
 }

@@ -62,7 +62,10 @@ enum UploadValidation {
     return value
   }
   static func document(_ base64: String?, hash: String? = nil, size: Int) throws -> Data {
-    guard let base64, let data = Data(base64Encoded: base64), data.count == size,
+    try document(base64, hash: hash, sizes: size...size)
+  }
+  static func document(_ base64: String?, hash: String?, sizes: ClosedRange<Int>) throws -> Data {
+    guard let base64, let data = Data(base64Encoded: base64), sizes.contains(data.count),
           data.base64EncodedString() == base64,
           hash == nil || self.hash(data) == hash else { throw UploadFailure.invalidDocument }
     return data

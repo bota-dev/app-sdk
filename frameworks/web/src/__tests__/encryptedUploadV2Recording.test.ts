@@ -6,6 +6,7 @@ import type { CoreBridge } from '../core.ts'
 import { DeviceManager } from '../deviceManager.ts'
 import {
   BOTA_AUTH_SERVICE,
+  BOTA_UPLOAD_EXTENSIONS_SERVICE, EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC,
   AUTH_NONCE_CHARACTERISTIC,
   BOTA_STORAGE_SERVICE,
   ENCRYPTED_UPLOAD_V2_CAPABILITY_CHARACTERISTIC,
@@ -242,18 +243,58 @@ test('explicit v2 sync sends the complete ciphertext, persists receipt evidence,
   }
 })
 
-async function checkWholeFileUpload(method: 'PUT' | 'POST') {
+test('extended recipient profiles cross the complete Web relay with their exact lengths', async (t) => {
+  for (const profile of [[441, 613, 16, 1, 3, 2], [473, 645, 17, 2, 3, 2], [670, 692, 0, 0, 0, 3]] as const) {
+    await t.test(String(profile[1]), () => checkWholeFileUpload('POST', profile))
+  }
+})
+
+async function checkWholeFileUpload(method: 'PUT' | 'POST', profile?: readonly [number, number, number, number, number, number]) {
   const harness = await createHarness()
-  const authorization = bytes(
+  let authorization = bytes(
     (await vector('authorization-development')).inputHex,
   )
   const receipt = bytes((await vector('completion-receipt')).inputHex)
-  const deliveredReceipt = receipt.slice()
+  const capability = CAPABILITY.slice()
   if (method === 'POST') authorization[30]! |= 0x10
   const ciphertext = bytes((await vector('storage-partial-block')).inputHex)
-  const manifest = bytes((await vector('manifest-hpke')).inputHex)
+  let manifest = bytes((await vector('manifest-hpke')).inputHex)
+  if (profile) {
+    // Relay shape fixture. Firmware performs the cryptographic checks.
+    const [authLength, manifestLength, ...suite] = profile
+    const grant = new Uint8Array(authLength)
+    grant.set(authorization.slice(0, 152))
+    grant.set(authorization.slice(184), authLength - 224)
+    authorization = grant
+    const extended = new Uint8Array(manifestLength)
+    extended.set(manifest.slice(0, 404))
+    manifest = extended
+    u16(grant, 10, authLength)
+    u16(manifest, 10, manifestLength)
+    for (const [i, offset] of [20, 22, 24, 28].entries()) {
+      u16(grant, offset, suite[i]!)
+      u16(manifest, offset - 2, suite[i]!)
+    }
+    manifest.set(sha256(harness.core, grant), 228)
+  }
+  if (method === 'POST') {
+    u32(capability, 4, profile ? 0xc7f : 0x47f)
+    harness.transport.setRead(BOTA_UPLOAD_EXTENSIONS_SERVICE, EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC, capability)
+    receipt[12] = authorization[12]!
+    receipt[13] = 2
+    receipt.set(sha256(harness.core, Uint8Array.from([
+      ...new TextEncoder().encode('bota/enc-v2/target-completion/v1'),
+      ...authorization.slice(-128, -96), ...sha256(harness.core, manifest), ...CIPHERTEXT_SHA256,
+    ])), 208)
+    for (const offset of [13, 48, 144, 208]) {
+      const changed = receipt.slice()
+      changed[offset] = changed[offset]! ^ 1
+      assert.equal(harness.core.validateRecipientMaterial(authorization, manifest, changed), false)
+    }
+  }
+  const deliveredReceipt = receipt.slice()
   assert.equal(ciphertext.byteLength, 330)
-  assert.equal(manifest.byteLength, 580)
+  assert.equal(manifest.byteLength, profile?.[1] ?? 580)
   const manifestSha256 = sha256(harness.core, manifest)
   const receiptSha256 = sha256(harness.core, receipt)
   const authorizationSha256 = sha256(harness.core, authorization)
@@ -329,10 +370,10 @@ async function checkWholeFileUpload(method: 'PUT' | 'POST') {
   assert.equal(harness.provider.encryptedUploadV2Prepared.length, 1)
   const context = harness.provider.encryptedUploadV2Prepared[0]
   assert.ok(context)
-  assert.deepEqual(context.capability.rawValue, CAPABILITY)
-  assert.deepEqual(context.capability.sha256, sha256(harness.core, CAPABILITY))
+  assert.deepEqual(context.capability.rawValue, capability)
+  assert.deepEqual(context.capability.sha256, sha256(harness.core, capability))
   assert.deepEqual(context.capability.decoded, {
-    flags: 127,
+    flags: profile ? 0xc7f : method === 'POST' ? 0x47f : 127,
     maximumSignedBlobBytes: 1024,
     maximumManifestBytes: 1024,
     maximumDataPayloadBytes: 244,
@@ -348,7 +389,7 @@ async function checkWholeFileUpload(method: 'PUT' | 'POST') {
   assert.ok(callbackEvidence.every((evidence) =>
     evidence.ciphertextLength === 330n
       && equalBytes(evidence.ciphertextSha256, CIPHERTEXT_SHA256)
-      && evidence.manifestLength === 580
+      && evidence.manifestLength === manifest.length
       && equalBytes(evidence.manifestSha256, manifestSha256)
       && evidence.blockCount === 1
   ))
@@ -1465,6 +1506,7 @@ function installSuccessfulDeviceFlow(
             manifestChunk(
               transportSessionId,
               offset,
+              manifest.byteLength,
               manifest.slice(offset, offset + 76),
               manifestSha256,
             ),
@@ -1530,6 +1572,7 @@ function installRecoveryDeviceFlow(
             manifestChunk(
               transportSessionId,
               offset,
+              manifest.byteLength,
               manifest.slice(offset, offset + 76),
               manifestSha256,
             ),
@@ -1790,11 +1833,12 @@ function windowEnd(
 function manifestChunk(
   transportSessionId: bigint,
   offset: number,
+  total: number,
   chunk: Uint8Array,
   digest: Uint8Array,
 ): Uint8Array {
   const frame = commonFrame(0x43, 52 + chunk.byteLength, transportSessionId)
-  u16(frame, 12, 580)
+  u16(frame, 12, total)
   u16(frame, 14, offset)
   u16(frame, 16, chunk.byteLength)
   frame.set(digest, 20)

@@ -802,6 +802,22 @@ class NativeUploadTest {
     } finally { h.directory.deleteRecursively() }
   }
 
+  @Test fun extendedDocumentsRemainOpaqueAcrossResumeAndSubmit() = runBlocking {
+    val h = harness()
+    try {
+      val auth = ByteArray(670).also { it[30] = 17 }
+      h.response = { session("staging").put("authorization_base64", encoded(auth)).put("authorization_sha256", digest(auth)) }
+      val result = h.adapter(now).prepare(resumed().toString())
+      val material = BotaDeviceSDKEncryptedUploadV2Materials.remove(result["materialRegistrationId"] as String)!!
+      assertTrue(auth.contentEquals(material.authorization))
+      val bytes = ByteArray(692) { 5 }
+      val evidence = EncryptedUploadV2TransferEvidence(1024u, hex(ciphertextHash), 692u, hex(digest(bytes)), 1u)
+      h.response = { JSONObject() }
+      material.submitManifest(bytes, evidence)
+      assertEquals(encoded(bytes), h.requests.last().body!!.getString("manifest_base64"))
+    } finally { h.directory.deleteRecursively() }
+  }
+
   @Test fun manifestReplayAllowsPutOnlyForExplicitMissingAndPersistsAcceptedIdentity() = runBlocking {
     val h = harness()
     try {

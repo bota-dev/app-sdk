@@ -953,11 +953,36 @@ final class CoreModelMapper: @unchecked Sendable {
         }
     }
 
+    private func authorizationFields(
+        _ data: Data, capabilities: EncryptedUploadV2Capabilities?, manifest: Data?
+    ) throws -> PacketFields {
+        var fields: [CoreField] = [.bytes(id: 30, value: data)]
+        if let capabilities {
+            fields.append(.unsigned(id: 137, value: UInt64(capabilities.flags)))
+            fields.append(.unsigned(id: 138, value: UInt64(capabilities.maximumSignedBlobBytes)))
+            fields.append(.unsigned(id: 139, value: UInt64(capabilities.maximumManifestBytes)))
+        }
+        if let manifest { fields.append(.bytes(id: 33, value: manifest)) }
+        do {
+            return PacketFields(try client.protocolDecode(Self.protocolPacket(kind: 0x052b, fields: fields)).fields)
+        } catch let error as CoreError {
+            throw BotaSDKError(error)
+        }
+    }
+
+    func encryptedUploadV2ManifestLength(
+        _ data: Data, capabilities: EncryptedUploadV2Capabilities? = nil, manifest: Data? = nil
+    ) throws -> Int {
+        Int(try authorizationFields(data, capabilities: capabilities, manifest: manifest).requiredUInt16(168))
+    }
+
     func validateEncryptedUploadV2Selection(
         material: EncryptedUploadV2Material, recording: EncryptedUploadV2Recording,
         capability: EncryptedUploadV2CapabilitySnapshot, checkpoint: EncryptedUploadV2Checkpoint?
     ) throws {
-        let auth = try decode(0x052b, material.authorization.prefix(408))
+        let bytes = material.authorization
+        let auth = try authorizationFields(bytes.count == 864 ? bytes.prefix(408) : bytes,
+                                           capabilities: capability.capabilities, manifest: nil)
         let flags = try auth.requiredUInt16(69)
         let replacement = flags & 8 != 0
         _ = try client.protocolDecode(Self.protocolPacket(kind: 0x052c, fields: [
@@ -970,7 +995,8 @@ final class CoreModelMapper: @unchecked Sendable {
               try auth.requiredUInt8(154) == 3, recording.storageFormat == 3,
               try auth.requiredUInt8(147) == recording.storageFormat,
               try auth.requiredUInt8(167) == policy,
-              try auth.requiredUInt8(201) & 1 != 0, flags & ~0xf == 0, flags & 1 != 0,
+              try auth.requiredUInt8(201) & 1 != 0, flags & ~0x1f == 0, flags & 1 != 0,
+              flags & 0x10 == 0 || (!recording.markersRequired && capability.capabilities.flags & 0x400 != 0),
               try auth.requiredBytes(132) == Self.bytes(of: material.uploadSessionID),
               try auth.requiredText(13).lowercased() == recording.uuid.lowercased(),
               try auth.requiredUInt32(129) == recording.generation,

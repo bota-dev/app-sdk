@@ -117,6 +117,8 @@ struct Receipt {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AdmittedDocument {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extended_manifest_length: Option<usize>,
     blob_kind: u8,
     markers_required: bool,
     sha256: [u8; 32],
@@ -193,6 +195,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | "acceptEncryptedUploadV2Confirm"
             | "planEncryptedUploadV2Abort"
             | "initialEncryptedUploadV2ReceiverCheckpoint"
+            | "validateEncryptedUploadV2Manifest"
             | "validateEncryptedUploadV2Authorization"
             | "validateEncryptedUploadV2Receipt"
             | "acceptUploadContextSnapshot"
@@ -228,6 +231,16 @@ pub(crate) fn execute(name: &str, value: Value) -> Result<Vec<u8>, DeviceSdkErro
         "initialEncryptedUploadV2ReceiverCheckpoint" => {
             let _: Empty = input(value)?;
             output(&EncryptedUploadV2ReceiverCheckpoint::initial())
+        }
+        "validateEncryptedUploadV2Manifest" => {
+            #[derive(Deserialize)]
+            struct Pair {
+                authorization: Vec<u8>,
+                manifest: Vec<u8>,
+            }
+            let pair: Pair = input(value)?;
+            OrdinaryRecipientProfile::validate_pair(&pair.authorization, &pair.manifest)?;
+            output(&true)
         }
         "validateEncryptedUploadV2Authorization" => output(&admit_authorization(input(value)?)?),
         "planEncryptedUploadV2MarkerFileRecovery" => {
@@ -618,7 +631,8 @@ fn signed_length(kind: u8, bytes: &[u8], maximum: u16) -> Result<(), DeviceSdkEr
 fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceSdkError> {
     let request = &input.request;
     v2::validate_request(request)?;
-    let markers_required = input.bytes.len() != wire::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH;
+    let markers_required =
+        OrdinaryRecipientProfile::for_authorization_length(input.bytes.len()).is_none();
     let blob_kind = if markers_required {
         wire::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_AUTHORIZATION
     } else {
@@ -629,7 +643,16 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
         &input.bytes,
         request.capabilities.maximum_signed_blob_bytes,
     )?;
-    let ordinary = &input.bytes[..wire::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH];
+    let ordinary = if markers_required {
+        &input.bytes[..wire::UPLOAD_AUTHORIZATION_V2_FIXED_LENGTH]
+    } else {
+        &input.bytes[..]
+    };
+    let recipient = OrdinaryRecipientProfile::from_authorization(ordinary)?;
+    identity(
+        recipient.supported_by(request.capabilities),
+        "recipient profile exceeds negotiated capabilities",
+    )?;
     let auth = decode_encrypted_upload_v2_authorization_identity(ordinary)?;
     let replacement = auth.flags & 8 != 0;
     validate_encrypted_upload_v2_capabilities_admission(request.capabilities, replacement)?;
@@ -701,6 +724,7 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
         )?;
     }
     Ok(AdmittedDocument {
+        extended_manifest_length: recipient.extended().then_some(recipient.manifest_length),
         blob_kind,
         markers_required,
         sha256: Sha256::digest(ordinary).into(),
@@ -744,17 +768,16 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
             checkpoint: None,
             markers_required: Some(input.markers_required),
         })?;
-        decode_encrypted_upload_v2_authorization_identity(&input.authorization[..408])?.flags
-            & wire::ENCRYPTED_UPLOAD_V2_AUTH_GENERIC_TARGET
-            != 0
+        !input.markers_required
+            && decode_encrypted_upload_v2_authorization_identity(&input.authorization)?.flags
+                & wire::ENCRYPTED_UPLOAD_V2_AUTH_GENERIC_TARGET
+                != 0
     };
     if generic {
-        identity(
-            !input.markers_required
-                && input.manifest.len() == wire::UPLOAD_MANIFEST_V2_FIXED_LENGTH,
-            "generic target receipt requires the exact ordinary manifest",
-        )?;
-        let offset = wire::UPLOAD_AUTHORIZATION_V2_STAGING_OBJECT_DIGEST_OFFSET;
+        let profile =
+            OrdinaryRecipientProfile::validate_pair(&input.authorization, &input.manifest)?;
+        let offset =
+            wire::UPLOAD_AUTHORIZATION_V2_STAGING_OBJECT_DIGEST_OFFSET + profile.digest_shift();
         let mut digest = Sha256::new();
         digest.update(b"bota/enc-v2/target-completion/v1");
         digest.update(&input.authorization[offset..offset + 32]);
@@ -801,6 +824,7 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
         )?;
     }
     Ok(AdmittedDocument {
+        extended_manifest_length: None,
         blob_kind,
         markers_required: input.markers_required,
         sha256: Sha256::digest(ordinary).into(),
@@ -1378,6 +1402,71 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn ordinary_recipient_profiles_bind_negotiated_limits_and_shifted_digests() {
+        for (auth_len, manifest_len, tuple) in [
+            (441usize, 613usize, [16u16, 1, 3, 2]),
+            (473, 645, [17, 2, 3, 2]),
+            (670, 692, [0, 0, 0, 3]),
+        ] {
+            let mut authorization = vector("authorization-development");
+            let auth = decode_encrypted_upload_v2_authorization_identity(&authorization).unwrap();
+            let mut request = request();
+            request.recording = RecordingUuid::from_bytes(auth.recording_uuid);
+            request.upload_session_uuid = auth.upload_session_uuid;
+            request.ciphertext_length = auth.minimum_ciphertext_length;
+            request.ciphertext_sha256 = auth.ciphertext_sha256;
+            request.selection.policy = match auth.policy {
+                0 => UploadSecurityPolicy::LegacyAllowed,
+                1 => UploadSecurityPolicy::V2Preferred,
+                _ => UploadSecurityPolicy::V2Required,
+            };
+            request.capabilities.flags |= 0xc00;
+            request.capabilities.maximum_signed_blob_bytes = auth_len as u16;
+            request.capabilities.maximum_manifest_bytes = manifest_len as u16;
+            authorization.splice(152..184, vec![4; auth_len - 376]);
+            authorization[10..12].copy_from_slice(&(auth_len as u16).to_le_bytes());
+            authorization[30] |= 0x10;
+            let mut manifest = vec![0u8; manifest_len];
+            manifest[..8].copy_from_slice(b"BOTAMNF2");
+            manifest[8] = 2;
+            manifest[10..12].copy_from_slice(&(manifest_len as u16).to_le_bytes());
+            for (offset, v) in [20, 22, 24, 28].into_iter().zip(tuple) {
+                authorization[offset..offset + 2].copy_from_slice(&v.to_le_bytes());
+                manifest[offset - 2..offset].copy_from_slice(&v.to_le_bytes());
+            }
+            manifest[228..260].copy_from_slice(&Sha256::digest(&authorization));
+            let mut receipt = vector("completion-receipt");
+            receipt[13] = 2;
+            let mut h = Sha256::new();
+            h.update(b"bota/enc-v2/target-completion/v1");
+            h.update(&authorization[auth_len - 128..auth_len - 96]);
+            h.update(Sha256::digest(&manifest));
+            h.update(request.ciphertext_sha256);
+            receipt[208..240].copy_from_slice(&h.finalize());
+            let payload = object!({"request":value(&request),"bytes":receipt,"markersRequired":false,
+                "authorization":authorization,"manifest":manifest});
+            call("validateEncryptedUploadV2Receipt", payload.clone()).unwrap();
+            for (field, value) in [
+                ("flags", request.capabilities.flags & !0x800),
+                ("maximum_signed_blob_bytes", auth_len as u32 - 1),
+                ("maximum_manifest_bytes", manifest_len as u32 - 1),
+            ] {
+                let mut bad = payload.clone();
+                bad["request"]["capabilities"][field] = object!(value);
+                assert!(call("validateEncryptedUploadV2Receipt", bad).is_err());
+            }
+            for (field, index) in [
+                ("authorization", 28),
+                ("authorization", 30),
+                ("manifest", 26),
+            ] {
+                let mut bad = payload.clone();
+                bad[field][index] = object!(0);
+                assert!(call("validateEncryptedUploadV2Receipt", bad).is_err());
+            }
+        }
     }
     #[test]
     fn generic_receipt_requires_capability_exact_authorization_and_manifest() {

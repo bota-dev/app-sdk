@@ -657,8 +657,10 @@ impl EncryptedUploadV2BatchCoordinator {
             {
                 if evidence.ciphertext_length != self.request.ciphertext_length
                     || evidence.ciphertext_sha256 != self.request.ciphertext_sha256
-                    || usize::from(evidence.manifest_length)
-                        != protocol::UPLOAD_MANIFEST_V2_FIXED_LENGTH
+                    || !crate::protocol::OrdinaryRecipientProfile::for_manifest_length(usize::from(
+                        evidence.manifest_length,
+                    ))
+                    .is_some_and(|profile| profile.supported_by(self.request.capabilities))
                     || evidence.block_count == 0
                 {
                     return Ok(self.fail(
