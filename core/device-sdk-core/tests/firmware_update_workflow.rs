@@ -100,7 +100,14 @@ fn complete_download(
     size_bytes: u32,
 ) -> (RequestId, Vec<EffectRequest>) {
     let downloading = start_with_checkpoint(engine, size_bytes, None);
-    let download_request = request_id(&downloading, |effect| {
+    finish_pending_download(engine, &downloading)
+}
+
+fn finish_pending_download(
+    engine: &mut WorkflowEngine,
+    downloading: &[EffectRequest],
+) -> (RequestId, Vec<EffectRequest>) {
+    let download_request = request_id(downloading, |effect| {
         matches!(
             effect,
             Effect::Network(NetworkEffect::Download {
@@ -125,7 +132,14 @@ fn reach_first_chunk(
     size_bytes: u32,
 ) -> (RequestId, Vec<EffectRequest>) {
     let (_, subscribing) = complete_download(engine, size_bytes);
-    let subscription_request = request_id(&subscribing, |effect| {
+    start_device_transfer(engine, &subscribing)
+}
+
+fn start_device_transfer(
+    engine: &mut WorkflowEngine,
+    subscribing: &[EffectRequest],
+) -> (RequestId, Vec<EffectRequest>) {
+    let subscription_request = request_id(subscribing, |effect| {
         matches!(
             effect,
             Effect::Ble(BleEffect::Subscribe { characteristic_uuid, .. })
@@ -719,6 +733,14 @@ fn retry_downloads_current_blob_before_ble_and_reconnect_only_resumes_readback()
             request.effect,
             Effect::Ble(BleEffect::Subscribe { .. } | BleEffect::Write { .. })
         )));
+        if phase != CheckpointPhase::Reconnecting {
+            let (_, subscribing) = finish_pending_download(&mut engine, &effects);
+            let (_, reading) = start_device_transfer(&mut engine, &subscribing);
+            assert!(reading.iter().any(|request| matches!(
+                request.effect,
+                Effect::FirmwareBlob(FirmwareBlobEffect::ReadChunk { offset: 0, .. })
+            )));
+        }
     }
 }
 
