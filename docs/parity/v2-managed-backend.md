@@ -1,5 +1,9 @@
 # Managed encrypted-v2 backend adapter
 
+For a proposed extension that retains BLE ciphertext when an authorization
+expires, see the [recovery design](../superpowers/specs/2026-12-03-ble-authorization-recovery.md).
+Cross-session checkpoint reuse still requires firmware agreement and testing.
+
 ## Generic target extension (unreleased)
 
 The ordinary managed backend is the only App upload entry. The server pins
