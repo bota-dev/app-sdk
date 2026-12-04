@@ -1,5 +1,11 @@
 # Bota App SDK
 
+The unpublished [recording activity extension](FIRMWARE_PROTOCOL.md#optional-recording-activity-v1-unreleased)
+adds session-matched pause and duration reports to the React Native generated
+runtime. Keep the legacy recording packets and controls unchanged. See the
+[read and notification API](frameworks/react-native/README.md#optional-recording-activity).
+Compatible firmware and physical validation are pending.
+
 Unreleased encrypted token delivery adds an opaque HPKE envelope to existing
 provisioning material and a dedicated credential characteristic. Apps retain the
 same bind/provision/confirm flow. See [contract and evidence](docs/parity/device-token-envelope.md).

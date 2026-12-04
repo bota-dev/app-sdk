@@ -243,3 +243,21 @@ test('generated DEVICE_STATUS retains explicit no-Internet evidence only on conn
   status[14] = 0;
   assert.equal(decode().flags.wifiNoInternet, undefined);
 });
+
+test('optional recording activity v1 decodes separately from both legacy recording frames', () => {
+  const metadata = core.codec('protocolMetadata', {});
+  assert.equal(metadata.CHAR_RECORDING_ACTIVITY, 'B07A0002-0101-1000-8000-00805F9B34FB');
+  const decode = bytes => core.codec('decodeRecordingActivity', { bytes });
+  const id = Array.from({ length: 16 }, (_, i) => i + 1);
+  const paused = [1, 1, 2, 0, ...id, 0x34, 0x12, 0, 0, 7, 0, 0, 0, 42, 0, 0, 0];
+  assert.deepEqual(decode(paused), { version: 1, state: 'paused', pauseSupported: true,
+    recordingUuid: '0102030405060708090a0b0c0d0e0f10', mediaDurationMs: 4660, bindingGeneration: 7, revision: 42 });
+  assert.equal(decode([1, 0, 1, ...paused.slice(3)]).state, 'recording');
+  assert.equal(decode([1, 1, 0, 0, ...Array(20).fill(0), ...paused.slice(24)]).recordingUuid, null);
+  assert.equal(decode([2, ...paused.slice(1)]), null);
+  for (const invalid of [[], paused.slice(0, 31), [...paused, 0], [1, 0, ...paused.slice(2)],
+    [1, 3, ...paused.slice(2)], [1, 1, 3, ...paused.slice(3)], [1, 1, 2, 1, ...paused.slice(4)],
+    [1, 1, 0, ...paused.slice(3)], [...paused.slice(0, 4), ...Array(16).fill(0), ...paused.slice(20)],
+    [...paused.slice(0, 24), 0, 0, 0, 0, ...paused.slice(28)]]) assert.throws(() => decode(invalid));
+  assert.equal(core.codec('decodeRecordingState', { bytes: [1, 0, ...id] }).active, true);
+});

@@ -320,6 +320,8 @@ impl CodecState {
             | "encodeRecordingControlCommand"
             | "decodeRecordingControlResult"
             | "decodeRecordingControlNotification"
+            | "matchRecordingActivity"
+            | "decodeRecordingActivity"
             | "decodeRecordingState"
             | "encodeWiFiGrant"
             | "encodeWiFiCredentials"
@@ -476,6 +478,18 @@ impl CodecState {
                     }
                 }
                 output(&dto::decode_recording_control_result_dto(&request.bytes)?)
+            }
+            "matchRecordingActivity" => {
+                #[derive(Deserialize)]
+                struct Snapshots {
+                    bytes: Vec<u8>,
+                    legacy: Vec<u8>,
+                }
+                let frames = input::<Snapshots>(value)?;
+                output(&match_recording_activity(&frames.bytes, &frames.legacy)?)
+            }
+            "decodeRecordingActivity" => {
+                output(&parse_recording_activity(&input::<Bytes>(value)?.bytes)?)
             }
             "decodeRecordingState" => {
                 let state = parse_recording_state(&input::<Bytes>(value)?.bytes)?;
@@ -1174,6 +1188,7 @@ fn metadata() -> Value {
         CHAR_DEVICE_STATUS,
         CHAR_RECORDING_CONTROL,
         CHAR_RECORDING_STATUS,
+        CHAR_RECORDING_ACTIVITY,
         CHAR_TIME_SYNC,
         CHAR_DEVICE_COMMAND,
         SERVICE_BOTA_REGULATORY,

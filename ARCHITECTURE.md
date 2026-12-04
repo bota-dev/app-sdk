@@ -1,5 +1,12 @@
 # Architecture
 
+The unpublished [recording activity extension](FIRMWARE_PROTOCOL.md#optional-recording-activity-v1-unreleased)
+uses a separate optional GATT characteristic. Shared Rust validates its version,
+capabilities and agreement with the legacy session. The React Native generated
+host owns one monitor per link and queues strict reads through its ordinary
+control lane. Native Codegen and the installed OS port contract are unchanged.
+Firmware support and physical qualification remain pending.
+
 Unreleased encrypted token delivery adds an opaque HPKE envelope to existing
 provisioning material and a dedicated credential characteristic. Apps retain the
 same bind/provision/confirm flow. See [contract and evidence](docs/parity/device-token-envelope.md).

@@ -2286,3 +2286,156 @@ for (const outcome of ['confirmed', 'fresh transfer', 'pairing rejected', 'probe
     assert.doesNotMatch(JSON.stringify(rows), /private native|private bond|C8SU2XXWHI|OTHER00001/);
   });
 }
+
+async function activityFixture(t, mtu = 247) {
+  const f = controlFixture(), watches = [];
+  const id = Array.from({ length: 16 }, (_, i) => i + 1);
+  const report = (state, revision, duration = 1234, generation = 7) => {
+    const bytes = Buffer.alloc(32);
+    bytes.set([1, 1, state, 0]);
+    if (state) { bytes.set(id, 4); bytes.writeUInt32LE(duration, 20); }
+    bytes.writeUInt32LE(generation, 24);
+    bytes.writeUInt32LE(revision, 28);
+    f.values.set(f.metadata.CHAR_RECORDING_ACTIVITY, bytes);
+    f.values.set(f.metadata.CHAR_RECORDING_STATUS, Buffer.from([state ? 1 : 0, 0, ...id]));
+    return bytes;
+  };
+  report(2, 3);
+  f.ports.ble.getMtu = async () => mtu;
+  f.ports.ble.subscribe = async (address, notify, _context, fail) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_ACTIVITY) return { async remove() {} };
+    const watch = { notify, fail, removed: 0 };
+    watches.push(watch);
+    return { async remove() { watch.removed++; } };
+  };
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const runtime = createBotaReactNativeJsRuntime(f.ports);
+  t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+  await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+  const manager = runtime.client.devices;
+  const connect = () => manager.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
+  return { ...f, manager, connect, device: await connect(), report, watches };
+}
+
+test('recording activity requires a fresh matching legacy session and monotone reports', async t => {
+  const f = await activityFixture(t, 23);
+  const read = () => f.manager.getRecordingActivity(f.device);
+  assert.equal(await f.manager.subscribeToRecordingActivity(f.device, assert.fail), null);
+  assert.equal(f.watches.length, 0);
+  assert.equal((await read()).state, 'paused');
+  f.report(2, 3, 2000);
+  assert.equal(await read(), null, 'paused duration cannot advance without a transition');
+  f.report(1, 4, 3000);
+  assert.equal((await read()).mediaDurationMs, 3000);
+  f.report(2, 3);
+  assert.equal(await read(), null);
+  f.report(2, 5, 3200, 8);
+  assert.equal(await read(), null);
+  f.report(2, 5, 3200);
+  f.values.get(f.metadata.CHAR_RECORDING_STATUS)[17] ^= 1;
+  assert.equal(await read(), null);
+  f.report(0, 6);
+  f.values.set(f.metadata.CHAR_RECORDING_STATUS, Buffer.alloc(6));
+  assert.equal(await read(), null, 'a Stop result is not an idle snapshot');
+  f.report(0, 6);
+  assert.equal((await read()).state, 'idle');
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('recording activity negotiates once per connection on PLX 404 and unknown versions, retries transport errors', async t => {
+  const f = await activityFixture(t);
+  const { createBlePlxPort } = loadSource('blePlx.ts');
+  let code = 400, attempts = 0;
+  const port = createBlePlxPort({ async readCharacteristicForDevice() {
+    attempts++; throw Object.assign(new Error('read failed'), { errorCode: code });
+  } });
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, context) => address.characteristicUuid === f.metadata.CHAR_RECORDING_ACTIVITY
+    ? port.read(address, context) : read(address, context);
+  await assert.rejects(f.manager.getRecordingActivity(f.device));
+  code = 404;
+  assert.equal(await f.manager.subscribeToRecordingActivity(f.device, assert.fail), null);
+  assert.equal(await f.manager.getRecordingActivity(f.device), null);
+  assert.equal(attempts, 2);
+  await f.manager.disconnect(f.device);
+  f.ports.ble.read = read;
+  const replacement = await f.connect();
+  await assert.rejects(f.manager.getRecordingActivity(f.device));
+  f.values.set(f.metadata.CHAR_RECORDING_ACTIVITY, Buffer.from([2]));
+  assert.equal(await f.manager.getRecordingActivity(replacement), null);
+  f.report(2, 1);
+  assert.equal(await f.manager.getRecordingActivity(replacement), null);
+  await f.manager.disconnect(replacement);
+  assert.equal((await f.manager.getRecordingActivity(await f.connect())).revision, 1);
+});
+
+test('recording activity notifications refresh both snapshots, respect admission and retire exact subscriptions', async t => {
+  const f = await activityFixture(t);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const events = [];
+  let allowed = true;
+  const subscribe = () => f.manager.subscribeToRecordingActivity(f.device, value => events.push(value?.state ?? null), () => allowed);
+  const first = await subscribe();
+  assert.deepEqual(events, ['paused']);
+  const delayed = f.report(2, 3);
+  f.report(1, 4, 1300);
+  f.watches[0].notify(delayed);
+  await tick();
+  assert.deepEqual(events, ['paused', 'recording']);
+  allowed = false;
+  const reads = f.calls.length;
+  f.watches[0].notify(delayed);
+  await tick();
+  assert.equal(f.calls.length, reads);
+  allowed = true;
+  const second = await subscribe();
+  await first.remove();
+  assert.deepEqual(f.watches.map(w => w.removed), [1, 0]);
+  f.watches[0].notify(delayed);
+  f.report(0, 5);
+  f.watches[1].notify(delayed);
+  await tick();
+  assert.deepEqual(events, ['paused', 'recording', 'recording', 'idle']);
+  f.watches[1].fail(new Error('lost monitor'));
+  await tick();
+  assert.equal(events.at(-1), null);
+  await second.remove();
+  await second.remove();
+  assert.equal(f.watches[1].removed, 1);
+  const third = await subscribe();
+  await f.manager.disconnect(f.device);
+  const count = events.length;
+  await f.connect();
+  f.watches[2].notify(delayed);
+  await tick();
+  assert.equal(events.length, count);
+  await third.remove();
+  assert.equal(f.watches[2].removed, 1);
+});
+
+test('recording activity checks admission again after waiting for the GATT lane', async t => {
+  const f = await activityFixture(t);
+  let allowed = true;
+  const events = [];
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value), () => allowed);
+  const gate = f.gate(), read = f.ports.ble.read;
+  let reads = 0;
+  f.ports.ble.read = async (address, context) => {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_ACTIVITY) {
+      reads++;
+      gate.enter();
+      await gate.pending;
+    }
+    return read(address, context);
+  };
+  const pending = f.manager.getRecordingActivity(f.device);
+  await gate.entered;
+  f.watches[0].notify(f.report(1, 4));
+  allowed = false;
+  gate.release();
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.equal(events.length, 1);
+  await watch.remove();
+});

@@ -1,5 +1,11 @@
 # AGENTS.md
 
+The unpublished [recording activity extension](FIRMWARE_PROTOCOL.md#optional-recording-activity-v1-unreleased)
+adds session-matched pause and duration reports to the React Native generated
+runtime. Keep the legacy recording packets and controls unchanged. See the
+[read and notification API](frameworks/react-native/README.md#optional-recording-activity).
+Compatible firmware and physical validation are pending.
+
 Beta.24 prepares current main BLE security for Demo Android development delivery. Beta.23 is already published and must remain immutable. Regenerate canonical JS, Apple metadata and the complete Flutter inventory; retain independent latest-head approval, exact main CI/inventory and protected publication before Demo registry adoption. See [preflight](release/evidence/2.0.0-beta.24-preflight.md). This synchronized version does not extend the generated-RN security implementation to unmodified Flutter/native facades or claim physical acceptance.
 
 Local WiFi follows the [protocol contract](https://github.com/bota-dev/internal-docs/blob/feat/local-wifi-sync/device/App-Local-WiFi-Protocol-Contract.md) and [SDK integration guide](docs/parity/local-wifi.md).

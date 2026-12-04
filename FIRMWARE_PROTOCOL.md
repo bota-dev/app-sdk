@@ -684,6 +684,52 @@ recording-control results, not marker persistence or upload completion proofs. A
 successful control ATT write alone is not confirmation that capture
 started/stopped.
 
+### Optional recording activity v1 (unreleased)
+
+The control service reserves `B07A0002-0101-1000-8000-00805F9B34FB` for
+`RECORDING_ACTIVITY` (Read, Notify). The SDK negotiates by reading this
+characteristic on an authenticated connection. Its version and capabilities
+are in every snapshot. An absent characteristic or unknown version leaves the
+legacy path available. Retry discovery on a new connection. Keep existing
+handles compatible when updating GATT and invalidate stale discovery caches.
+The reference firmware still needs an implementation and board qualification.
+
+The v1 snapshot is exactly 32 bytes. Use identical layouts for reads and
+notifications. Support a coherent long read across offsets. Send complete
+notifications only with ATT MTU at least 35. On smaller links use reads.
+
+| Offset | Encoding | Meaning |
+| --- | --- | --- |
+| 0 | u8 | Version 1 |
+| 1 | bit mask | Bit 0 indicates pause support. Other bits must be zero in v1. |
+| 2 | u8 | 0 idle, 1 recording, 2 paused. Paused requires bit 0. |
+| 3 | u8 | Reserved zero |
+| 4..19 | 16 bytes | Same recording UUID and byte order as the legacy snapshot. All zero only when idle. |
+| 20..23 | u32LE | Accumulated media milliseconds, excluding pauses. Zero when idle. |
+| 24..27 | u32LE | Positive current backend binding generation |
+| 28..31 | u32LE | Revision ordered within this physical connection |
+
+Increment the revision when state, session or capabilities change. Compare
+u32 revisions modulo 2³². A positive delta below 2³¹ is newer. Reject a delta
+of 2³¹ or more. Notify after the extended and legacy reads agree on start,
+pause, resume and stop. Keep duration monotone within the session and frozen
+while paused. It may advance while recording without a revision change.
+Re-establish a connection after a binding change. Hosts must discard stale
+reports and compare the generation with their selected binding.
+
+While paused, preserve `DEVICE_STATUS.state = RECORDING`, the same UUID and
+legacy `RECORDING_STATUS.active = 1`. Keep the 18-byte snapshot, six-byte
+results, charging bit and existing Start/Stop controls intact. End the legacy
+session only on Stop. This extension grants no BLE Pause or Resume operation.
+Keep Find on its independent `FIND_STATUS` characteristic.
+
+The RN generated runtime treats notifications as refresh hints. It reads the
+extension and the legacy snapshot together, checks activity and UUID in Rust,
+and rejects stale revisions. A missing, malformed or conflicting report gives
+no pause evidence. Re-read on reconnect and refresh periodically while relying
+on a report. Follow the [React Native API](frameworks/react-native/README.md#optional-recording-activity)
+for subscription cleanup and fallback.
+
 ### Signed cloud commands over BLE (command-grant-v1)
 
 A bound device can receive the same queued cloud command from its Wi-Fi/4G heartbeat or from a nearby App over BLE. Both paths carry the same original ES256 compact JWS, command ID, action, parameters and expiry. The transport handles all eligible actions as opaque bytes. The cloud action registry selects the allowed delivery paths. The first BLE actions are `start_recording` and `stop_recording`. Pause, resume and trigger-upload use direct heartbeat. Find, OTA and reset keep their existing protocols. For the cloud endpoints and signed claims, see the [server contract](https://github.com/bota-dev/bota/blob/main/docs/protocols/direct-device-commands-v1.md#app-discovery-and-delivery-of-a-signed-command-command-grant-v1).

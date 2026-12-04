@@ -7,6 +7,38 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Optional recording activity
+
+The unpublished generated JavaScript runtime supports the
+[recording activity v1 extension](../../FIRMWARE_PROTOCOL.md#optional-recording-activity-v1-unreleased).
+Use the exact connected device returned by the manager. A valid snapshot
+includes `state` (idle, recording or paused), `recordingUuid` (32 lowercase
+hex digits or null when idle), `mediaDurationMs`, `pauseSupported`,
+`bindingGeneration`, `revision` and `version`. Compare the binding to the
+selected account and device before use. Keep Stop available during pause.
+The capability does not authorize a BLE Resume command.
+
+```ts
+const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
+const latest = await devices.getRecordingActivity(device)
+// On screen teardown or before replacing the connection
+await watch?.remove()
+```
+
+Each connection supports one activity observer. Subscribing replaces the
+previous observer and reads an initial snapshot after registration. The
+optional synchronous `canRefresh` gate lets the app defer notification reads
+during exclusive work. Refresh explicitly when that work ends. The SDK also
+enforces transport ownership. Reconnect with a new device handle, resubscribe
+and clear old evidence on disconnect. On monitor loss the listener receives
+null. Periodically read to recover missed notifications and expire stale UI.
+
+A null subscription permits read-only polling on small MTUs. Adapters without
+the extension return null. An absent characteristic or unknown version is
+remembered until reconnect. A mismatched legacy session also yields null for
+that read. Malformed frames and transport failures can reject. In all these
+cases use the current legacy state and discard unconfirmed pause information.
+
 ## Generated JavaScript runtime and app OTA updates
 
 Use `deviceDisconnected` to update connection state after a peripheral reboot.
