@@ -19,6 +19,11 @@ tracked separately.
 
 ## Unreleased
 
+- Expose the recorder's direct upload capability in device status. React Native
+  apps can request one device upload for a pending batch and track its progress.
+  An uncertain reply keeps the batch pending to avoid a competing BLE transfer.
+  Rebuild native consumers when upgrading the device status model.
+
 - Decode the device-reported Wi-Fi no-Internet flag for connected networks
   in the Android, Apple, React Native and Web SDKs. Older firmware and
   unverified Internet reachability keep existing Wi-Fi connection behavior.

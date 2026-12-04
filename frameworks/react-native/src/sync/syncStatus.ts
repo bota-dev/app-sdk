@@ -13,19 +13,9 @@
  * canonical surface — every consumer should read `label` / `shortLabel`
  * verbatim rather than re-deriving from `kind`/`channel`.
  *
- * Precedence policy (when multiple signals are true simultaneously):
- *   1. Live recording — if the device is actively recording AND streaming is
- *      enabled, show "Streaming via <channel>" regardless of pending uploads.
- *   2. Actual device transport — if `device.syncActive` is set and a radio
- *      (WiFi / 4G) is up, the label reflects *that* transport, even if the
- *      app initiated the sync via BLE. This matches what bytes are actually
- *      moving and avoids the smart-sync handoff flicker where the app's
- *      "BLE pull" state lags the device's "4G upload" reality.
- *   3. App-driven BLE pull — `appDriving.active` (e.g. the consumer's
- *      `useSyncAllRecordings` global) shows as "Bluetooth syncing N/M".
- *   4. Device claims sync but no radio is up — `'waiting_channel'`, best-guess
- *      channel from `wifiAttempting` / `lteAttempting`.
- *   5. Otherwise — `'idle'`.
+ * Live streaming takes precedence. A batch that has selected a route can
+ * report it directly. Other observers infer a channel only when the device
+ * reports an active sync and exactly one connected radio.
  */
 
 export type SyncKind =
@@ -52,11 +42,13 @@ export type SyncChannel = 'Bluetooth' | 'WiFi' | '4G';
  *   server, merged at the app layer.
  *
  * `bleConnected` — whether the app currently has a live BLE link to this
- *   device. Used to disambiguate `'ble_pull'` from `'4g/wifi_upload'`.
+ *   device. A control connection may coexist with a direct upload.
  */
 export interface SyncStatusInputs {
+  /** The current handoff or transfer observed by the coordinating app. */
+  route?: 'preparing' | 'device' | 'wifi' | 'cellular' | 'ble';
   appDriving: {
-    /** True while the consumer's sync flow is actively pulling via BLE. */
+    /** True while the app is coordinating this device's batch. */
     active: boolean;
     /** 1-indexed current item. Undefined if not tracking per-item progress. */
     currentIndex?: number;
@@ -157,7 +149,7 @@ function progressFraction(currentIndex?: number, total?: number): string {
  * allocations beyond the return value and label strings).
  */
 export function deriveSyncStatus(inputs: SyncStatusInputs): SyncStatus {
-  const { appDriving, device, bleConnected } = inputs;
+  const { appDriving, device } = inputs;
 
   // 1. Live streaming wins — the user is recording right now and bytes are
   //    flowing as they're captured, not from queued files.
@@ -171,73 +163,43 @@ export function deriveSyncStatus(inputs: SyncStatusInputs): SyncStatus {
     };
   }
 
-  // 2. Device says it's syncing AND a radio is up — trust the device's own
-  //    transport. This wins over `appDriving` so smart-sync handoff (BLE
-  //    trigger → device 4G upload) doesn't flicker on the label.
-  if (device.syncActive && device.wifiConnected) {
-    const frac = progressFraction(appDriving.currentIndex, appDriving.total);
-    return {
-      kind: 'wifi_upload',
-      channel: 'WiFi',
-      currentIndex: appDriving.currentIndex,
-      total: appDriving.total,
-      label: `Uploading${frac} via WiFi...`,
-      shortLabel: `WiFi uploading${frac}`,
-    };
-  }
-  if (device.syncActive && device.lteConnected && !bleConnected) {
-    // When BLE is up the app is in control — see rule 3 — so we let
-    // `appDriving` take over if it's active even though LTE is also flagged.
-    const frac = progressFraction(appDriving.currentIndex, appDriving.total);
-    return {
-      kind: 'lte_upload',
-      channel: '4G',
-      currentIndex: appDriving.currentIndex,
-      total: appDriving.total,
-      label: `Uploading${frac} via 4G...`,
-      shortLabel: `4G uploading${frac}`,
-    };
+  const { currentIndex, total } = appDriving;
+  const fraction = progressFraction(currentIndex, total);
+  const route = appDriving.active ? inputs.route : undefined;
+  if (route === 'preparing' && !device.syncActive) {
+    return { kind: 'waiting_channel', label: 'Preparing sync…', shortLabel: 'Preparing sync…' };
   }
 
-  // 3. App-driven BLE pull.
-  if (appDriving.active) {
-    const frac = progressFraction(appDriving.currentIndex, appDriving.total);
+  if (route === 'ble' || (!route && appDriving.active && !device.syncActive)) {
     return {
       kind: 'ble_pull',
       channel: 'Bluetooth',
-      currentIndex: appDriving.currentIndex,
-      total: appDriving.total,
-      label: `Syncing${frac} via Bluetooth...`,
-      shortLabel: `Bluetooth syncing${frac}`,
+      currentIndex,
+      total,
+      label: `Syncing${fraction} via Bluetooth...`,
+      shortLabel: `Bluetooth syncing${fraction}`,
     };
   }
 
-  // 4. Device says it's syncing but no radio is up yet — typically a 4G
-  //    cold-start (PDP attach in progress) or WiFi reconnect.
-  if (device.syncActive) {
-    const guess: SyncChannel | undefined = device.wifiAttempting
-      ? 'WiFi'
-      : device.lteAttempting
-      ? '4G'
-      : undefined;
-    if (guess) {
-      const frac = progressFraction(appDriving.currentIndex, appDriving.total);
-      return {
-        kind: 'waiting_channel',
-        channel: guess,
-        currentIndex: appDriving.currentIndex,
-        total: appDriving.total,
-        label: `Uploading${frac} via ${guess}...`,
-        shortLabel: `${guess} uploading${frac}`,
-      };
-    }
+  if (!route && !device.syncActive) return IDLE;
+
+  // A fresh handoff observation can arrive before the next status notification.
+  // Without one, a dual-radio device cannot identify its uplink from flags alone.
+  const inferChannel = !route || route === 'preparing';
+  if (route === 'wifi' || (inferChannel && device.wifiConnected && !device.lteConnected)) {
+    const label = `Wi-Fi syncing${fraction}`;
+    return { kind: 'wifi_upload', channel: 'WiFi', currentIndex, total, label, shortLabel: label };
+  }
+  if (route === 'cellular' || (inferChannel && device.lteConnected && !device.wifiConnected)) {
     return {
-      kind: 'waiting_channel',
-      label: 'Waiting for upload channel...',
-      shortLabel: 'Waiting for channel',
+      kind: 'lte_upload',
+      channel: '4G',
+      currentIndex,
+      total,
+      label: `Uploading${fraction} via 4G...`,
+      shortLabel: `4G uploading${fraction}`,
     };
   }
-
-  // 5. Idle.
-  return IDLE;
+  const label = `Device syncing${fraction}`;
+  return { kind: 'waiting_channel', currentIndex, total, label, shortLabel: label };
 }

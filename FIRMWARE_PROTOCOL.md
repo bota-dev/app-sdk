@@ -264,7 +264,7 @@ See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 | 2 | Device state | u8 |
 | 3 | Pending recordings | u8 |
 | 4..7 | Last time sync | Unix seconds u32LE |
-| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active: bits0..5 |
+| 8 | Flags | Bits 0–5 report charging, low battery, storage full, Wi-Fi connected, LTE connected and sync active. Bit 6 reports Wi-Fi without Internet. Bit 7 advertises support for the device-direct V2 batch trigger. |
 | 9..10 | Total storage | u16LE MB |
 | 11..12 | Used storage | u16LE MB |
 | 13 | LTE signal quality | u8; 99/255 mean unknown |
@@ -335,6 +335,30 @@ for recovery. A local transport ACK does not authorize deletion.
 `03` on legacy transfer control requests device-direct upload. Its response is
 `03 || result:u8`: 0 accepted, 1 no network, 2 busy, 3 no token. Accepted means
 the device admitted work, not that cloud verification or cleanup finished.
+
+For V2 batches check a fresh `DEVICE_STATUS.flags` at byte 8 before starting
+a **new** device upload. Set bit 7 (`0x80`, `supportsDirectUpload`) only when
+firmware handles `03` for the pending batch, acknowledges the request, excludes
+competing owners, and maintains the active flag and pending count across files.
+Keep this capability independent of connectivity and current activity. Leave
+the bit clear on unsupported firmware. Older SDKs ignore it. The transfer
+capability documents, list entries and trigger frame stay unchanged.
+
+If the bit is absent, preserve the existing V2 App route for idle devices.
+Respect an already active owner on all firmware. A timeout or lost reply
+cannot authorize a competing transfer. Existing explicit legacy triggers
+retain their original contract.
+
+The trigger covers the pending batch. Firmware selects its uplink and keeps
+the recording identity and encryption contract for each entry. Report active
+ownership through `syncActive` and update the pending count as items complete.
+An unsolicited recording list is not a trigger acknowledgment.
+
+React Native callers can use `recordings.handoffDeviceUpload` once to request
+or observe this batch. Progress counts recordings. A drained queue returns
+`completed`. Busy or uncertain ownership returns `preserved`. Only
+`ble_fallback` permits considering a relay after checking the current status,
+remaining catalog and configured network order.
 
 ## Encrypted Upload v2
 

@@ -72,7 +72,7 @@ public enum class WifiRadioStatus {
     Error,
 }
 
-public data class DeviceFlags(
+public data class DeviceFlags @JvmOverloads constructor(
     public val charging: Boolean,
     public val lowBattery: Boolean,
     public val storageFull: Boolean,
@@ -81,6 +81,7 @@ public data class DeviceFlags(
     public val syncActive: Boolean,
     /** False also means the firmware did not verify Internet reachability. */
     public val wifiNoInternet: Boolean = false,
+    public val supportsDirectUpload: Boolean = false,
 )
 
 public data class ModemInfo(

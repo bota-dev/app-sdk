@@ -46,6 +46,7 @@ pub fn parse_device_status(bytes: &[u8]) -> Result<DeviceStatus, DeviceSdkError>
             wifi_connected: flags & protocol::FLAG_WIFI_CONNECTED != 0,
             lte_connected: flags & protocol::FLAG_LTE_CONNECTED != 0,
             sync_active: flags & protocol::FLAG_SYNC_ACTIVE != 0,
+            supports_direct_upload: flags & protocol::FLAG_SUPPORTS_DIRECT_UPLOAD != 0,
             wifi_no_internet: flags & protocol::FLAG_WIFI_NO_INTERNET != 0
                 && flags & protocol::FLAG_WIFI_CONNECTED != 0
                 && wifi_status_raw == Some(protocol::WIFI_RADIO_CONNECTED),
@@ -98,6 +99,21 @@ fn parse_modem_info(bytes: &[u8]) -> Option<ModemInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_upload_requires_an_explicit_status_bit_independent_of_radio_state() {
+        let mut status = [0u8; 14];
+        for flags in 0..=u8::MAX {
+            status[8] = flags;
+            assert_eq!(
+                parse_device_status(&status)
+                    .unwrap()
+                    .flags
+                    .supports_direct_upload,
+                flags & 0x80 != 0
+            );
+        }
+    }
 
     #[test]
     fn wifi_no_internet_requires_a_matching_connected_report() {

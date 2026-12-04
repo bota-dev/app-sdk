@@ -25,6 +25,7 @@ export interface DeviceFlags {
   lteConnected: boolean
   syncActive: boolean
   wifiNoInternet?: boolean
+  supportsDirectUpload?: boolean
 }
 
 export interface ModemInfo {

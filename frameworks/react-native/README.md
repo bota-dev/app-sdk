@@ -19,6 +19,26 @@ device's command result as soon as it is available. Successful commands also
 refresh the recording-state cache. Use `devices.getRecordingState` or subscribe
 to device status when the UI needs the current recording state.
 
+For a new V2 batch, check a fresh `devices.getStatus(device)`. Preserve any
+active transfer. Only opt into device upload when the configured policy allows
+an available direct network and `flags.supportsDirectUpload === true`.
+Older devices and bridges may omit the flag. Keep their existing V2 App route.
+Call `recordings.handoffDeviceUpload(device, onProgress)` once.
+The generated runtime observes active work or sends the batch trigger and
+monitors the result. Progress reports recording counts derived from the
+device queue. Optional radio flags come from the same status read. They can
+help label a single connected radio but cannot distinguish routes when both
+are connected. The device selects its network. Transfers over a device-hosted
+hotspot remain a separate App operation.
+
+- `completed` means the device reports idle with an empty queue. Refresh the
+  catalog and cloud records before marking individual recordings complete.
+- `preserved` means the device may still own the upload. Keep the recordings
+  and refresh status before retrying. A busy reply, lost acknowledgment or
+  interrupted observation can all produce this outcome.
+- `ble_fallback` permits App transfer after checking fresh status and listing
+  the remaining recordings again.
+
 The unpublished [system-connection discovery correction](../../docs/parity/apple-connection-ownership.md#react-native-generated-runtime-system-retrieval)
 lets `createBlePlxPort` query an installed manager's optional `connectedDevices`
 API during scanning. Retrieved candidates still require a normal local connect

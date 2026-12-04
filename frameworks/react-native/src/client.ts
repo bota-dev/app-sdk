@@ -232,6 +232,11 @@ export type BotaRecordingTransferProgress = {
   totalBytes: number;
 };
 
+export type BotaUploadOwnershipProgress = BotaRecordingTransferProgress & {
+  /** Radios reported by the device in the same poll as these counts. */
+  flags?: Pick<DeviceStatus['flags'], 'wifiConnected' | 'wifiNoInternet' | 'lteConnected'>;
+};
+
 export type BotaEncryptedUploadV2Recording = NativeEncryptedUploadV2Recording;
 
 export type BotaEncryptedUploadV2PendingRecording = Omit<BotaEncryptedUploadV2Recording, 'durationMs'> & {
@@ -412,7 +417,7 @@ export type BotaDeviceSDKRecordingClient = {
   observeUploadOwnership(
     device: ConnectedDevice,
     request: BotaUploadOwnershipRequest,
-    onProgress?: (progress: BotaRecordingTransferProgress) => void
+    onProgress?: (progress: BotaUploadOwnershipProgress) => void
   ): Promise<BotaUploadOwnershipResult>;
 };
 
@@ -1434,8 +1439,10 @@ export const createBotaDeviceSDK = (
 
     async observeUploadOwnership(device, request, onProgress) {
       const module = requireNativeModule('observeUploadOwnership');
-      const subscription = module.onUploadOwnershipProgress((progress) => {
-        onProgress?.(mapRecordingProgress(progress));
+      // The generated JS host adds radio flags. Native bridges send counts only.
+      const subscription = module.onUploadOwnershipProgress((progress: NativeRecordingTransferProgress &
+        Pick<BotaUploadOwnershipProgress, 'flags'>) => {
+        onProgress?.({ ...mapRecordingProgress(progress), ...(progress.flags ? { flags: progress.flags } : {}) });
       });
       try {
         return mapUploadOwnershipResult(

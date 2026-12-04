@@ -82,7 +82,7 @@ fn start_with_status(engine: &mut WorkflowEngine, value: Vec<u8>) -> Vec<EffectR
         .unwrap()
 }
 
-fn reach_trigger_response(engine: &mut WorkflowEngine) -> RequestId {
+fn reach_trigger_write(engine: &mut WorkflowEngine) -> (RequestId, RequestId) {
     let subscribing = start_with_status(engine, status(false, 1, true));
     let subscription_request = request_id(&subscribing, |effect| {
         matches!(
@@ -109,6 +109,11 @@ fn reach_trigger_response(engine: &mut WorkflowEngine) -> RequestId {
             }) if characteristic_uuid == CHAR_TRANSFER_CONTROL && payload == &[3]
         )
     });
+    (subscription_request, write_request)
+}
+
+fn reach_trigger_response(engine: &mut WorkflowEngine) -> RequestId {
+    let (subscription_request, write_request) = reach_trigger_write(engine);
     engine
         .dispatch(host(
             write_request,
@@ -289,5 +294,135 @@ fn accepted_trigger_monitors_until_direct_upload_finishes() {
         monitoring
             .iter()
             .any(|request| matches!(request.effect, Effect::Timer(TimerEffect::Schedule { .. })))
+    );
+}
+
+fn trigger_reply(subscription: RequestId, result: u8) -> Event {
+    host(
+        subscription,
+        HostEventKind::Ble(BleEvent::Notification {
+            characteristic_uuid: CHAR_TRANSFER_STATUS.into(),
+            value: vec![3, result],
+        }),
+    )
+}
+
+fn finish_read(
+    engine: &mut WorkflowEngine,
+    effects: &[EffectRequest],
+    pending: u8,
+) -> Vec<EffectRequest> {
+    let read = request_id(effects, |effect| {
+        matches!(effect, Effect::Ble(BleEffect::Read { .. }))
+    });
+    engine
+        .dispatch(host(
+            read,
+            HostEventKind::Ble(BleEvent::ReadCompleted {
+                value: status(false, pending, true),
+            }),
+        ))
+        .unwrap()
+}
+
+fn assert_preserved(effects: &[EffectRequest]) {
+    assert!(!has_fallback(effects));
+    assert!(effects.iter().any(|request| matches!(
+        request.effect,
+        Effect::Notify(WorkflowNotification::DeviceUploadPreserved { .. })
+    )));
+}
+
+#[test]
+fn lost_reply_rechecks_for_fast_completion_but_never_releases_pending_work() {
+    for pending in [0, 1] {
+        let mut engine = WorkflowEngine::default();
+        let (_, write) = reach_trigger_write(&mut engine);
+        let waiting = engine
+            .dispatch(host(write, HostEventKind::Ble(BleEvent::WriteCompleted)))
+            .unwrap();
+        let done = poll_status(&mut engine, &waiting, status(false, pending, true));
+        assert!(!has_fallback(&done));
+        if pending == 0 {
+            assert_eq!(done.len(), 1);
+            assert!(matches!(
+                done[0].effect,
+                Effect::Notify(WorkflowNotification::Completed { .. })
+            ));
+        } else {
+            assert_preserved(&done);
+        }
+    }
+}
+
+#[test]
+fn only_known_refusals_release_fresh_idle_pending_work() {
+    for code in [1, 2, 3, 0xff] {
+        let mut engine = WorkflowEngine::default();
+        let subscription = reach_trigger_response(&mut engine);
+        let checking = engine.dispatch(trigger_reply(subscription, code)).unwrap();
+        let done = finish_read(&mut engine, &checking, 1);
+        if matches!(code, 1 | 3) {
+            assert!(has_fallback(&done));
+        } else {
+            assert_preserved(&done);
+        }
+    }
+}
+
+#[test]
+fn early_acceptance_waits_for_write_and_delayed_activity_before_draining() {
+    let mut engine = WorkflowEngine::default();
+    let (subscription, write) = reach_trigger_write(&mut engine);
+    assert!(
+        engine
+            .dispatch(trigger_reply(subscription, 0))
+            .unwrap()
+            .is_empty()
+    );
+    let waiting = engine
+        .dispatch(host(write, HostEventKind::Ble(BleEvent::WriteCompleted)))
+        .unwrap();
+    let idle = poll_status(&mut engine, &waiting, status(false, 1, true));
+    let active = poll_status(&mut engine, &idle, status(true, 1, true));
+    assert!(active.iter().any(|request| matches!(&request.effect, Effect::Progress(progress) if progress.completed_units == 0 && progress.total_units == 1)));
+    let finishing = poll_status(&mut engine, &active, status(true, 0, true));
+    let done = poll_status(&mut engine, &finishing, status(false, 0, true));
+    assert_eq!(done.len(), 1);
+    assert!(matches!(
+        done[0].effect,
+        Effect::Notify(WorkflowNotification::Completed { .. })
+    ));
+}
+
+#[test]
+fn accepted_but_never_active_preserves_after_bounded_wait() {
+    let mut engine = WorkflowEngine::default();
+    let subscription = reach_trigger_response(&mut engine);
+    let mut effects = engine.dispatch(trigger_reply(subscription, 0)).unwrap();
+    for _ in 0..5 {
+        effects = poll_status(&mut engine, &effects, status(false, 1, true));
+    }
+    assert_preserved(&effects);
+}
+
+#[test]
+fn wifi_without_internet_does_not_trigger_unless_another_direct_link_is_up() {
+    use bota_device_sdk_core::generated::protocol::{
+        FLAG_LTE_CONNECTED, FLAG_WIFI_NO_INTERNET, WIFI_RADIO_CONNECTED,
+    };
+    let mut value = status(false, 1, true);
+    value.push(WIFI_RADIO_CONNECTED);
+    value[8] |= FLAG_WIFI_NO_INTERNET;
+    assert!(has_fallback(&start_with_status(
+        &mut WorkflowEngine::default(),
+        value.clone()
+    )));
+    value[8] |= FLAG_LTE_CONNECTED;
+    let effects = start_with_status(&mut WorkflowEngine::default(), value);
+    assert!(
+        effects
+            .iter()
+            .any(|request| matches!(request.effect, Effect::Ble(BleEffect::Subscribe { .. })))
     );
 }

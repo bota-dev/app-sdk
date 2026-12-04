@@ -189,6 +189,8 @@ export interface JsWorkflowOptions {
   capabilities?: readonly CoreCapability[];
   signal?: AbortSignal;
   onNotification?: (notification: JsValue) => void;
+  /** Observe a read on this workflow before its matching progress is emitted. */
+  onBleRead?: (address: GattAddress, value: readonly number[]) => void;
   onProgress?: (completed: Decimal, total: Decimal) => void;
   /** Application/generation journal must settle before the core receives save acknowledgement. */
   beforeFactoryResetReceipt?: (result: JsValue, context: JsHostContext) => Promise<void>;

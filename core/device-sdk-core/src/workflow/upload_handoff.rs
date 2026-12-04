@@ -6,7 +6,7 @@ use crate::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol::{
         CHAR_DEVICE_STATUS, CHAR_TRANSFER_CONTROL, CHAR_TRANSFER_STATUS, SERVICE_BOTA_CONTROL,
-        SERVICE_BOTA_STORAGE, TRIGGER_UPLOAD_BUSY,
+        SERVICE_BOTA_STORAGE, TRIGGER_UPLOAD_NO_NETWORK, TRIGGER_UPLOAD_NO_TOKEN,
     },
     model::{
         DeviceSerialNumber, DeviceStatus, RecordingUuid, UploadDestinationId, UploadSessionId,
@@ -22,12 +22,16 @@ const TRIGGER_TIMEOUT_ID: u64 = 1;
 const TRIGGER_TIMEOUT_MS: u64 = 5_000;
 const MONITOR_TIMER_ID: u64 = 2;
 const MONITOR_INTERVAL_MS: u64 = 2_000;
+// Admission can precede radio startup. Never hand work to BLE just because
+// the device is still idle during this bounded observation period.
+const START_POLLS: u8 = 5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StatusPurpose {
     Initial,
-    Busy,
-    TriggerFailure,
+    Uncertain,
+    Rejected,
+    Starting(u8),
     Monitor,
 }
 
@@ -50,6 +54,7 @@ pub(crate) struct UploadHandoffWorkflow {
     cancellation_id: CancellationId,
     phase: Phase,
     status_purpose: StatusPurpose,
+    early_response: Option<StatusPurpose>,
     initial_pending: u8,
     status_request_id: Option<RequestId>,
     subscription_request_id: Option<RequestId>,
@@ -75,6 +80,7 @@ impl UploadHandoffWorkflow {
             cancellation_id,
             phase: Phase::ReadingStatus,
             status_purpose: StatusPurpose::Initial,
+            early_response: None,
             initial_pending: 0,
             status_request_id: None,
             subscription_request_id: None,
@@ -138,7 +144,27 @@ impl UploadHandoffWorkflow {
         vec![request]
     }
 
-    fn monitor(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
+    fn after_trigger(
+        &mut self,
+        purpose: StatusPurpose,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
+        let mut effects = self.cancel_timer(context);
+        effects.extend(self.unsubscribe(context));
+        if matches!(purpose, StatusPurpose::Starting(_)) {
+            effects.extend(self.monitor(purpose, context));
+        } else {
+            effects.extend(self.read_status(purpose, context));
+        }
+        effects
+    }
+
+    fn monitor(
+        &mut self,
+        purpose: StatusPurpose,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
+        self.status_purpose = purpose;
         self.schedule_timer(
             MONITOR_TIMER_ID,
             MONITOR_INTERVAL_MS,
@@ -239,50 +265,46 @@ impl UploadHandoffWorkflow {
         status: DeviceStatus,
         context: &mut WorkflowContext<'_>,
     ) -> Vec<EffectRequest> {
+        if self.status_purpose == StatusPurpose::Initial {
+            self.initial_pending = status.pending_recordings;
+        }
+        // An active owner wins even when the last item has left the queue.
+        if status.flags.sync_active {
+            let mut effects = vec![
+                context.request(Effect::Progress(ProgressEffect {
+                    completed_units: u64::from(
+                        self.initial_pending
+                            .saturating_sub(status.pending_recordings),
+                    ),
+                    total_units: u64::from(self.initial_pending),
+                })),
+            ];
+            effects.extend(self.monitor(StatusPurpose::Monitor, context));
+            return effects;
+        }
+        if status.pending_recordings == 0 {
+            return self.complete_direct(context);
+        }
         match self.status_purpose {
             StatusPurpose::Initial => {
-                self.initial_pending = status.pending_recordings;
-                if status.pending_recordings == 0 {
-                    self.complete_direct(context)
-                } else if status.flags.sync_active {
-                    self.monitor(context)
-                } else if status.flags.wifi_connected || status.flags.lte_connected {
+                if (status.flags.wifi_connected && !status.flags.wifi_no_internet)
+                    || status.flags.lte_connected
+                {
                     self.subscribe(context)
                 } else {
                     self.complete_with_fallback(context)
                 }
             }
-            StatusPurpose::Busy => {
-                if status.flags.sync_active {
-                    self.monitor(context)
-                } else {
-                    self.complete_preserved(context)
-                }
+            // Only an explicit refusal or a previously observed owner going
+            // inactive permits BLE to take the remaining recordings.
+            StatusPurpose::Rejected | StatusPurpose::Monitor => {
+                self.complete_with_fallback(context)
             }
-            StatusPurpose::TriggerFailure => {
-                if status.flags.sync_active {
-                    self.monitor(context)
-                } else {
-                    self.complete_with_fallback(context)
-                }
+            StatusPurpose::Starting(left) if left > 1 => {
+                self.monitor(StatusPurpose::Starting(left - 1), context)
             }
-            StatusPurpose::Monitor => {
-                if status.flags.sync_active {
-                    let completed = self
-                        .initial_pending
-                        .saturating_sub(status.pending_recordings);
-                    let progress = context.request(Effect::Progress(ProgressEffect {
-                        completed_units: u64::from(completed),
-                        total_units: u64::from(self.initial_pending),
-                    }));
-                    let mut effects = vec![progress];
-                    effects.extend(self.monitor(context));
-                    effects
-                } else if status.pending_recordings == 0 {
-                    self.complete_direct(context)
-                } else {
-                    self.complete_with_fallback(context)
-                }
+            StatusPurpose::Starting(_) | StatusPurpose::Uncertain => {
+                self.complete_preserved(context)
             }
         }
     }
@@ -329,6 +351,9 @@ impl WorkflowReducer for UploadHandoffWorkflow {
                 if Some(request_id) == self.write_request_id =>
             {
                 self.write_request_id = None;
+                if let Some(purpose) = self.early_response.take() {
+                    return Ok(self.after_trigger(purpose, context));
+                }
                 Ok(self.schedule_timer(
                     TRIGGER_TIMEOUT_ID,
                     TRIGGER_TIMEOUT_MS,
@@ -337,7 +362,7 @@ impl WorkflowReducer for UploadHandoffWorkflow {
                 ))
             }
             (
-                Phase::AwaitingTrigger,
+                Phase::Triggering | Phase::AwaitingTrigger,
                 HostEventKind::Ble(BleEvent::Notification {
                     characteristic_uuid,
                     value,
@@ -348,16 +373,20 @@ impl WorkflowReducer for UploadHandoffWorkflow {
                 let Some(response) = parse_trigger_upload_response(&value)? else {
                     return Ok(Vec::new());
                 };
-                let mut effects = self.cancel_timer(context);
-                effects.extend(self.unsubscribe(context));
-                if response.accepted {
-                    effects.extend(self.monitor(context));
-                } else if response.error_code == Some(TRIGGER_UPLOAD_BUSY) {
-                    effects.extend(self.read_status(StatusPurpose::Busy, context));
-                } else {
-                    effects.extend(self.read_status(StatusPurpose::TriggerFailure, context));
+                let purpose = match response.error_code {
+                    None => StatusPurpose::Starting(START_POLLS),
+                    Some(TRIGGER_UPLOAD_NO_NETWORK | TRIGGER_UPLOAD_NO_TOKEN) => {
+                        StatusPurpose::Rejected
+                    }
+                    _ => StatusPurpose::Uncertain,
+                };
+                // A notification may arrive before the platform resolves the
+                // write. Join that write before scheduling reads or cleanup.
+                if self.phase == Phase::Triggering {
+                    self.early_response.get_or_insert(purpose);
+                    return Ok(Vec::new());
                 }
-                Ok(effects)
+                Ok(self.after_trigger(purpose, context))
             }
             (
                 Phase::AwaitingTrigger,
@@ -367,9 +396,7 @@ impl WorkflowReducer for UploadHandoffWorkflow {
             ) if Some(request_id) == self.timer_request_id => {
                 self.timer_request_id = None;
                 self.timer_id = None;
-                let mut effects = self.unsubscribe(context);
-                effects.extend(self.read_status(StatusPurpose::TriggerFailure, context));
-                Ok(effects)
+                Ok(self.after_trigger(StatusPurpose::Uncertain, context))
             }
             (
                 Phase::WaitingToMonitor,
@@ -379,7 +406,7 @@ impl WorkflowReducer for UploadHandoffWorkflow {
             ) if Some(request_id) == self.timer_request_id => {
                 self.timer_request_id = None;
                 self.timer_id = None;
-                Ok(self.read_status(StatusPurpose::Monitor, context))
+                Ok(self.read_status(self.status_purpose, context))
             }
             (Phase::ReadingStatus, HostEventKind::Ble(BleEvent::Failed { platform_code }))
                 if Some(request_id) == self.status_request_id =>

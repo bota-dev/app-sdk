@@ -117,6 +117,10 @@ pub struct DeviceFlags {
     /// False also covers older firmware and an unverified connection.
     #[serde(default)]
     pub wifi_no_internet: bool,
+    /// The firmware supports the device-owned batch trigger for V2 recordings.
+    /// This is independent of network availability and current ownership.
+    #[serde(default)]
+    pub supports_direct_upload: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
