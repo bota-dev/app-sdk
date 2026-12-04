@@ -9,14 +9,12 @@ Device acceptance and application delivery remain separate.
 
 ## Optional recording activity
 
-The unpublished generated JavaScript runtime supports the
-[recording activity v1 extension](../../FIRMWARE_PROTOCOL.md#optional-recording-activity-v1-unreleased).
-Use the exact connected device returned by the manager. A valid snapshot
-includes `state` (idle, recording or paused), `recordingUuid` (32 lowercase
-hex digits or null when idle), `mediaDurationMs`, `pauseSupported`,
-`bindingGeneration`, `revision` and `version`. Compare the binding to the
-selected account and device before use. Keep Stop available during pause.
-The capability does not authorize a BLE Resume command.
+The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
+from the existing status characteristics. Pass the exact connected handle
+returned by the manager. A result contains only `state` (idle, recording or
+paused), `recordingUuid` (32 lowercase hex digits, null when idle) and
+`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read).
+Keep Stop available while paused. No BLE Pause or Resume command is added.
 
 ```ts
 const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
@@ -25,19 +23,21 @@ const latest = await devices.getRecordingActivity(device)
 await watch?.remove()
 ```
 
-Each connection supports one activity observer. Subscribing replaces the
-previous observer and reads an initial snapshot after registration. The
-optional synchronous `canRefresh` gate lets the app defer notification reads
-during exclusive work. Refresh explicitly when that work ends. The SDK also
-enforces transport ownership. Reconnect with a new device handle, resubscribe
-and clear old evidence on disconnect. On monitor loss the listener receives
-null. Periodically read to recover missed notifications and expire stale UI.
+There is one activity observer per connection. Subscribing replaces it and
+reads the initial snapshot. Legacy recording observers and Start/Stop share
+the underlying monitor. A six-byte command result never changes the activity
+display. An 18- or 22-byte notification triggers a fresh session check, even
+at ATT MTU 23. The synchronous `canRefresh` gate can suspend notification
+reads during exclusive work. Refresh explicitly afterwards.
 
-A null subscription permits read-only polling on small MTUs. Adapters without
-the extension return null. An absent characteristic or unknown version is
-remembered until reconnect. A mismatched legacy session also yields null for
-that read. Malformed frames and transport failures can reject. In all these
-cases use the current legacy state and discard unconfirmed pause information.
+Discard stale results on a link, binding or account change. Reconnect with a
+new handle and resubscribe. The listener receives null after monitor loss.
+An inconsistent session yields null. Transport or malformed status reads can
+reject. Refresh periodically to recover missed transitions. Keep the current
+device status available when duration is unknown. Adapters without these
+optional methods return null. Native platform and Flutter enum updates require
+matching rebuilt native libraries. This combined read API is currently
+implemented by the generated RN runtime.
 
 ## Generated JavaScript runtime and app OTA updates
 

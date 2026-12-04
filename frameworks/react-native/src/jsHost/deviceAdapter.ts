@@ -456,7 +456,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       const refresh = async (current: () => boolean) => {
         if (!current() || !allowed()) return null;
         return queueControl('readRecordingActivity', [physical], async context =>
-          current() && allowed() ? owner.execute('readRecordingActivity', [physical], context) : null);
+          current() && allowed() ? owner.execute('readRecordingActivity', [physical, () => current() && allowed()], context) : null);
       };
       return await queueControl('subscribeToRecordingActivity', [physical], context =>
         allowed() ? owner.execute('subscribeToRecordingActivity', [physical, listener, refresh, allowed], context) : Promise.resolve(null)

@@ -68,8 +68,11 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['bindingGeneration', 'number | undefined'],
     ...['keyBase64', 'requestId', 'authNonce', 'serialNumber'].map(name => [name, 'string | undefined']),
   ].map(([name, type]) => ({ name, type, optional: true, readonly: false, declarationKinds: ['PropertySignature'] }));
+  // The only widening of a frozen union is the newly allocated wire state 0x08.
+  const expected = structuredClone(baseline.surface);
+  expected.exports.find(entry => entry.name === 'DeviceState').declaredType += ' | "paused"';
   assert.deepEqual(validateCompatibleReactNativeSurface({
-    frozen: baseline.surface,
+    frozen: expected,
     surface: extractReactNativeApi(packageRoot),
     additions,
   }), []);

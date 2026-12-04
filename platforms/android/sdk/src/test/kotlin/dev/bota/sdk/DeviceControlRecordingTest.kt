@@ -25,7 +25,7 @@ class DeviceControlRecordingTest {
             val unrelated = ByteArray(18).apply { this[0] = if (expectedActive) 0 else 1 }
             val matching = ByteArray(18).apply { this[0] = if (expectedActive) 1 else 0 }
             val fixture = RecordingControlRuntimeFixture(
-                notifications = mapOf(BotaBluetoothUUIDs.RecordingStatus to listOf(unrelated, matching)),
+                notifications = mapOf(BotaBluetoothUUIDs.RecordingStatus to listOf(unrelated, matching + ByteArray(4), matching)),
                 recordingStateDecoder = { RecordingState(it[0].toInt() == 1) },
             )
             val controls = DeviceControlManager()

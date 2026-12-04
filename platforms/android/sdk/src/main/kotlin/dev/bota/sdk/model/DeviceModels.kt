@@ -47,6 +47,7 @@ public enum class DeviceState {
     LowBattery,
     StorageFull,
     Error,
+    Paused,
 }
 
 public enum class LteStatus {

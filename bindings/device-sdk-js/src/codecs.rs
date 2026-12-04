@@ -321,7 +321,6 @@ impl CodecState {
             | "decodeRecordingControlResult"
             | "decodeRecordingControlNotification"
             | "matchRecordingActivity"
-            | "decodeRecordingActivity"
             | "decodeRecordingState"
             | "encodeWiFiGrant"
             | "encodeWiFiCredentials"
@@ -471,6 +470,10 @@ impl CodecState {
                 if !matches!(request.action.as_str(), "start" | "stop") {
                     return Err(invalid("invalid recording control action"));
                 }
+                // Only legacy 18-byte state reports can acknowledge a matching action.
+                if request.bytes.len() == 22 {
+                    return output(&Option::<dto::WebResult>::None);
+                }
                 if request.bytes.len() == 18 {
                     let state = parse_recording_state(&request.bytes)?;
                     if request.bytes[0] <= 1 && state.active != (request.action == "start") {
@@ -482,14 +485,16 @@ impl CodecState {
             "matchRecordingActivity" => {
                 #[derive(Deserialize)]
                 struct Snapshots {
-                    bytes: Vec<u8>,
-                    legacy: Vec<u8>,
+                    before: Vec<u8>,
+                    status: Vec<u8>,
+                    after: Vec<u8>,
                 }
                 let frames = input::<Snapshots>(value)?;
-                output(&match_recording_activity(&frames.bytes, &frames.legacy)?)
-            }
-            "decodeRecordingActivity" => {
-                output(&parse_recording_activity(&input::<Bytes>(value)?.bytes)?)
+                output(&match_recording_activity(
+                    &frames.before,
+                    &frames.status,
+                    &frames.after,
+                )?)
             }
             "decodeRecordingState" => {
                 let state = parse_recording_state(&input::<Bytes>(value)?.bytes)?;
@@ -1081,6 +1086,7 @@ fn native_status(status: DeviceStatus) -> Value {
     let state = match status.state {
         DeviceState::Idle => "idle",
         DeviceState::Recording => "recording",
+        DeviceState::Paused => "paused",
         DeviceState::Syncing => "syncing",
         DeviceState::Uploading => "uploading",
         DeviceState::Charging => "charging",
@@ -1188,7 +1194,6 @@ fn metadata() -> Value {
         CHAR_DEVICE_STATUS,
         CHAR_RECORDING_CONTROL,
         CHAR_RECORDING_STATUS,
-        CHAR_RECORDING_ACTIVITY,
         CHAR_TIME_SYNC,
         CHAR_DEVICE_COMMAND,
         SERVICE_BOTA_REGULATORY,

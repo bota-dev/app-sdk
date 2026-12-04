@@ -652,7 +652,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.connectedDevices.get(device.id) === device ? value ?? null : null;
   }
 
-  /** One observer per link. A null handle leaves explicit reads available on small MTUs. */
+  /** One observer per link. A null handle means this adapter has no activity subscription. */
   async subscribeToRecordingActivity(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean):
     Promise<BotaAsyncEventSubscription | null> {
     if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);

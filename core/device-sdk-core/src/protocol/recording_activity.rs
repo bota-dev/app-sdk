@@ -1,87 +1,58 @@
-use super::cursor::Cursor;
-use crate::{
-    error::{DeviceSdkError, ErrorCode, Operation},
-    model::RecordingUuid,
-};
+use super::{parse_device_status, parse_recording_state};
+use crate::{error::DeviceSdkError, model::DeviceState};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingActivity {
-    pub version: u8,
     pub state: &'static str,
     pub recording_uuid: Option<String>,
-    pub media_duration_ms: u32,
-    pub pause_supported: bool,
-    pub binding_generation: u32,
-    pub revision: u32,
+    pub media_duration_ms: Option<u32>,
 }
 
-fn invalid() -> DeviceSdkError {
-    DeviceSdkError::new(ErrorCode::InvalidInput, Operation::Decode, false)
-        .with_detail("invalid recording activity snapshot")
-}
-
-/// An unknown version is optional. A malformed negotiated v1 snapshot is an error.
-pub fn parse_recording_activity(bytes: &[u8]) -> Result<Option<RecordingActivity>, DeviceSdkError> {
-    let cursor = Cursor::new(bytes);
-    let version = cursor.u8(0)?;
-    if version != 1 {
+/// Bracket DEVICE_STATUS with two fresh RECORDING_STATUS reads. A session
+/// transition, malformed snapshot or command result is never pause evidence.
+pub fn match_recording_activity(
+    before: &[u8],
+    status: &[u8],
+    after: &[u8],
+) -> Result<Option<RecordingActivity>, DeviceSdkError> {
+    if !matches!(before.len(), 18 | 22)
+        || before.len() != after.len()
+        || before[..18] != after[..18]
+        || after[0] > 1
+        || after[1] > 1
+    {
         return Ok(None);
     }
-    cursor.require_exact(32)?;
-    let pause_supported = match cursor.u8(1)? {
-        0 => false,
-        1 => true,
-        _ => return Err(invalid()),
+    let first = parse_recording_state(before)?;
+    let last = parse_recording_state(after)?;
+    let state = match parse_device_status(status)?.state {
+        DeviceState::Paused if last.active && first.media_duration_ms == last.media_duration_ms => {
+            "paused"
+        }
+        DeviceState::Recording if last.active => "recording",
+        DeviceState::Paused | DeviceState::Recording | DeviceState::Unknown(_) => return Ok(None),
+        _ if !last.active
+            && after[2..18] == [0; 16]
+            && last.media_duration_ms.unwrap_or(0) == 0 =>
+        {
+            "idle"
+        }
+        _ => return Ok(None),
     };
-    let state = match cursor.u8(2)? {
-        0 => "idle",
-        1 => "recording",
-        2 if pause_supported => "paused",
-        _ => return Err(invalid()),
-    };
-    let id: [u8; 16] = cursor.slice(4, 16)?.try_into().map_err(|_| invalid())?;
-    let media_duration_ms = cursor.u32_le(20)?;
-    let binding_generation = cursor.u32_le(24)?;
-    if cursor.u8(3)? != 0
-        || binding_generation == 0
-        || (state == "idle") != (id == [0; 16])
-        || (state == "idle" && media_duration_ms != 0)
+    if last.active != last.recording_uuid.is_some()
+        || last.media_duration_ms < first.media_duration_ms
     {
-        return Err(invalid());
+        return Ok(None);
     }
     Ok(Some(RecordingActivity {
-        version,
         state,
-        recording_uuid: (state != "idle")
-            .then(|| RecordingUuid::from_bytes(id).to_string().replace('-', "")),
-        media_duration_ms,
-        pause_supported,
-        binding_generation,
-        revision: cursor.u32_le(28)?,
+        recording_uuid: last
+            .recording_uuid
+            .map(|id| id.to_string().replace('-', "")),
+        media_duration_ms: last.media_duration_ms,
     }))
-}
-
-/// A command result, stale UUID or racing transition cannot confirm activity.
-pub fn match_recording_activity(
-    bytes: &[u8],
-    legacy: &[u8],
-) -> Result<Option<RecordingActivity>, DeviceSdkError> {
-    let Some(activity) = parse_recording_activity(bytes)? else {
-        return Ok(None);
-    };
-    if legacy.len() != 18 || legacy[0] > 1 || legacy[1] > 1 {
-        return Ok(None);
-    }
-    let snapshot = super::parse_recording_state(legacy)?;
-    let uuid = snapshot
-        .recording_uuid
-        .map(|id| id.to_string().replace('-', ""));
-    Ok(
-        (snapshot.active == (activity.state != "idle") && uuid == activity.recording_uuid)
-            .then_some(activity),
-    )
 }
 
 #[cfg(test)]
@@ -89,27 +60,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn activity_requires_the_current_legacy_session() {
-        let mut frame = [0; 32];
+    fn pause_requires_a_stable_session_and_accepts_unknown_duration() {
+        let mut status = [0; 14];
+        status[2] = 8;
+        let mut frame = [0; 22];
         frame[0] = 1;
-        frame[1] = 1;
-        frame[24] = 9;
-        let mut legacy = [0; 18];
-        let matched =
-            |frame: &[u8], old: &[u8]| match_recording_activity(frame, old).unwrap().is_some();
-        assert!(matched(&frame, &legacy));
-        assert!(!matched(&frame, &[0; 6]));
-        legacy[0] = 2;
-        assert!(!matched(&frame, &legacy));
-        frame[2] = 2;
-        frame[4] = 1;
-        assert!(!matched(&frame, &legacy));
-        legacy[0] = 1;
-        legacy[2] = 1;
-        assert!(matched(&frame, &legacy));
-        legacy[2] = 2;
-        assert!(!matched(&frame, &legacy));
-        legacy[0] = 0;
-        assert!(!matched(&frame, &legacy));
+        frame[2] = 7;
+        frame[18..].copy_from_slice(&1234_u32.to_le_bytes());
+        let matched = |a: &[u8], b: &[u8]| match_recording_activity(a, &status, b).unwrap();
+        let activity = matched(&frame, &frame).unwrap();
+        assert_eq!(activity.state, "paused");
+        assert_eq!(activity.media_duration_ms, Some(1234));
+        assert_eq!(
+            matched(&frame[..18], &frame[..18])
+                .unwrap()
+                .media_duration_ms,
+            None
+        );
+        for size in [6, 17, 19, 20, 21] {
+            assert!(matched(&frame[..size], &frame[..size]).is_none());
+        }
+        for index in [0, 2, 18] {
+            let mut changed = frame;
+            changed[index] ^= 1;
+            assert!(matched(&frame, &changed).is_none());
+        }
+        status[2] = 1;
+        assert_eq!(
+            match_recording_activity(&frame, &status, &frame)
+                .unwrap()
+                .unwrap()
+                .state,
+            "recording"
+        );
+        status[2] = 0;
+        assert!(
+            match_recording_activity(&frame, &status, &frame)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            match_recording_activity(&[0; 22], &status, &[0; 22])
+                .unwrap()
+                .unwrap()
+                .state,
+            "idle"
+        );
     }
 }

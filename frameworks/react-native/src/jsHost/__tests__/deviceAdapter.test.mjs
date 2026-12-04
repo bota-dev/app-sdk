@@ -2290,20 +2290,20 @@ for (const outcome of ['confirmed', 'fresh transfer', 'pairing rejected', 'probe
 async function activityFixture(t, mtu = 247) {
   const f = controlFixture(), watches = [];
   const id = Array.from({ length: 16 }, (_, i) => i + 1);
-  const report = (state, revision, duration = 1234, generation = 7) => {
-    const bytes = Buffer.alloc(32);
-    bytes.set([1, 1, state, 0]);
-    if (state) { bytes.set(id, 4); bytes.writeUInt32LE(duration, 20); }
-    bytes.writeUInt32LE(generation, 24);
-    bytes.writeUInt32LE(revision, 28);
-    f.values.set(f.metadata.CHAR_RECORDING_ACTIVITY, bytes);
-    f.values.set(f.metadata.CHAR_RECORDING_STATUS, Buffer.from([state ? 1 : 0, 0, ...id]));
+  const report = (state, duration = 1234, size = 22) => {
+    const bytes = Buffer.alloc(size);
+    if (state) {
+      bytes.set([1, 0, ...id]);
+      if (size === 22) bytes.writeUInt32LE(duration, 18);
+    }
+    f.values.set(f.metadata.CHAR_DEVICE_STATUS, Buffer.from([80, 0, state, ...Array(11).fill(0)]));
+    f.values.set(f.metadata.CHAR_RECORDING_STATUS, bytes);
     return bytes;
   };
-  report(2, 3);
+  report(8);
   f.ports.ble.getMtu = async () => mtu;
   f.ports.ble.subscribe = async (address, notify, _context, fail) => {
-    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_ACTIVITY) return { async remove() {} };
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_STATUS) return { async remove() {} };
     const watch = { notify, fail, removed: 0 };
     watches.push(watch);
     return { async remove() { watch.removed++; } };
@@ -2317,56 +2317,76 @@ async function activityFixture(t, mtu = 247) {
   return { ...f, manager, connect, device: await connect(), report, watches };
 }
 
-test('recording activity requires a fresh matching legacy session and monotone reports', async t => {
-  const f = await activityFixture(t, 23);
+test('recording activity accepts legacy snapshots and rejects mixed sessions and regressing time', async t => {
+  const f = await activityFixture(t);
   const read = () => f.manager.getRecordingActivity(f.device);
-  assert.equal(await f.manager.subscribeToRecordingActivity(f.device, assert.fail), null);
-  assert.equal(f.watches.length, 0);
   assert.equal((await read()).state, 'paused');
-  f.report(2, 3, 2000);
-  assert.equal(await read(), null, 'paused duration cannot advance without a transition');
-  f.report(1, 4, 3000);
+  f.report(1, 3000);
   assert.equal((await read()).mediaDurationMs, 3000);
-  f.report(2, 3);
+  f.report(8, 2999);
   assert.equal(await read(), null);
-  f.report(2, 5, 3200, 8);
-  assert.equal(await read(), null);
-  f.report(2, 5, 3200);
-  f.values.get(f.metadata.CHAR_RECORDING_STATUS)[17] ^= 1;
-  assert.equal(await read(), null);
-  f.report(0, 6);
+  f.report(1, 0, 18);
+  assert.equal((await read()).mediaDurationMs, null);
   f.values.set(f.metadata.CHAR_RECORDING_STATUS, Buffer.alloc(6));
   assert.equal(await read(), null, 'a Stop result is not an idle snapshot');
-  f.report(0, 6);
+  f.report(0);
   assert.equal((await read()).state, 'idle');
+  f.report(8);
+  const raw = f.ports.ble.read;
+  f.ports.ble.read = async (address, context) => {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_STATUS) f.values.get(f.metadata.CHAR_RECORDING_STATUS)[17] ^= 1;
+    return raw(address, context);
+  };
+  assert.equal(await read(), null);
   assert.deepEqual(writesBeyondTimeSync(f), []);
 });
 
-test('recording activity negotiates once per connection on PLX 404 and unknown versions, retries transport errors', async t => {
+test('recording activity shares the legacy monitor at MTU 23 and rereads duration on an 18-byte hint', async t => {
+  const f = await activityFixture(t, 23);
+  const states = [], events = [];
+  const legacy = await f.manager.subscribeToRecordingState(f.device, state => states.push(state));
+  const current = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  assert.equal(f.watches.length, 1);
+  f.watches[0].notify(Buffer.alloc(6));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.length, 0);
+  assert.equal(events.length, 1);
+  f.watches[0].notify(f.report(1, 5555).subarray(0, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.at(-1).active, true);
+  assert.equal(events.at(-1).mediaDurationMs, 5555);
+  legacy();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.watches[0].removed, 0);
+  f.watches[0].notify(f.report(8, 6000).subarray(0, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).state, 'paused');
+  await current.remove();
+  assert.equal(f.watches[0].removed, 1);
+});
+
+test('recording activity shares Start and Stop results without allowing a 22-byte snapshot to settle either', async t => {
   const f = await activityFixture(t);
-  const { createBlePlxPort } = loadSource('blePlx.ts');
-  let code = 400, attempts = 0;
-  const port = createBlePlxPort({ async readCharacteristicForDevice() {
-    attempts++; throw Object.assign(new Error('read failed'), { errorCode: code });
-  } });
-  const read = f.ports.ble.read;
-  f.ports.ble.read = (address, context) => address.characteristicUuid === f.metadata.CHAR_RECORDING_ACTIVITY
-    ? port.read(address, context) : read(address, context);
-  await assert.rejects(f.manager.getRecordingActivity(f.device));
-  code = 404;
-  assert.equal(await f.manager.subscribeToRecordingActivity(f.device, assert.fail), null);
-  assert.equal(await f.manager.getRecordingActivity(f.device), null);
-  assert.equal(attempts, 2);
-  await f.manager.disconnect(f.device);
-  f.ports.ble.read = read;
-  const replacement = await f.connect();
-  await assert.rejects(f.manager.getRecordingActivity(f.device));
-  f.values.set(f.metadata.CHAR_RECORDING_ACTIVITY, Buffer.from([2]));
-  assert.equal(await f.manager.getRecordingActivity(replacement), null);
-  f.report(2, 1);
-  assert.equal(await f.manager.getRecordingActivity(replacement), null);
-  await f.manager.disconnect(replacement);
-  assert.equal((await f.manager.getRecordingActivity(await f.connect())).revision, 1);
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, () => {});
+  const write = f.ports.ble.write;
+  let active = true;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_CONTROL) return;
+    assert.equal(f.watches.length, 1);
+    f.watches[0].notify(f.report(active ? 1 : 0, 1500));
+    f.watches[0].notify(Buffer.from([0, 0, 0, 0, 0, 4]));
+  };
+  const grant = Buffer.from([1]).toString('base64');
+  for (active of [true, false]) {
+    const result = active ? await f.manager.requestStartRecording(f.device, grant)
+      : await f.manager.requestStopRecording(f.device, grant);
+    assert.equal(result.success, false);
+    assert.equal(result.error, 'invalid_grant');
+    assert.equal(f.watches[0].removed, 0);
+  }
+  await watch.remove();
+  assert.equal(f.watches[0].removed, 1);
 });
 
 test('recording activity notifications refresh both snapshots, respect admission and retire exact subscriptions', async t => {
@@ -2377,8 +2397,8 @@ test('recording activity notifications refresh both snapshots, respect admission
   const subscribe = () => f.manager.subscribeToRecordingActivity(f.device, value => events.push(value?.state ?? null), () => allowed);
   const first = await subscribe();
   assert.deepEqual(events, ['paused']);
-  const delayed = f.report(2, 3);
-  f.report(1, 4, 1300);
+  const delayed = f.report(8);
+  f.report(1, 1300);
   f.watches[0].notify(delayed);
   await tick();
   assert.deepEqual(events, ['paused', 'recording']);
@@ -2392,7 +2412,7 @@ test('recording activity notifications refresh both snapshots, respect admission
   await first.remove();
   assert.deepEqual(f.watches.map(w => w.removed), [1, 0]);
   f.watches[0].notify(delayed);
-  f.report(0, 5);
+  f.report(0);
   f.watches[1].notify(delayed);
   await tick();
   assert.deepEqual(events, ['paused', 'recording', 'recording', 'idle']);
@@ -2421,7 +2441,7 @@ test('recording activity checks admission again after waiting for the GATT lane'
   const gate = f.gate(), read = f.ports.ble.read;
   let reads = 0;
   f.ports.ble.read = async (address, context) => {
-    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_ACTIVITY) {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_STATUS) {
       reads++;
       gate.enter();
       await gate.pending;
@@ -2430,12 +2450,12 @@ test('recording activity checks admission again after waiting for the GATT lane'
   };
   const pending = f.manager.getRecordingActivity(f.device);
   await gate.entered;
-  f.watches[0].notify(f.report(1, 4));
+  f.watches[0].notify(f.report(1, 1300));
   allowed = false;
   gate.release();
   await pending;
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reads, 1);
+  assert.equal(reads, 2);
   assert.equal(events.length, 1);
   await watch.remove();
 });

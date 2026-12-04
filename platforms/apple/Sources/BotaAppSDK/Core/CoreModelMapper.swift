@@ -1083,6 +1083,7 @@ final class CoreModelMapper: @unchecked Sendable {
         case 5: return .known(.lowBattery)
         case 6: return .known(.storageFull)
         case 7: return .known(.error)
+        case 8: return .known(.paused)
         default: return .unknown(UInt64(raw))
         }
     }
