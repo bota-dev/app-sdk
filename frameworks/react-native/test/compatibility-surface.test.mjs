@@ -25,8 +25,8 @@ const maintenance = JSON.parse(readFileSync(resolve(workspaceRoot,
 
 test('preserves all 80 frozen exports plus exact maintenance and completion-recovery additions', () => {
   assert.equal(maintenance.frozenSurfaceDigest, baseline.surfaceDigest);
-  // Keep the historical source inventory immutable; these optional fields belong
-  // to the current facade's completion-only retry contract.
+  // Keep the historical source inventory immutable; enumerate the current
+  // facade's supported additions separately.
   const additions = structuredClone(maintenance.additions);
   additions.members.DeviceManager.push({ name: 'pauseAutoReconnect', optional: false,
     readonly: false, declarationKinds: ['MethodDeclaration'], type: '() => Promise<void>' });
@@ -52,6 +52,10 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   }];
   const optionalBoolean = name => ({ name, optional: true, readonly: false,
     declarationKinds: ['PropertySignature'], type: 'boolean | undefined' });
+  additions.members.DeviceFlags = [
+    ...(additions.members.DeviceFlags ?? []),
+    optionalBoolean('wifiNoInternet'),
+  ];
   additions.members.UploadInfo.push(optionalBoolean('reuploadRequired'));
   additions.members.UploadTask.push(optionalBoolean('completionPending'));
   additions.exports.find(value => value.name === 'UploadRecoveryContext').members.push(optionalBoolean('completionPending'));

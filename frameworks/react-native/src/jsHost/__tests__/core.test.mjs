@@ -230,3 +230,16 @@ test('generated workflow diagnostics retain fixed reasons and reject arbitrary n
     assert(!JSON.stringify(value).includes('private'));
   }
 });
+
+test('generated DEVICE_STATUS retains explicit no-Internet evidence only on connected Wi-Fi', () => {
+  const status = Array(17).fill(0);
+  const decode = () => core.codec('decodeDeviceStatus', { bytes: status });
+  status[14] = 3;
+  status[8] = 0x08;
+  assert.equal(decode().flags.wifiNoInternet, undefined);
+  status[8] = 0x48;
+  assert.equal(decode().flags.wifiNoInternet, true);
+  assert.equal(decode().flags.wifiConnected, true);
+  status[14] = 0;
+  assert.equal(decode().flags.wifiNoInternet, undefined);
+});

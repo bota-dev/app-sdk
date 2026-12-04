@@ -47,6 +47,7 @@ export interface DeviceFlags {
   wifiConnected: boolean;
   lteConnected: boolean;
   syncActive: boolean;
+  wifiNoInternet?: boolean;
 }
 
 /**

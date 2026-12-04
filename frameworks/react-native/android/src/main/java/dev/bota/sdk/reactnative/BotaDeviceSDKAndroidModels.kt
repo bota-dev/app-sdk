@@ -318,6 +318,7 @@ private fun DeviceFlags.toWritableMap(): WritableMap = Arguments.createMap().app
     putBoolean("wifiConnected", wifiConnected)
     putBoolean("lteConnected", lteConnected)
     putBoolean("syncActive", syncActive)
+    putBoolean("wifiNoInternet", wifiNoInternet)
 }
 
 private fun ModemInfo.toWritableMap(): WritableMap = Arguments.createMap().apply {

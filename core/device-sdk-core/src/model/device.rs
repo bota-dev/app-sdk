@@ -113,6 +113,10 @@ pub struct DeviceFlags {
     pub wifi_connected: bool,
     pub lte_connected: bool,
     pub sync_active: bool,
+    /// The firmware reported no Internet on the current Wi-Fi association.
+    /// False also covers older firmware and an unverified connection.
+    #[serde(default)]
+    pub wifi_no_internet: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

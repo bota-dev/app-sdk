@@ -53,6 +53,7 @@ export type NativeDeviceFlags = {
   wifiConnected: boolean;
   lteConnected: boolean;
   syncActive: boolean;
+  wifiNoInternet?: boolean;
 };
 
 export type NativeModemInfo = {
