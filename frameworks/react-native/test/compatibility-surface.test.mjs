@@ -43,6 +43,8 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['applyRegulatoryConfiguration', '(device: ConnectedDevice, document: RegulatoryDelivery) => Promise<RegulatoryReceipt>'],
     ['getFindCapabilities', '(device: ConnectedDevice) => Promise<FindDeviceCapabilities>'],
     ['getFindStatus', '(device: ConnectedDevice) => Promise<FindDeviceStatus>'],
+    ['getRecordingActivity', '(device: ConnectedDevice) => Promise<RecordingActivity | null>'],
+    ['subscribeToRecordingActivity', '(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean) => Promise<BotaAsyncEventSubscription | null>'],
     ['requestFindDevice', '(device: ConnectedDevice, requestId: string, fetchGrant: (nonce: string) => Promise<string>, durationSeconds?: number, binding?: FindBindingProvider) => Promise<FindDeviceStatus>'],
     ['requestStopFindDevice', '(device: ConnectedDevice, requestId: string, fetchGrant: (nonce: string) => Promise<string>, binding?: FindBindingProvider) => Promise<FindDeviceStatus>'],
   ]) additions.members.DeviceManager.push({name, type, optional: false, readonly: false, declarationKinds: ['MethodDeclaration']});
