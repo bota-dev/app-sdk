@@ -147,6 +147,20 @@ test('RecordingManager keeps a successful upload completed when device confirm f
   );
 });
 
+test('handoff preserves uncertain ownership and accepts count-only progress on retry', async () => {
+  const fake = createFakeClient();
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new RecordingManager();
+  await manager.initialize();
+  const observe = fake.client.recordings.observeUploadOwnership;
+  fake.client.recordings.observeUploadOwnership = async () => { throw new Error('lost link'); };
+  assert.equal(await manager.handoffDeviceUpload(connectedDevice), 'preserved');
+  fake.client.recordings.observeUploadOwnership = observe;
+  const progress = [];
+  assert.equal(await manager.handoffDeviceUpload(connectedDevice, value => progress.push(value)), 'completed');
+  assert.deepEqual(progress, [{ completed: 0, total: 1 }]);
+});
+
 test('RecordingManager obeys native direct-upload ownership before BLE fallback', async () => {
   const fake = createFakeClient();
   setCompatibilityClientForTesting(fake.client);

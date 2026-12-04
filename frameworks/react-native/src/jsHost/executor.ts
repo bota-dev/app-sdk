@@ -798,7 +798,9 @@ export class BotaJsHostExecutor {
             ...(stage === 'serial_read' ? { serialMatched: decoded === verify!.serial }
               : { installedVersion: diagnosticFirmwareVersion(decoded) }) });
         }
-        await event({ ReadCompleted: { value: Array.from(result) } }); return;
+        const value = Array.from(result);
+        owner.options.onBleRead?.(target, value);
+        await event({ ReadCompleted: { value } }); return;
       }
       case 'Write': {
         await this.gatt(context, async () => {

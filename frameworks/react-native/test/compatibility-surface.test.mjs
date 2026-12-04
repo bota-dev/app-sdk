@@ -28,6 +28,14 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   // Keep the historical source inventory immutable; enumerate the current
   // facade's supported additions separately.
   const additions = structuredClone(maintenance.additions);
+  additions.members.RecordingManager = [...(additions.members.RecordingManager ?? []), {
+    name: 'handoffDeviceUpload', optional: false, readonly: false, declarationKinds: ['MethodDeclaration'],
+    type: '(device: ConnectedDevice, onProgress?: (progress: DeviceUploadHandoffProgress) => void) => Promise<DeviceUploadHandoffOutcome>',
+  }];
+  additions.members.SyncStatusInputs = [...(additions.members.SyncStatusInputs ?? []), {
+    name: 'route', optional: true, readonly: false, declarationKinds: ['PropertySignature'],
+    type: '"wifi" | "ble" | "cellular" | "preparing" | "device" | undefined',
+  }];
   additions.members.DeviceManager.push({ name: 'pauseAutoReconnect', optional: false,
     readonly: false, declarationKinds: ['MethodDeclaration'], type: '() => Promise<void>' });
   for (const [name, type] of [
@@ -55,6 +63,7 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   additions.members.DeviceFlags = [
     ...(additions.members.DeviceFlags ?? []),
     optionalBoolean('wifiNoInternet'),
+    optionalBoolean('supportsDirectUpload'),
   ];
   additions.members.UploadInfo.push(optionalBoolean('reuploadRequired'));
   additions.members.UploadTask.push(optionalBoolean('completionPending'));

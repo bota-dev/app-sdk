@@ -2286,3 +2286,122 @@ for (const outcome of ['confirmed', 'fresh transfer', 'pairing rejected', 'probe
     assert.doesNotMatch(JSON.stringify(rows), /private native|private bond|C8SU2XXWHI|OTHER00001/);
   });
 }
+
+test('device handoff support comes only from the current getStatus bit, including on legacy-length frames',
+  { timeout: 5000 }, async t => {
+    const f = controlFixture({ platform: 'android' });
+    const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+    const runtime = createBotaReactNativeJsRuntime(f.ports);
+    t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+    await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+    const device = await runtime.client.devices.connect({ id: 'pin', rssi: -55, discoveredAt: new Date(0) });
+    for (const [bits, length, expected] of [
+      [0x28, 14, undefined], [0x80, 14, true], [0xa8, 14, true],
+      [0xe8, 17, true], [0x08, 17, undefined],
+    ]) {
+      const frame = new Uint8Array(length);
+      frame[8] = bits;
+      if (length > 14) frame[14] = 3;
+      f.values.set(f.metadata.CHAR_DEVICE_STATUS, frame);
+      const { flags } = await runtime.client.devices.getStatus(device);
+      assert.equal(flags.supportsDirectUpload, expected);
+      assert.equal(flags.syncActive, Boolean(bits & 0x20));
+      assert.equal(flags.wifiConnected, Boolean(bits & 0x08));
+      assert.equal(flags.wifiNoInternet === true, Boolean(bits & 0x40));
+    }
+    assert.deepEqual(writesBeyondTimeSync(f), []);
+  });
+
+// Exercise the public manager through the generated reducer. Only BLE I/O and
+// the clock are simulated. Status tuples are [pending recordings, sync active, radio bits].
+const wifiFlags = { wifiConnected: true, lteConnected: false, wifiNoInternet: false };
+const cellularFlags = { wifiConnected: false, lteConnected: true, wifiNoInternet: false };
+for (const scenario of [
+  { name: 'early acceptance, delayed startup and active progress', ack: 0,
+    statuses: [[2], [2], [2, true], [1, true, 16], [0]], expected: 'completed',
+    progress: [{ completed: 0, total: 2, flags: wifiFlags }, { completed: 1, total: 2, flags: cellularFlags }] },
+  { name: 'fast completion without an observed active interval', ack: 0,
+    statuses: [[2], [0]], expected: 'completed' },
+  { name: 'lost reply with work pending', statuses: [[2], [2]], expected: 'preserved' },
+  { name: 'busy reply with idle status', ack: 2, statuses: [[2], [2]], expected: 'preserved' },
+  { name: 'no network and fresh idle status', ack: 1, statuses: [[2], [2]], expected: 'ble_fallback' },
+  { name: 'status read lost after acceptance', ack: 0, statuses: [[2], null], expected: 'preserved' },
+  { name: 'existing device owner without a second trigger', statuses: [[2, true], [0]],
+    expected: 'completed', progress: [{ completed: 0, total: 2, flags: wifiFlags }], observeOnly: true },
+]) {
+  test(`device handoff: ${scenario.name}`, { timeout: 5000 }, async t => {
+    const f = controlFixture({ platform: 'android' });
+    const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+    const runtime = createBotaReactNativeJsRuntime(f.ports);
+    t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+    await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+    const device = await runtime.client.devices.connect({ id: 'pin', rssi: -55, discoveredAt: new Date(0) });
+    const manager = runtime.client.recordings;
+    const statuses = [...scenario.statuses], writes = [], progress = [];
+    let reply, releases = 0;
+    f.ports.ble.read = async address => {
+      assert.equal(address.characteristicUuid, f.metadata.CHAR_DEVICE_STATUS);
+      const next = statuses.shift();
+      if (!next) throw new Error('lost device status');
+      const [pending, active, radios = 8] = next;
+      const status = new Uint8Array(14);
+      status[3] = pending;
+      status[8] = radios | (active ? 32 : 0);
+      return status;
+    };
+    f.ports.ble.subscribe = async (address, notify) => {
+      assert.equal(address.characteristicUuid, f.metadata.CHAR_TRANSFER_STATUS);
+      reply = notify;
+      return { async remove() { releases++; } };
+    };
+    f.ports.ble.write = async (address, bytes) => {
+      assert.equal(address.characteristicUuid, f.metadata.CHAR_TRANSFER_CONTROL);
+      writes.push([...bytes]);
+      if (scenario.ack !== undefined) reply(Uint8Array.of(3, scenario.ack));
+    };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const result = manager.handoffDeviceUpload(device, value => progress.push(value));
+    assert.equal(await manager.handoffDeviceUpload(device), 'preserved');
+    for (let step = 0; step < 7; step++) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(5_000);
+    }
+    assert.equal(await result, scenario.expected);
+    assert.deepEqual(writes, scenario.observeOnly ? [] : [[3]]);
+    assert.equal(releases, writes.length);
+    assert.deepEqual(statuses, []);
+    assert.deepEqual(progress, scenario.progress ?? []);
+  });
+}
+
+for (const disconnect of [false, true]) {
+  test(`device handoff queued behind a status read ${disconnect ? 'retires on link loss' : 'checks fresh status before acting'}`,
+    { timeout: 5000 }, async t => {
+      const f = await connectionOwnershipFixture(t);
+      const device = await f.connectOld(), gate = f.gate();
+      const reads = [], read = f.ports.ble.read;
+      f.ports.ble.read = async (address, ...args) => {
+        if (address.characteristicUuid !== f.metadata.CHAR_DEVICE_STATUS) return read(address, ...args);
+        reads.push(address.characteristicUuid);
+        const status = new Uint8Array(14);
+        status[8] = 8;
+        if (reads.length === 1) {
+          gate.enter();
+          await gate.pending;
+          status[3] = 2;
+        }
+        return status;
+      };
+      const firstRead = f.manager.getStatus(device).catch(error => error);
+      await gate.entered;
+      const handoff = f.runtime.client.recordings.handoffDeviceUpload(device);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads.length, 1);
+      if (disconnect) f.observers.get(device.id)();
+      gate.release();
+      await firstRead;
+      assert.equal(await handoff, disconnect ? 'preserved' : 'completed');
+      assert.deepEqual(reads, Array(disconnect ? 1 : 2).fill(f.metadata.CHAR_DEVICE_STATUS));
+      assert.deepEqual(writesBeyondTimeSync(f), []);
+    });
+}

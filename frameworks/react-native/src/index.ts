@@ -52,6 +52,7 @@ export type {
   BotaProvisioningMaterialProvider,
   BotaProvisioningMaterialRequest,
   BotaRecordingTransferProgress,
+  BotaUploadOwnershipProgress,
   BotaUploadOwnershipRequest,
   BotaUploadOwnershipResult,
 } from './client';
@@ -143,6 +144,7 @@ export type {
   DeviceStateCacheEvents,
   DeviceStatePatch,
 } from './cache/DeviceStateCache';
+export type { DeviceUploadHandoffOutcome, DeviceUploadHandoffProgress } from './managers/RecordingManager';
 export type {
   FirmwareDownloadProgressCallback,
   FirmwareInfo,

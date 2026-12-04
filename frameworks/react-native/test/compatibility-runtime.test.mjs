@@ -96,9 +96,22 @@ test('sync status preserves transport precedence and preference order', () => {
     channel: 'WiFi',
     currentIndex: 2,
     total: 5,
-    label: 'Uploading 2/5 via WiFi...',
-    shortLabel: 'WiFi uploading 2/5',
+    label: 'Wi-Fi syncing 2/5',
+    shortLabel: 'Wi-Fi syncing 2/5',
   });
+  const status = (route, device = {}) => deriveSyncStatus({
+    ...base,
+    route,
+    device: { ...base.device, ...device },
+  });
+  assert.equal(status('preparing', { syncActive: false }).label, 'Preparing sync…');
+  assert.equal(status('wifi', { syncActive: false }).label, 'Wi-Fi syncing 2/5');
+  assert.equal(status('cellular').channel, '4G');
+  assert.equal(status('ble').kind, 'ble_pull');
+  assert.equal(status('device').label, 'Device syncing 2/5');
+  assert.equal(status(undefined, { lteConnected: true }).channel, undefined);
+  assert.equal(status(undefined, { syncActive: false }).kind, 'ble_pull');
+  assert.equal(status('preparing', { isRecording: true, streamingEnabled: true }).kind, 'streaming');
   assert.equal(
     deriveSyncStatus({
       ...base,

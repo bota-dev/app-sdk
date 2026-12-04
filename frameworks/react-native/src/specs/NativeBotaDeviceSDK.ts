@@ -54,6 +54,7 @@ export type NativeDeviceFlags = {
   lteConnected: boolean;
   syncActive: boolean;
   wifiNoInternet?: boolean;
+  supportsDirectUpload?: boolean;
 };
 
 export type NativeModemInfo = {

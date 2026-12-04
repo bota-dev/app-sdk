@@ -39,6 +39,7 @@ export type { BleBondingBridge, BleLinkSecurityOptions } from './jsHost/bleSecur
 export { isEmptyLegacyAndroidV2CheckpointCatalog } from './jsHost/legacyStorage';
 export { UPLOAD_RECOVERY_VERSION, RECORDING_TRANSFER_RETRY_VERSION } from './uploadRecovery';
 export { deriveSyncStatus } from './sync/syncStatus';
+export type { DeviceUploadHandoffOutcome, DeviceUploadHandoffProgress } from './managers/RecordingManager';
 export type { SyncChannel, SyncKind, SyncStatus, SyncStatusInputs } from './sync/syncStatus';
 export { readClientPresenceObservation } from './clientPresence';
 export type { ClientPresence, SdkClientContext } from './clientPresence';

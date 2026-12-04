@@ -1090,6 +1090,9 @@ fn native_status(status: DeviceStatus) -> Value {
     .copied()
     .unwrap_or("off");
     let mut result = object!({"batteryLevel":status.battery_percent,"storageTotalMb":status.storage_total_mb,"storageUsedMb":status.storage_used_mb,"state":state,"pendingRecordings":status.pending_recordings,"signalStrength":0,"flags":{"charging":status.flags.charging,"lowBattery":status.flags.low_battery,"storageFull":status.flags.storage_full,"wifiConnected":status.flags.wifi_connected,"lteConnected":status.flags.lte_connected,"syncActive":status.flags.sync_active},"timestamp":status.last_time_sync_timestamp,"lteStatus":lte});
+    if status.flags.supports_direct_upload {
+        result["flags"]["supportsDirectUpload"] = object!(true);
+    }
     if status.flags.wifi_no_internet {
         result["flags"]["wifiNoInternet"] = object!(true);
     }

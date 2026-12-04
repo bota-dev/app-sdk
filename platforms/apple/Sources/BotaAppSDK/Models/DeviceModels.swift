@@ -72,6 +72,7 @@ public struct DeviceFlags: Equatable, Sendable {
     public var syncActive: Bool
     /// False also means the firmware did not verify Internet reachability.
     public var wifiNoInternet: Bool
+    public var supportsDirectUpload: Bool
 
     public init(
         charging: Bool,
@@ -95,6 +96,21 @@ public struct DeviceFlags: Equatable, Sendable {
         syncActive: Bool,
         wifiNoInternet: Bool
     ) {
+        self.init(charging: charging, lowBattery: lowBattery, storageFull: storageFull,
+                  wifiConnected: wifiConnected, lteConnected: lteConnected,
+                  syncActive: syncActive, wifiNoInternet: wifiNoInternet, supportsDirectUpload: false)
+    }
+
+    public init(
+        charging: Bool,
+        lowBattery: Bool,
+        storageFull: Bool,
+        wifiConnected: Bool,
+        lteConnected: Bool,
+        syncActive: Bool,
+        wifiNoInternet: Bool,
+        supportsDirectUpload: Bool
+    ) {
         self.charging = charging
         self.lowBattery = lowBattery
         self.storageFull = storageFull
@@ -102,6 +118,7 @@ public struct DeviceFlags: Equatable, Sendable {
         self.lteConnected = lteConnected
         self.syncActive = syncActive
         self.wifiNoInternet = wifiNoInternet
+        self.supportsDirectUpload = supportsDirectUpload
     }
 }
 

@@ -193,6 +193,7 @@ internal class CoreModelMapper(
                 lteConnected = flagBits and 0x10 != 0,
                 syncActive = flagBits and 0x20 != 0,
                 wifiNoInternet = flagBits and 0x40 != 0,
+                supportsDirectUpload = flagBits and 0x80 != 0,
             ),
             timestamp = timestamp,
             lteStatus = lteStatus(fields.requiredUByte(Protocol.Field.LteStatusRaw)),

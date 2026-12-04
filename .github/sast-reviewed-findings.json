@@ -12,7 +12,8 @@
     "Recording-owner compatibility review (2026-11-16): lib.rs changes only Rustfmt re-export layout/order; the entire body from command capability exports onward, including every annotated unsafe boundary, is unchanged. The launcher exception follows RecordingActivity, which ignores Intent URI/extras, requires explicit Start and microphone permission, keeps the operator code out of saved state and clears it on departure. recordingLauncherIgnoresIntentAuthority exercises the current public launcher; no rule or scan scope is removed.",
     "Unified-upload retirement review (2026-11-22): command.rs removes only the unused BYO bounded-copy wrapper; remaining PacketFields shape, ownership and bounds checks are unchanged. protocol.rs removes the four unpublished BYO dispatches and their unsafe calls; remaining dispatch validation and unsafe boundaries are unchanged. packet.rs reserves the retired numeric slots without reassignment. Deleted BYO source dispositions remain historical; no active suppression or scan scope is added.",
     "Ordinary recipient profiles (2026-12-03). Compared v2_demo.rs with 315efb8b. Its five annotated operations, pointer lifetimes, PacketFields validation order and catalog bounds are unchanged. The existing bounded traversal now also checks optional manifest bytes before copying. Grants and manifests are capped at 670 and 692 bytes respectively, followed by exact profile validation in the shared codec. No new annotation or disposition.",
-    "Wi-Fi no-Internet flag: protocol.rs adds only one bit to the existing device_flags output encoder. The input validation, packet ownership, unsafe operations and existing scan scope are unchanged."
+    "Wi-Fi no-Internet flag: protocol.rs adds only one bit to the existing device_flags output encoder. The input validation, packet ownership, unsafe operations and existing scan scope are unchanged.",
+    "Compared protocol.rs with a86f73f1. The only added line packs the direct upload capability into bit 7 of the existing status byte. All annotated operations and their dispositions are unchanged."
   ],
   "original_source_revision": "dc51e35dd5f968ad2b2847d0a08742757cf9fdbb",
   "reviewed_files": {
@@ -21,7 +22,7 @@
     "bindings/device-sdk-ffi/src/lib.rs": "03483156ac6c5d8a4f8403a950d94ae615c5edbd907cb40bb6212100d698a9d1",
     "bindings/device-sdk-ffi/src/output.rs": "937ec7839d7d3cee8627b7f2b4ddaf79d99e4598184a9645eadbef35ad8f5f46",
     "bindings/device-sdk-ffi/src/packet.rs": "8965c151066431ed3e5c5d2d7a1791a7aa711eee119c129ec8d4aed0e12b4ecb",
-    "bindings/device-sdk-ffi/src/protocol.rs": "dcc2123dcec9a1dacf204f13a61ce446eb57f35b1243c37a7bba0d5c206f763f",
+    "bindings/device-sdk-ffi/src/protocol.rs": "52ee85a85518eb16c6506ceb3448b1dc4c5c30fd668c0c525a8bd80897604f14",
     "bindings/device-sdk-ffi/src/protocol/byo_ble.rs": "dab32cf60949b109d512a62e70e21736021d9b4044cb9310aa9b94b0f32a6a81",
     "bindings/device-sdk-ffi/src/protocol/byo_recovery.rs": "7fe1df556cce2f5812f9068ab26f990133b957c53dfe5cb33f26e1dbd1fb79d2",
     "bindings/device-sdk-ffi/src/protocol/v2_demo.rs": "ab334740898001b159f714d4226c0c298ef3fe51014140ef6db77e9e431bd277",

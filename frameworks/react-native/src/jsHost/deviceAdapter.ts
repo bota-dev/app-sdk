@@ -1,3 +1,4 @@
+import type { BotaUploadOwnershipProgress } from '../client';
 import type { GrantControlLease, OwnedCommandControls } from '../managers/connectionAuthorization';
 import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
@@ -250,20 +251,23 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       pumpControls();
     });
   };
-  const queueWorkflow = (operationId: string, start: () => Promise<void>): Promise<void> => {
+  const queueWorkflow = async <T>(name: 'TransferRecording' | 'Upload', operationId: string,
+    start: () => Promise<T>): Promise<T> => {
     ready();
-    if (disconnecting) throw new BotaJsHostError('operation_cancelled', 'TransferRecording');
-    executor.checkControlAdmission('TransferRecording', activeControl?.operationId);
+    if (disconnecting) throw new BotaJsHostError('operation_cancelled', name);
+    executor.checkControlAdmission(name, activeControl?.operationId);
     if (activeControl?.workflow || controlQueue.some(queued => queued.workflow) || controlQueue.length >= 32) {
-      throw new BotaJsHostError('operation_in_progress', 'TransferRecording');
+      throw new BotaJsHostError('operation_in_progress', name);
     }
-    return new Promise((resolve, reject) => {
-      controlQueue.push({ name: 'TransferRecording', args: [], owner: deviceControls,
+    let result!: T;
+    await new Promise<void>((resolve, reject) => {
+      controlQueue.push({ name, args: [], owner: deviceControls,
         connection: connection ? { device: { ...connection.device }, generation: connection.generation } : null,
         epoch: controlEpoch, namespace: ports.persistence.namespace,
-        workflow: { operationId, start }, resolve() { resolve(); }, reject });
+        workflow: { operationId, async start() { result = await start(); } }, resolve() { resolve(); }, reject });
       pumpControls();
     });
+    return result;
   };
   const metadata = object(core.codec('protocolMetadata', {}));
   const address = (device: NativeConnectedDevice, service: string, characteristic: string): GattAddress => ({
@@ -615,15 +619,44 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       });
     },
     async stopAllRecordingOperations() {
+      const queued = controlQueue.findIndex(value => value.name === 'Upload' && value.workflow);
+      if (queued !== -1) controlQueue.splice(queued, 1)[0]!.reject(new BotaJsHostError('operation_cancelled', 'Upload'));
       const active = executor.activeOperationId;
       const stopped = await Promise.allSettled([active ? executor.cancel(active) : Promise.resolve(), recordingUploads?.cancelAll()]);
       for (const result of stopped) if (result.status === 'rejected') throw result.reason;
     },
     async observeUploadOwnership(device, request) {
-      captured(device);
-      const result = await executor.run({ UploadRecording: { device: device.serialNumber, recording: uuidBytes(request.recordingUuid),
-        upload_id: request.uploadId, destination_id: request.destinationId } }, { operation: 'Upload',
-        onProgress(completed, total) { emit('onUploadOwnershipProgress', { completedUnits: safeNumber(completed), totalUnits: safeNumber(total) }); } });
+      const serial = captured(device).serialNumber;
+      request = { ...request };
+      // A status/heartbeat read may already own the GATT lane when Pending is
+      // tapped. Wait behind that exact control, retaining the physical link.
+      const operationId = `handoff/${++registration}`;
+      let flags: BotaUploadOwnershipProgress['flags'];
+      const result = await queueWorkflow('Upload', operationId, () => executor.run({
+        UploadRecording: { device: serial, recording: uuidBytes(request.recordingUuid),
+          upload_id: request.uploadId, destination_id: request.destinationId },
+      }, {
+        operation: 'Upload', operationId,
+        onBleRead(address, bytes) {
+          if (address.serviceUuid !== metadata.SERVICE_BOTA_CONTROL ||
+              address.characteristicUuid !== metadata.CHAR_DEVICE_STATUS) return;
+          // Decode this exact poll with the shared codec. Never reuse a stale
+          // radio snapshot if optional display evidence is unavailable.
+          flags = undefined;
+          try {
+            const status = object(core.codec('decodeDeviceStatus', { bytes, timestampMs: Date.now() }));
+            const radio = object(status.flags);
+            if (radio.syncActive === true && typeof radio.wifiConnected === 'boolean' && typeof radio.lteConnected === 'boolean') {
+              flags = { wifiConnected: radio.wifiConnected, lteConnected: radio.lteConnected,
+                wifiNoInternet: radio.wifiNoInternet === true };
+            }
+          } catch { /* The reducer independently validates status and owns the transfer decision. */ }
+        },
+        onProgress(completed, total) {
+          emit('onUploadOwnershipProgress', { completedUnits: safeNumber(completed), totalUnits: safeNumber(total),
+            ...(flags ? { flags } : {}) });
+        },
+      }));
       for (const notification of result.notifications) {
         const fields = object(notification);
         if (fields.DeviceUploadPreserved) return { kind: 'device_upload_preserved', uploadId: request.uploadId };
@@ -762,7 +795,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     const lease = operationLeases.get(operationId);
     if (!lease) return;
     lease.cancelled = true;
-    const queued = controlQueue.findIndex(value => value.workflow?.operationId === operationId);
+    const queued = controlQueue.findIndex(value => value.name === 'TransferRecording' && value.workflow?.operationId === operationId);
     if (queued !== -1) controlQueue.splice(queued, 1)[0]!.reject(new BotaJsHostError('operation_cancelled', 'TransferRecording'));
     for (const request of profiles.values()) if (request.operationId === operationId) request.reject(new BotaJsHostError('operation_cancelled', 'TransferRecording'));
     await executor.cancel(lease.context?.operationId ?? operationId);
@@ -794,7 +827,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         if (cleanupError) throw cleanupError;
       })();
       try {
-        await queueWorkflow(operationId, async () => {
+        await queueWorkflow('TransferRecording', operationId, async () => {
           await executor.run(async context => {
             lease.context = context;
             try {

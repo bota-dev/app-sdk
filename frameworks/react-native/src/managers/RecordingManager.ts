@@ -3,6 +3,7 @@ import EventEmitter from 'eventemitter3';
 import type {
   BotaDeviceSDKClient,
   BotaRecordingTransferProgress,
+  BotaUploadOwnershipProgress,
   BotaUploadOwnershipResult,
 } from '../client';
 import { getCompatibilityClient, withCompatibilityClient } from '../compatibility/runtime';
@@ -24,6 +25,21 @@ import {
   StreamingSession,
   setStreamingSessionTerminalHandler,
 } from './StreamingSession';
+
+export type DeviceUploadHandoffOutcome = 'completed' | 'preserved' | 'ble_fallback';
+export type DeviceUploadHandoffProgress = {
+  completed: number;
+  total: number;
+  flags?: BotaUploadOwnershipProgress['flags'];
+};
+
+// The legacy trigger covers the entire pending queue. These compatibility
+// identifiers stay local to the SDK and never select a recording on the wire.
+const deviceUploadProbe = () => ({
+  recordingUuid: '00000000-0000-0000-0000-000000000000',
+  uploadId: 'ownership-probe',
+  destinationId: 'ownership-probe',
+});
 
 type DeviceUploadMonitorOutcome = 'completed' | 'failed' | 'detached';
 
@@ -90,6 +106,7 @@ export class RecordingManager extends EventEmitter<RecordingManagerEvents> {
   private unavailable?: BotaRuntimeCompatibilityError;
   private destroyed = false;
   private activeStreamingSession: StreamingSession | null = null;
+  private handoffActive = false;
   private readonly activeSyncs = new Set<string>();
 
   constructor();
@@ -348,15 +365,44 @@ export class RecordingManager extends EventEmitter<RecordingManagerEvents> {
     }
   }
 
+  /**
+   * For V2, check fresh supportsDirectUpload before opting into a new batch.
+   * Observe an active upload or ask the device to upload its pending queue
+   * once. Progress counts recordings while the device reports active work.
+   * Completed means the queue drained. Refresh the catalog before reporting
+   * individual results or starting BLE for remaining work after ble_fallback.
+   * A preserved outcome never authorizes an App transfer.
+   */
+  async handoffDeviceUpload(
+    device: ConnectedDevice,
+    onProgress?: (progress: DeviceUploadHandoffProgress) => void
+  ): Promise<DeviceUploadHandoffOutcome> {
+    this.assertReady();
+    if (this.handoffActive) return 'preserved';
+    this.handoffActive = true;
+    try {
+      const result = await this.client.recordings.observeUploadOwnership(
+        device,
+        deviceUploadProbe(),
+        ({ completedBytes, totalBytes, flags }) =>
+          onProgress?.({ completed: completedBytes, total: totalBytes, ...(flags ? { flags } : {}) })
+      );
+      if (result.kind === 'device_upload_completed') return 'completed';
+      if (result.kind === 'bluetooth_fallback') return 'ble_fallback';
+      return 'preserved';
+    } catch {
+      // A detached observer cannot tell whether the device kept uploading.
+      return 'preserved';
+    } finally {
+      this.handoffActive = false;
+    }
+  }
+
   async triggerDeviceUpload(
     device: ConnectedDevice
   ): Promise<TriggerDeviceUploadResponse | null> {
     this.assertReady();
-    const result = await this.client.recordings.observeUploadOwnership(device, {
-      recordingUuid: '00000000-0000-0000-0000-000000000000',
-      uploadId: 'ownership-probe',
-      destinationId: 'ownership-probe',
-    });
+    const result = await this.client.recordings.observeUploadOwnership(device, deviceUploadProbe());
     return result.kind === 'bluetooth_fallback'
       ? { accepted: false }
       : { accepted: true };
@@ -377,11 +423,7 @@ export class RecordingManager extends EventEmitter<RecordingManagerEvents> {
       totalRecordings: initialPendingCount,
     };
     try {
-      const result = await this.client.recordings.observeUploadOwnership(device, {
-        recordingUuid: '00000000-0000-0000-0000-000000000000',
-        uploadId: 'ownership-probe',
-        destinationId: 'ownership-probe',
-      });
+      const result = await this.client.recordings.observeUploadOwnership(device, deviceUploadProbe());
       if (result.kind === 'device_upload_completed') {
         yield {
           stage: 'completed',

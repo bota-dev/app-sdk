@@ -313,6 +313,13 @@
                 "typeAnnotation": {
                   "type": "BooleanTypeAnnotation"
                 }
+              },
+              {
+                "name": "supportsDirectUpload",
+                "optional": true,
+                "typeAnnotation": {
+                  "type": "BooleanTypeAnnotation"
+                }
               }
             ]
           },
@@ -4612,7 +4619,7 @@
       },
       {
         "path": "jni/react/renderer/components/BotaDeviceSDKSpec/BotaDeviceSDKSpecJSI.h",
-        "sha256": "f6747148237030821ae6c4ab9616d9ac24d70e5cea790ca55005af37c76d198e"
+        "sha256": "d460979164d762f6185126ff82c434436945e3d18f3864ac0f3e5281f6bcd804"
       }
     ],
     "ios": [
@@ -4626,9 +4633,9 @@
       },
       {
         "path": "BotaDeviceSDKSpecJSI.h",
-        "sha256": "f6747148237030821ae6c4ab9616d9ac24d70e5cea790ca55005af37c76d198e"
+        "sha256": "d460979164d762f6185126ff82c434436945e3d18f3864ac0f3e5281f6bcd804"
       }
     ]
   },
-  "contractDigest": "2f4f462542bfb1ca9ade1de3505b0e3633b5842d18f0227a55db3fec636605a4"
+  "contractDigest": "fd10e5c4caedf9649d76f80ce0bafec57817a0d7aea39d5fe3afea0e2386fcf3"
 }
