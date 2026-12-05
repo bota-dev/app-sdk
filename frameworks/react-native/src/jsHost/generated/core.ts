@@ -1,7 +1,7 @@
 // @ts-nocheck
 // Generated from shared Rust by tools/react-native/generate-js-core.mjs. Do not edit.
 // Rust 1.98.0 / Binaryen 132.0.0; runtime uses ordinary JS and typed arrays.
-export const GENERATED_CORE_SOURCE_SHA256 = '89568384f629759f2ae2124626d8f1cb76a47ff14d4ba8e899e0c0790cc45675';
+export const GENERATED_CORE_SOURCE_SHA256 = '049400228131cb0e554a4e05c3b050899daf98f81dca1b26d0b6e272034e5863';
 export interface GeneratedCoreExports {
   memory: { readonly buffer: ArrayBuffer };
   bota_js_abi_version(...args: number[]): number;
