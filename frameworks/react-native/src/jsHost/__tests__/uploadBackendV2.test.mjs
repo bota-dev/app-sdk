@@ -114,6 +114,161 @@ test('generated managed policy performs strict create, manifest reconciliation, 
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
+function stagingFixture(renew, overrides = {}) {
+  const waits = [];
+  const f = fixture((url, request) => {
+    if (url.endsWith('/manifest')) return response(url, 409, { error: { code: 'encrypted_upload_v2_staging_missing' } });
+    if (url.endsWith('/staging-url')) return renew(url, request);
+    if (url.endsWith('/sessions')) return response(url, 201, session({ channel: 'local_wifi' }));
+    if (url.endsWith(SESSION)) return response(url, 200, session({ channel: 'local_wifi' }));
+    return baseHandler(url, request);
+  }, { wait: async ms => { waits.push(ms); }, ...overrides });
+  return { ...f, waits, async stage(id = 'upload-1', signal) {
+    const value = input(id);
+    value.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+    await f.backend.prepare(JSON.stringify(value));
+    const material = f.materials.get(id);
+    const context = f.context(id, signal);
+    assert.equal(await material.reconcileStaging(manifest, evidence, context), true);
+    await material.stageCiphertext(f.sink, evidence, context);
+  } };
+}
+
+const renewedTarget = { url: 'https://storage.example.com/file', method: 'PUT', headers: {} };
+
+test('staging renewal retries a non-JSON 502 and network failure on the same session before one PUT', async () => {
+  let attempts = 0;
+  const f = stagingFixture(url => {
+    attempts++;
+    if (attempts === 1) return response(url, 502, '<html>Bad Gateway</html>');
+    if (attempts === 2) throw new TypeError('Network request failed');
+    return response(url, 200, renewedTarget);
+  });
+  try {
+    await f.stage();
+    assert.deepEqual(f.waits, [2000, 8000]);
+    assert.deepEqual(f.calls.map(c => c.url.split('/').at(-1)),
+      ['recordings', 'sessions', 'manifest', 'staging-url', 'staging-url', 'staging-url']);
+    for (const { url, request } of f.calls.slice(3)) {
+      assert.ok(url.endsWith('/sessions/' + SESSION + '/staging-url'));
+      assert.deepEqual(JSON.parse(request.body), { owner_revision: 2 });
+    }
+    assert.equal(f.uploads.length, 1);
+    assert.equal(f.uploads[0][1], f.sink);
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+test('exhausted renewal keeps the error and journal for manual recovery without another create', async () => {
+  let available = false;
+  const f = stagingFixture(url => available ? response(url, 200, renewedTarget) : response(url, 504, 'Gateway timeout'));
+  try {
+    await assert.rejects(f.stage(), { message: 'BOTA_UPLOAD_HTTP_504', status: 504 });
+    assert.deepEqual(f.waits, [2000, 8000, 20000, 30000]);
+    assert.equal(f.uploads.length, 0);
+    await f.backend.cancel('upload-1');
+    assert.equal(f.journal.size, 1);
+    available = true;
+    await f.stage('upload-2');
+    assert.equal(f.calls.filter(c => c.url.endsWith('/recordings') || c.url.endsWith('/sessions')).length, 2);
+    assert.equal(f.uploads.length, 1);
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+test('renewal stops when cancelled or expired during backoff, without sending another request', async () => {
+  for (const cancel of [true, false]) {
+    const controller = new AbortController();
+    let now = 1704067200000;
+    const f = stagingFixture(url => response(url, 503, ''), {
+      now: () => now,
+      wait: async () => { if (cancel) controller.abort(); else now = Date.parse('2030-01-01T00:00:00Z'); },
+    });
+    try {
+      await assert.rejects(f.stage('upload-1', controller.signal), { code: cancel ? 'BOTA_UPLOAD_CANCELLED' : 'BOTA_UPLOAD_EXPIRED' });
+      assert.equal(f.calls.filter(c => c.url.endsWith('/staging-url')).length, 1);
+      assert.equal(f.uploads.length, 0);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
+test('Stop interrupts the real renewal timer and leaves the original journal available', async () => {
+  const started = deferred();
+  const f = stagingFixture(url => {
+    started.resolve();
+    return response(url, 502, '');
+  }, { wait: undefined });
+  try {
+    const stopped = assert.rejects(f.stage(), { code: 'BOTA_UPLOAD_CANCELLED' });
+    await started.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    await f.backend.cancel('upload-1');
+    await stopped;
+    assert.equal(f.calls.filter(c => c.url.endsWith('/staging-url')).length, 1);
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+test('renewal never retries ownership conflicts or replays an uncertain file upload', async () => {
+  for (const conflict of [true, false]) {
+    let puts = 0;
+    const f = stagingFixture(url => conflict
+      ? response(url, 409, {}, { async text() { throw new Error('truncated response'); } })
+      : response(url, 200, renewedTarget), {
+      uploadFile: async () => { puts++; throw new Error('uncertain PUT'); },
+    });
+    try {
+      await assert.rejects(f.stage(), conflict ? /BOTA_UPLOAD_HTTP_409/ : /uncertain PUT/);
+      assert.deepEqual(f.waits, []);
+      assert.equal(puts, conflict ? 0 : 1);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
+test('expiry during credential refresh or file verification prevents the next network write', async () => {
+  for (const during of ['credentials', 'file']) {
+    let now = 1704067200000;
+    const expire = () => { now = Date.parse('2030-01-01T00:00:00Z'); };
+    let renewing = false;
+    const f = stagingFixture(url => response(url, 200, renewedTarget), {
+      now: () => now,
+      requestCredentials: async () => {
+        if (renewing && during === 'credentials') expire();
+        return 'token';
+      },
+      files: {
+        async metadata() { return { durableUnits: '900' }; },
+        async read() { expire(); return Uint8Array.from(ciphertext); },
+      },
+    });
+    try {
+      const value = input();
+      value.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+      await f.backend.prepare(JSON.stringify(value));
+      renewing = true;
+      await assert.rejects(f.materials.get('upload-1').stageCiphertext(f.sink, evidence, f.context()),
+        { code: 'BOTA_UPLOAD_EXPIRED' });
+      assert.equal(f.calls.filter(c => c.url.endsWith('/staging-url')).length, during === 'credentials' ? 0 : 1);
+      assert.equal(f.uploads.length, 0);
+      assert.deepEqual(f.waits, []);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
+test('permanent native transport failures stop immediately and expose only bounded diagnostics', async () => {
+  for (const reason of ['tls', 'policy', 'file_read', 'private provider text']) {
+    const f = stagingFixture(() => {
+      throw Object.assign(new Error('private provider text'), { code: 'http_transport_failed', retryable: false, reason });
+    });
+    try {
+      await assert.rejects(f.stage(), error => error.code === 'http_transport_failed' && !error.retryable
+        && error.reason === (reason.startsWith('private') ? 'unknown' : reason) && !error.message.includes('private'));
+      assert.deepEqual(f.waits, []);
+      assert.equal(f.uploads.length, 0);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
 test('external staging sends the complete file with the renewed method before the manifest', async () => {
   const document = Buffer.from(authorization);
   document[30] |= 0x10;

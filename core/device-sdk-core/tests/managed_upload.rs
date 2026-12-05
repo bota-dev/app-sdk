@@ -524,6 +524,30 @@ fn retry_policy_never_retries_business_rejections() {
 }
 
 #[test]
+fn staging_renewal_has_bounded_backoff_for_transient_failures_only() {
+    let policy = |status: Option<u16>, attempt: u8| {
+        run(
+            &input(),
+            json!({"type":"HttpPolicy","stagingRenewal":true,"status":status,
+                "transportFailure":status.is_none(),"attempt":attempt}),
+        )
+        .unwrap()
+    };
+    for status in [None, Some(429), Some(502), Some(503), Some(504)] {
+        for (attempt, wait) in [2_000, 8_000, 20_000, 30_000].into_iter().enumerate() {
+            assert_eq!(
+                policy(status, attempt as u8),
+                json!({"retry":true,"waitMs":wait})
+            );
+        }
+        assert_eq!(policy(status, 4)["retry"], false);
+    }
+    for status in [400, 401, 403, 404, 409, 410, 422] {
+        assert_eq!(policy(Some(status), 0)["retry"], false);
+    }
+}
+
+#[test]
 fn local_wifi_reuses_identity_but_requires_same_channel_and_original_documents() {
     let mut local = input();
     local["capability"]["localWifiRawValueHex"] = json!("020210001f0000000300b900b600b600");

@@ -171,8 +171,14 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const plan = reduce(slot.input, { type: 'RollbackRejectedCreate', record: proof, entry: entry ?? null });
     if (plan.remove) await remove(slot); else await save(slot, entry);
   };
-  const http = async (slot: Slot, path: string, body?: string, drain = false,
-    beforeDispatch?: () => Promise<void>, authorizationRejected?: () => Promise<void>): Promise<string> => {
+  const http = async (slot: Slot, path: string, body?: string, {
+    drain = false, beforeDispatch, authorizationRejected, validateRenewal,
+  }: {
+    drain?: boolean;
+    beforeDispatch?: () => Promise<void>;
+    authorizationRejected?: () => Promise<void>;
+    validateRenewal?: () => void;
+  } = {}): Promise<string> => {
     check(slot);
     const token = await options.requestCredentials(slot.input.operationId, slot.controller.signal);
     check(slot);
@@ -182,6 +188,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     if (slot.input.scope.organizationId) headers['X-Organization-Id'] = slot.input.scope.organizationId;
     await beforeDispatch?.();
     check(slot);
+    validateRenewal?.();
     const controller = new AbortController();
     const limits = reduce(slot.input, { type: 'Limits' });
     const deadline = setTimeout(() => controller.abort(), drain ? limits.drainTimeoutMs : limits.requestTimeoutMs);
@@ -192,7 +199,13 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           ...(body === undefined ? {} : { body }), redirect: 'error', credentials: 'omit', signal: controller.signal });
         if (!drain) check(slot);
         if (response.redirected || response.url !== url || !Number.isInteger(response.status)) throw failure('BOTA_UPLOAD_INVALID_DOCUMENT');
-        const text = await readBody(response, limits.responseBytes, controller.signal);
+        const text = await readBody(response, limits.responseBytes, controller.signal).catch(error => {
+          // A truncated renewal response must not hide a known rejection.
+          if (validateRenewal && response.status >= 400 && response.status <= 599) {
+            throw new HttpFailure(response.status, false, false);
+          }
+          throw error;
+        });
         if (!drain) check(slot);
         const policy = reduce(slot.input, { type: 'HttpResponse', status: response.status, responseJson: text });
         if (policy.authorizationRejected && authorizationRejected) {
@@ -202,18 +215,30 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         return text;
       } catch (error) {
         if (!drain) check(slot);
-        throw error instanceof BotaJsHostError || error instanceof HttpFailure ? error : failure('BOTA_UPLOAD_TRANSPORT');
+        if (error instanceof BotaJsHostError || error instanceof HttpFailure) throw error;
+        // Native adapters report our request deadline as cancellation. Only
+        // caller cancellation or an explicit permanent failure stops retries.
+        if (!controller.signal.aborted && error && typeof error === 'object') {
+          const native = error as { code?: unknown; retryable?: unknown; reason?: unknown };
+          if (native.code === 'cancelled') throw failure('BOTA_UPLOAD_CANCELLED');
+          if (native.code === 'http_transport_failed' && native.retryable === false) {
+            const reason = native.reason === 'tls' || native.reason === 'policy' || native.reason === 'file_read'
+              ? native.reason : 'unknown';
+            throw new BotaJsHostError('http_transport_failed', 'EncryptedUploadV2', false, undefined, reason);
+          }
+        }
+        throw failure('BOTA_UPLOAD_TRANSPORT');
       } finally { clearTimeout(deadline); slot.cancellable.delete(controller); }
     })();
     return track(slot, request);
   };
-  const retry = async <T>(slot: Slot, body: () => Promise<T>): Promise<T> => {
+  const retry = async <T>(slot: Slot, body: () => Promise<T>, policy: 'standard' | 'stagingRenewal' = 'standard'): Promise<T> => {
     for (let attempt = 0; ; attempt++) {
       check(slot);
       try { const value = await body(); check(slot); return value; }
       catch (error) {
         check(slot);
-        const plan = reduce(slot.input, { type: 'HttpPolicy', attempt,
+        const plan = reduce(slot.input, { type: 'HttpPolicy', attempt, stagingRenewal: policy === 'stagingRenewal',
           status: error instanceof HttpFailure ? error.status : null,
           transportFailure: error instanceof BotaJsHostError && error.code === 'BOTA_UPLOAD_TRANSPORT' });
         if (!plan.retry) throw error;
@@ -236,8 +261,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     try {
       const previous = { ...slot.entry! };
       const plan = reduce(slot.input, { type: 'CreateSession', entry: previous, nonce: Array.from(bytes) });
-      const response = await http(slot, plan.path, plan.bodyJSON, true,
-        () => save(slot, previous, 'session_create_unknown'), () => rollback(slot, previous));
+      const response = await http(slot, plan.path, plan.bodyJSON, {
+        drain: true, beforeDispatch: () => save(slot, previous, 'session_create_unknown'),
+        authorizationRejected: () => rollback(slot, previous),
+      });
       const committed = reduce(slot.input, { type: 'AcceptPointer', recordingId: previous.recordingId, responseJson: response }).entry;
       const digest = reduce(slot.input, { type: 'NonceHash', nonce: Array.from(bytes) }).sha256;
       await save(slot, committed, 'ready', { authorizationNonceSha256: digest });
@@ -317,7 +344,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         const plan = reduce(slot.input, { type: 'RecoverSession', entry: parent, nonce: Array.from(bytes!), expired: next.expired });
         await save(slot, parent, 'ready', { recoveryNonceBase64: plan.recoveryNonceBase64 });
         await retry(slot, async () => {
-          const response = await http(slot, plan.path, plan.bodyJSON, true);
+          const response = await http(slot, plan.path, plan.bodyJSON, { drain: true });
           const successor = reduce(slot.input, { type: 'AcceptRecovery', parent, responseJson: response, visited }).entry as Entry;
           await save(slot, successor, 'ready', { authorizationNonceSha256: plan.nonceSha256, recoveredFrom: parent });
         });
@@ -372,9 +399,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       check(slot, context); reduce(slot.input, { type: 'VerifyEvidence', evidence: mapEvidence(evidence) });
       if (!slot.uploadCiphertext) return;
       if (sink.scope !== namespace || sink.kind !== 'file') throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-      const plan = reduce(slot.input, { type: 'StagingRequest', entry: slot.entry, evidence: mapEvidence(evidence),
-        expiresAt: slot.session!.expires_at, nowMs: String(now()) });
-      const text = await http(slot, plan.path, plan.bodyJSON);
+      // Only renew the target. An uncertain file upload needs manifest reconciliation.
+      const stagingRequest = () => {
+        check(slot, context);
+        return reduce(slot.input, { type: 'StagingRequest', entry: slot.entry, evidence: mapEvidence(evidence),
+          expiresAt: slot.session!.expires_at, nowMs: String(now()) });
+      };
+      const text = await retry(slot, () => {
+        const plan = stagingRequest();
+        // Credential refresh can outlive the session.
+        return http(slot, plan.path, plan.bodyJSON, { validateRenewal: stagingRequest });
+      }, 'stagingRenewal');
       const target = reduce(slot.input, { type: 'Staging', responseJson: text, genericTarget: slot.externalTarget, expiresAt: slot.session!.expires_at, nowMs: String(now()) });
       exactUrl(target.url);
       check(slot, context);
@@ -403,6 +438,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         check(slot, context);
         if (after.durableUnits !== expected) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
       } finally { options.core.codec('hasherFree', { decoderId: hashId }); }
+      stagingRequest(); // Recheck expiry after hashing the file.
       await track(slot, options.uploadFile(target as JsV2UploadTarget, sink, context));
       check(slot, context);
     },
@@ -525,8 +561,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         { recoveryNonceBase64: slot.journal?.recoveryNonceBase64 ?? null });
       if (!slot.entry) {
         const plan = reduce(slot.input, { type: 'CreateRecording' });
-        const text = await http(slot, plan.path, plan.bodyJSON, true,
-          () => save(slot, undefined, 'recording_create_unknown'), () => rollback(slot));
+        const text = await http(slot, plan.path, plan.bodyJSON, {
+          drain: true, beforeDispatch: () => save(slot, undefined, 'recording_create_unknown'),
+          authorizationRejected: () => rollback(slot),
+        });
         const entry = reduce(slot.input, { type: 'AcceptRecording', responseJson: text }).entry;
         await save(slot, entry);
       }

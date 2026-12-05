@@ -328,6 +328,8 @@ pub enum ManagedUploadEvent {
         status: Option<u16>,
         transport_failure: bool,
         attempt: u8,
+        #[serde(default)]
+        staging_renewal: bool,
     },
     MarkerAdmission {
         status: u16,
@@ -1444,8 +1446,20 @@ impl ManagedUploadRequest {
                 status,
                 transport_failure,
                 attempt,
-            } => json!({"retry":*attempt<2
-                && (*transport_failure||status.is_some_and(|s|s==429||(500..=599).contains(&s))),"waitMs":250}),
+                staging_renewal,
+            } => {
+                // Renewing a target for the same owner sends no file bytes. Allow
+                // time for connectivity to return after leaving the device AP.
+                let delays: &[u32] = if *staging_renewal {
+                    &[2_000, 8_000, 20_000, 30_000]
+                } else {
+                    &[250, 250]
+                };
+                let transient = *transport_failure
+                    || status.is_some_and(|s| s == 429 || (500..=599).contains(&s));
+                let delay = delays.get(usize::from(*attempt));
+                json!({"retry":transient && delay.is_some(),"waitMs":delay.copied().unwrap_or(250)})
+            }
             ManagedUploadEvent::MarkerAdmission { status, state } => {
                 json!({"create":*status==404&&matches!(state.as_deref(),None|Some(""|"created"|"staging"|"staged"))})
             }
