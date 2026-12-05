@@ -7,7 +7,7 @@ import type { BotaUploadBackendAdapter } from './runtimeAdapter';
 const PREPARE_ERROR_CODES = new Set([
   'BOTA_UPLOAD_INVALID_INPUT', 'BOTA_UPLOAD_IDENTITY_CONFLICT', 'BOTA_UPLOAD_JOURNAL',
   'BOTA_UPLOAD_INVALID_DOCUMENT', 'BOTA_UPLOAD_PENDING', 'BOTA_UPLOAD_EXPIRED',
-  'BOTA_UPLOAD_STATE', 'BOTA_UPLOAD_TRANSPORT', 'BOTA_UPLOAD_RECORDING_DELETED', 'BOTA_UPLOAD_RECORDING_UNAVAILABLE',
+  'BOTA_UPLOAD_DIRECT_OWNER', 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', 'BOTA_UPLOAD_STATE', 'BOTA_UPLOAD_TRANSPORT', 'BOTA_UPLOAD_RECORDING_DELETED', 'BOTA_UPLOAD_RECORDING_UNAVAILABLE',
 ]);
 type PrepareDiagnostic = Error & { code: string; operation: string; status?: number };
 
@@ -53,12 +53,17 @@ export interface EncryptedUploadV2BackendOptions {
 }
 
 /** Generated JS host support for durable pending-create import and capture discovery. */
-export const MANAGED_CAPTURE_RECOVERY_VERSION = 1 as const;
+export const MANAGED_CAPTURE_RECOVERY_VERSION = 2 as const;
 export type EncryptedUploadV2RecoveryState = 'reconciling' | 'awaiting_device_confirmation';
 export type EncryptedUploadV2PendingCreate =
   | { phase: 'recording_create_unknown' }
   | { phase: 'session_create_unknown'; recordingId: string };
 export interface EncryptedUploadV2SyncTarget {
+  /** Set false when app evidence rules out creation even without a local session pointer. */
+  allowCreate?: boolean;
+  /** Optional evidence from the same private legacy session journal. Never log these fields. */
+  priorAuthorizationNonceSha256?: string;
+  priorRecoveryNonceBase64?: string;
   /** Import only a pending create from this exact account, binding and capture. */
   pendingCreate?: EncryptedUploadV2PendingCreate;
   /** Awaited before continuing. Publication alone never proves device confirmation. */
@@ -130,7 +135,13 @@ export function createManagedEncryptedUploadV2Backend(
         'onCredentialsRequested', 'resolveCredentials', 'rejectCredentials']);
       if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
       const pending = target.pendingCreate && { ...target.pendingCreate };
-      if ((pending || target.onRecoveryState) && !native.prepareWithRecovery) {
+      const { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 } = target;
+      const importedNonce = priorAuthorizationNonceSha256 !== undefined || priorRecoveryNonceBase64 !== undefined;
+      if ((allowCreate !== undefined && typeof allowCreate !== 'boolean')
+        || (importedNonce && (!target.priorUpload?.sessionId || !target.priorUpload.ownerRevision || pending))) {
+        throw new Error('Invalid managed recovery evidence');
+      }
+      if ((pending || importedNonce || allowCreate === false || target.onRecoveryState) && !native.prepareWithRecovery) {
         throw new Error('Managed capture recovery is unavailable on this adapter');
       }
       if (pending?.phase === 'session_create_unknown') {
@@ -211,7 +222,8 @@ export function createManagedEncryptedUploadV2Backend(
                 ownerRevision: target.priorUpload.ownerRevision } }),
             });
             prepared = native.prepareWithRecovery
-              ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState)
+              ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState,
+                { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 })
               : await native.prepare(input);
           } catch (error) {
             if (revision === providerRevision) preparationFailure = prepareDiagnostic(error);

@@ -21,7 +21,8 @@ export type BotaDeviceAdapter = Partial<Omit<BotaRuntimeSpec, 'getConstants'>>;
 export type BotaNativeOperation = keyof BotaDeviceAdapter;
 export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>> & {
   prepareWithRecovery?(inputJSON: string, pendingPhase?: EncryptedUploadV2PendingCreate['phase'],
-    onState?: EncryptedUploadV2SyncTarget['onRecoveryState']): Promise<string>;
+    onState?: EncryptedUploadV2SyncTarget['onRecoveryState'],
+    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64'>): Promise<string>;
   inspectManagedRecovery?(captureJSON: string, signal: AbortSignal): Promise<{ transport: 'ble' | 'local_wifi' } | undefined>;
 };
 

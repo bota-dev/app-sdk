@@ -700,66 +700,6 @@ fn generic_target_headers_require_capability_and_reject_framing_or_duplicates() 
 }
 
 #[test]
-fn dashboard_capture_discovery_requires_explicit_absence_for_unknown_results() {
-    let mut i = input();
-    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
-    i["scope"]["endUserId"] = json!("user:a@example.org");
-    let plan = run(&i, json!({"type":"ReconcilePlan"})).unwrap();
-    assert_eq!(
-        plan["path"],
-        "/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/reconcile?include_deleted=true&recovery=1&end_user_id=user%3Aa%40example.org"
-    );
-    let lookup = |previous: Value, uncertain: bool, response: Value| {
-        run(
-            &i,
-            json!({"type":"ReconcilePointer","previous":previous,"uncertain":uncertain,"responseJson":response.to_string()}),
-        )
-    };
-    let absent = json!({"profile":"encrypted_upload_v2","absent":true});
-    let create = lookup(Value::Null, true, absent.clone()).unwrap();
-    assert_eq!(
-        create["create"]["path"],
-        "/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/recordings"
-    );
-    let body: Value = serde_json::from_str(create["create"]["bodyJSON"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        body["capture"],
-        serde_json::from_str::<Value>(plan["bodyJSON"].as_str().unwrap()).unwrap()
-    );
-    assert_eq!(
-        lookup(Value::Null, false, Value::Null).unwrap()["create"]["path"],
-        "/dashboard/projects/p/recordings"
-    );
-    assert!(lookup(Value::Null, true, Value::Null).unwrap()["create"].is_null());
-    assert!(lookup(entry(), false, absent).unwrap()["create"].is_null());
-    let pointer = json!({"profile":"encrypted_upload_v2","recording_id":"rec_1","session_id":SESSION,"owner_revision":2});
-    assert_eq!(
-        lookup(Value::Null, true, pointer.clone()).unwrap()["entry"],
-        entry()
-    );
-    assert_eq!(
-        lookup(json!({"recordingId":"rec_other"}), true, pointer.clone()).unwrap_err(),
-        ManagedUploadError::IdentityConflict
-    );
-    let mut bad = pointer;
-    bad["absent"] = json!(true);
-    assert_eq!(
-        lookup(Value::Null, false, bad).unwrap_err(),
-        ManagedUploadError::InvalidDocument
-    );
-}
-
-#[test]
-fn a_lost_recovery_replays_the_parent_instead_of_adopting_an_unproven_successor() {
-    let mut i = input();
-    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
-    let pointer = json!({"profile":"encrypted_upload_v2","recording_id":"rec_1","session_id":UUID,"owner_revision":3});
-    let result=run(&i,json!({"type":"ReconcilePointer","previous":entry(),"uncertain":true,"recovering":true,"responseJson":pointer.to_string()})).unwrap();
-    assert_eq!(result["entry"], entry());
-    assert_eq!(result["expectedSuccessor"]["sessionId"], UUID);
-}
-
-#[test]
 fn dashboard_published_keeps_the_exact_owner_even_after_lost_recovery() {
     let mut i = input();
     i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
@@ -771,28 +711,56 @@ fn dashboard_published_keeps_the_exact_owner_even_after_lost_recovery() {
 }
 
 #[test]
-fn only_guarded_recording_only_discovery_can_authorize_a_session() {
+fn dashboard_prepare_uses_one_capture_key_and_blocks_recreation_with_owner_evidence() {
     let mut i = input();
     i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
-    let mut pointer = json!({"profile":"encrypted_upload_v2","recording_id":"rec_1","session_id":null,"owner_revision":null});
-    let resolve = |v: &Value| {
+    let request = |previous: Value, allow: bool, checkpoint: bool, nonce: Value| {
         run(
             &i,
-            json!({"type":"ReconcilePointer","previous":{"recordingId":"rec_1"},"uncertain":true,"responseJson":v.to_string()}),
+            json!({"type":"PreparePlan","previous":previous,"allowCreate":allow,"hasCheckpoint":checkpoint,"nonce":nonce}),
         )
     };
+    let first = request(Value::Null, true, false, Value::Null).unwrap();
     assert_eq!(
-        resolve(&pointer).unwrap_err(),
-        ManagedUploadError::IdentityConflict
+        first["path"],
+        "/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/prepare"
     );
-    pointer["guarded"] = json!("true");
-    assert_eq!(
-        resolve(&pointer).unwrap_err(),
-        ManagedUploadError::IdentityConflict
-    );
-    pointer["guarded"] = json!(true);
-    assert_eq!(
-        resolve(&pointer).unwrap()["entry"],
-        json!({"recordingId":"rec_1"})
-    );
+    let body = |v: &Value| serde_json::from_str::<Value>(v["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(body(&first)["recording_uuid"], UUID);
+    assert_eq!(body(&first)["end_user_id"], "eu_1");
+    assert_eq!(body(&first)["allow_create"], true);
+    assert!(body(&first).get("auth_nonce_base64").is_none());
+    let next = request(
+        json!({"recordingId":"rec_1"}),
+        true,
+        false,
+        json!(vec![1; 16]),
+    )
+    .unwrap();
+    assert_eq!(body(&next)["expected_recording_id"], "rec_1");
+    assert_eq!(body(&next)["auth_nonce_base64"], "AQEBAQEBAQEBAQEBAQEBAQ==");
+    for (previous, allow, checkpoint) in [
+        (entry(), true, false),
+        (Value::Null, false, false),
+        (Value::Null, true, true),
+    ] {
+        assert_eq!(
+            body(&request(previous.clone(), allow, checkpoint, Value::Null).unwrap())["allow_create"],
+            false
+        );
+        assert!(request(previous, allow, checkpoint, json!(vec![1; 16])).is_err());
+    }
+}
+#[test]
+fn switching_from_wifi_to_ble_uses_recovery_even_with_the_same_nonce() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let mut s = session();
+    s["channel"] = json!("local_wifi");
+    let decision=run(&i,json!({"type":"RestoreDecision","entry":entry(),"responseJson":s.to_string(),"nowMs":1,"authorizationNonceSha256":digest(&[1;16]),"nonce":vec![1;16],"hop":0})).unwrap();
+    assert_eq!(decision["recover"], true);
+    let plan=run(&i,json!({"type":"RecoverSession","entry":entry(),"nonce":vec![1;16],"expired":false,"sourceChannel":"local_wifi"})).unwrap();
+    let body: Value = serde_json::from_str(plan["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(body["reason"], "channel_changed");
+    assert_eq!(body["channel"], "ble");
 }

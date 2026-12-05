@@ -361,7 +361,10 @@ fn reduce_managed(mut value: Value) -> Result<Vec<u8>, DeviceSdkError> {
             if let Some(now) = event.get_mut("nowMs") {
                 integer(now)?;
             }
-            if event.get("type").and_then(Value::as_str) == Some("LocalWifiRecovery") {
+            if matches!(
+                event.get("type").and_then(Value::as_str),
+                Some("LocalWifiRecovery" | "CheckLocalCapture")
+            ) {
                 let checkpoint = event.get_mut("checkpoint")?;
                 integer(checkpoint.get_mut("ciphertext_length")?)?;
                 integer(checkpoint.get_mut("next_ciphertext_offset")?)?;

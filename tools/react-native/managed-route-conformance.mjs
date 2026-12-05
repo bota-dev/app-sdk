@@ -36,19 +36,15 @@ export function runManagedRouteConformance(codec, success, check, same) {
     check(reduce({ type: 'CreateRecording' }).error.code === 'BOTA_UPLOAD_INVALID_INPUT', 'Malformed managed prefix must reject');
   });
   input.scope.apiBasePath = '/dashboard/projects/p';
-  var lookup = reduce({ type: 'ReconcilePlan' }).value;
-  same(lookup.path, '/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/reconcile?include_deleted=true&recovery=1&end_user_id=eu_1', 'Scoped Dashboard lookup');
-  function resolve(pointer) {
-    return reduce({ type: 'ReconcilePointer', previous: null, uncertain: true, responseJson: JSON.stringify(pointer) });
-  }
-  check(!resolve(null).value.create, 'Legacy absence cannot replace an unknown create');
-  var guarded = resolve({ profile: 'encrypted_upload_v2', absent: true }).value.create;
-  same(guarded.path, '/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/recordings', 'Guarded Dashboard route');
-  same(JSON.stringify(JSON.parse(guarded.bodyJSON).capture), JSON.stringify(JSON.parse(lookup.bodyJSON)), 'Same capture on lookup and creation');
-  var pending = { profile: 'encrypted_upload_v2', recording_id: 'rec_1', session_id: null, owner_revision: null };
-  same(resolve(pending).error.code, 'BOTA_UPLOAD_IDENTITY_CONFLICT', 'Legacy recording-only response has no binding proof');
-  pending.guarded = true;
-  same(resolve(pending).value.entry.recordingId, 'rec_1', 'Guarded pending recording keeps its ID');
+  var request = reduce({ type: 'PreparePlan', previous: null, allowCreate: true, hasCheckpoint: false }).value;
+  same(request.path, '/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/prepare', 'Scoped Dashboard prepare');
+  var capture = JSON.parse(request.bodyJSON);
+  same(capture.recording_uuid, input.recording.uuid, 'Stable capture identity');
+  check(capture.allow_create && !capture.auth_nonce_base64, 'First call is a nonce-free lookup');
+  var known = { recordingId: 'rec_1', sessionId: input.recording.uuid, ownerRevision: 1 };
+  var existing = JSON.parse(reduce({ type: 'PreparePlan', previous: known, allowCreate: true, hasCheckpoint: false }).value.bodyJSON);
+  same(existing.expected_recording_id, known.recordingId, 'Bound existing recording');
+  same(existing.allow_create, false, 'Never recreate a known session');
   delete input.scope.apiBasePath;
   same(reduce({ type: 'CreateRecording' }).value.path, '/v1/recordings', 'Omitted managed prefix keeps v1');
 }
