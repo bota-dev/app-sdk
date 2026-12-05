@@ -1,3 +1,4 @@
+import type { RecordingActivitySubscription } from '../recordingActivity';
 import type { GrantControlLease, OwnedCommandControls } from '../managers/connectionAuthorization';
 import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
@@ -80,7 +81,7 @@ const controls = [
   'readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration',
   'readStatus', 'isProvisioned', 'readPublicKey', 'readAuthNonce', 'setApiEndpoint',
   'deliverCertificate', 'deliverBackendPublicKey', 'writeGrant', 'syncTime',
-  'requestStartRecording', 'requestStopRecording', 'readRecordingState',
+  'requestStartRecording', 'requestStopRecording', 'readRecordingState', 'readRecordingActivity',
   'readFindChallenge', 'readFindBindingChallenge', 'confirmFindBinding', 'readFindCapabilities', 'readFindStatus', 'requestFindDevice',
   'startRecordingStateUpdates', 'stopRecordingStateUpdates', 'configureSecureWiFi', 'configureWiFi', 'disconnectWiFi',
   'readConnectionSettings', 'writeConnectionSettings', 'readWiFiStatus', 'readWiFiProvisioningVersion', 'scanWiFiNetworks',
@@ -447,6 +448,19 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           });
         } finally { context.signal.removeEventListener('abort', attempt.cancel); }
       }, attempt.signal) as T;
+    },
+    async subscribeToRecordingActivity(device, listener, shouldRefresh = () => true) {
+      const physical = { ...captured(device) };
+      const owner = deviceControls;
+      const allowed = () => owner === deviceControls && shouldRefresh();
+      const refresh = async (current: () => boolean) => {
+        if (!current() || !allowed()) return null;
+        return queueControl('readRecordingActivity', [physical], async context =>
+          current() && allowed() ? owner.execute('readRecordingActivity', [physical, () => current() && allowed()], context) : null);
+      };
+      return await queueControl('subscribeToRecordingActivity', [physical], context =>
+        allowed() ? owner.execute('subscribeToRecordingActivity', [physical, listener, refresh, allowed], context) : Promise.resolve(null)
+      ) as RecordingActivitySubscription | null;
     },
     async readInstalledFirmwareVersion(serialNumber) {
       const device = captured();

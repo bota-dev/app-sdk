@@ -182,3 +182,5 @@ export type {
 export type { FindDeviceCapabilities, FindDeviceStatus, FindDeviceRequest, FindBindingProvider } from './findDevice';
 
 export { default as nativeLocalWifiTransport } from './specs/NativeBotaLocalWifiTransport';
+
+export type { RecordingActivity, RecordingActivityListener, RecordingActivitySubscription } from './recordingActivity';

@@ -6,7 +6,11 @@ import XCTest
 final class DeviceControlRecordingTests: XCTestCase {
     func testStartRecordingSubscribesBeforeWritingTheSharedOpcode() async throws {
         let fixture = await RecordingControlRuntimeFixture(
-            notifications: [BotaBluetoothUUIDs.recordingStatus: [Data([1, 1, 0, 0, 0, 0])]]
+            notifications: [BotaBluetoothUUIDs.recordingStatus: [
+                Data(repeating: 0, count: 18),
+                Data([1, 0, 1]) + Data(repeating: 0, count: 19),
+                Data([1, 1, 0, 0, 0, 0]),
+            ]]
         )
         let controls = DeviceControlManager()
         await controls.attach(fixture.runtime)

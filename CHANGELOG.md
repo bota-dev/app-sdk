@@ -32,6 +32,11 @@ tracked separately.
   in the Android, Apple, React Native and Web SDKs. Older firmware and
   unverified Internet reachability keep existing Wi-Fi connection behavior.
 
+- Recognize paused recordings across SDK bindings. React Native apps using
+  the generated JavaScript runtime can read or observe the active session
+  and its captured media duration. Legacy snapshots retain an unknown
+  duration. See the [recording activity contract](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased).
+
 - Ordinary encrypted uploads can relay customer P-256, P-384 and RSA-2048
   recording-key envelopes when firmware advertises the profiles and both
   document limits fit. BLE and local Wi-Fi use the selected manifest size.

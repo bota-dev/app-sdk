@@ -4,6 +4,12 @@ import XCTest
 @testable import BotaAppSDK
 
 final class ModelMappingTests: XCTestCase {
+    func testPausedDeviceStatusRetainsCharging() throws {
+        let status = try CoreModelMapper().parseDeviceStatus(Self.hex("4000080000000000010000000000"))
+        XCTAssertEqual(status.state, .known(.paused))
+        XCTAssertTrue(status.flags.charging)
+    }
+
     func testUnknownDeviceStatusValuesRemainObservable() throws {
         let mapper = try CoreModelMapper()
 

@@ -1713,6 +1713,7 @@ function normalizeDeviceState(value: unknown): { state: DeviceState; stateRaw?: 
     const known: Record<string, DeviceState> = {
       Idle: 'idle',
       Recording: 'recording',
+      Paused: 'paused',
       Syncing: 'syncing',
       Uploading: 'uploading',
       Charging: 'charging',
