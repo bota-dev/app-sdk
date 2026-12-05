@@ -52,7 +52,17 @@ export interface EncryptedUploadV2BackendOptions {
   getAccessToken(signal: AbortSignal): Promise<string>;
 }
 
+/** Generated JS host support for durable pending-create import and capture discovery. */
+export const MANAGED_CAPTURE_RECOVERY_VERSION = 1 as const;
+export type EncryptedUploadV2RecoveryState = 'reconciling' | 'awaiting_device_confirmation';
+export type EncryptedUploadV2PendingCreate =
+  | { phase: 'recording_create_unknown' }
+  | { phase: 'session_create_unknown'; recordingId: string };
 export interface EncryptedUploadV2SyncTarget {
+  /** Import only a pending create from this exact account, binding and capture. */
+  pendingCreate?: EncryptedUploadV2PendingCreate;
+  /** Awaited before continuing. Publication alone never proves device confirmation. */
+  onRecoveryState?: (state: EncryptedUploadV2RecoveryState) => void | Promise<void>;
   transport?: 'ble' | 'local_wifi';
   deviceId: string;
   bindingGeneration: number;
@@ -63,6 +73,10 @@ export interface EncryptedUploadV2SyncTarget {
 }
 
 export interface EncryptedUploadV2Backend {
+  /** Local route hint only. Older adapters or journals without a known route return undefined. */
+  inspectRecovery?(device: ConnectedDevice, recording: BotaEncryptedUploadV2Recording,
+    target: Pick<EncryptedUploadV2SyncTarget, 'deviceId' | 'bindingGeneration' | 'signal'>):
+    Promise<{ transport: 'ble' | 'local_wifi' } | undefined>;
   /** Reinvoking after restart/reconnect resumes the native journal for this exact recording. */
   sync(device: ConnectedDevice, recording: BotaEncryptedUploadV2Recording,
     target: EncryptedUploadV2SyncTarget): Promise<{ recordingId: string }>;
@@ -85,7 +99,29 @@ export function createManagedEncryptedUploadV2Backend(
   const apiOrigin = url.origin;
   const attempts = new Set<{ cancel(): Promise<void>; settled: Promise<void> }>();
   let disposed = false;
+  const capture = (device: ConnectedDevice, recording: BotaEncryptedUploadV2Recording,
+    target: Pick<EncryptedUploadV2SyncTarget, 'deviceId' | 'bindingGeneration'>) => ({
+    scope: { apiOrigin, apiBasePath: path, scopeKey: config.scopeKey,
+      accountId: config.accountId, projectId: config.projectId, endUserId: config.endUserId,
+      organizationId: config.organizationId ?? '', environment: config.environment,
+      deviceId: target.deviceId, bindingGeneration: target.bindingGeneration,
+      serialNumber: device.serialNumber, nativeDeviceId: device.id },
+    recording: { uuid: recording.uuid, generation: recording.generation,
+      ciphertextLength: recording.ciphertextLength, ciphertextSha256: recording.ciphertextSha256,
+      startedAtMs: recording.startedAtMs, durationMs: recording.durationMs,
+      plaintextLength: recording.plaintextLength, storageFormat: recording.storageFormat,
+      ...(recording.markersRequired ? { markersRequired: true } : {}) },
+  });
   const backend: EncryptedUploadV2Backend = {
+    async inspectRecovery(device, recording, target) {
+      const check = () => {
+        if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
+      };
+      check();
+      const result = await native?.inspectManagedRecovery?.(JSON.stringify(capture(device, recording, target)), target.signal ?? config.signal);
+      check();
+      return result;
+    },
     async sync(device, recording, target) {
       device = { ...device };
       recording = { ...recording };
@@ -93,6 +129,18 @@ export function createManagedEncryptedUploadV2Backend(
       requireUploadBackend(native, 'encryptedUploadBackend', ['prepare', 'cancel', 'complete',
         'onCredentialsRequested', 'resolveCredentials', 'rejectCredentials']);
       if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
+      const pending = target.pendingCreate && { ...target.pendingCreate };
+      if ((pending || target.onRecoveryState) && !native.prepareWithRecovery) {
+        throw new Error('Managed capture recovery is unavailable on this adapter');
+      }
+      if (pending?.phase === 'session_create_unknown') {
+        if (!pending.recordingId || (target.priorUpload && target.priorUpload.recordingId !== pending.recordingId)) {
+          throw new Error('Conflicting pending upload identity');
+        }
+        target.priorUpload ??= { recordingId: pending.recordingId };
+      } else if (pending && (pending.phase !== 'recording_create_unknown' || target.priorUpload)) {
+        throw new Error('Invalid pending upload identity');
+      }
       const signal = new AbortController();
       let operationId: string | undefined;
       let selected: (BotaEncryptedUploadV2ProfileDecision & { recordingId: string }) | undefined;
@@ -144,33 +192,28 @@ export function createManagedEncryptedUploadV2Backend(
           const revision = ++providerRevision;
           preparationFailure = undefined;
           let prepared: string;
-          try { prepared = await native.prepare(JSON.stringify({
-            operationId,
-            scope: { apiOrigin, apiBasePath: path, scopeKey: config.scopeKey,
-              accountId: config.accountId, projectId: config.projectId, endUserId: config.endUserId,
-              organizationId: config.organizationId ?? '', environment: config.environment,
-              deviceId: target.deviceId, bindingGeneration: target.bindingGeneration,
-              serialNumber: device.serialNumber, nativeDeviceId: device.id },
-            recording: { uuid: context.recording.uuid, generation: context.recording.generation,
-              ciphertextLength: context.recording.ciphertextLength, ciphertextSha256: context.recording.ciphertextSha256,
-              startedAtMs: context.recording.startedAtMs, durationMs: context.recording.durationMs,
-              plaintextLength: context.recording.plaintextLength, storageFormat: context.recording.storageFormat,
-              ...(context.recording.markersRequired ? { markersRequired: true } : {}) },
-            capability: { rawValueHex: context.capability.rawValueHex, flags: context.capability.flags,
-              ...(target.transport === 'local_wifi' ? { localWifiRawValueHex: context.capability.localWifiRawValueHex } : {}) },
-            ...(context.checkpoint === undefined ? {} : { checkpoint: {
-              version: context.checkpoint.version, uploadSessionId: context.checkpoint.uploadSessionId,
-              ownerRevision: context.checkpoint.ownerRevision, revision: context.checkpoint.revision,
-              nextCiphertextOffset: context.checkpoint.nextCiphertextOffset, prefixSha256: context.checkpoint.prefixSha256,
-              highestContiguousSequence: context.checkpoint.highestContiguousSequence,
-              transportSessionId: context.checkpoint.transportSessionId, sinkRegistrationId: context.checkpoint.sinkRegistrationId,
-              windowPackets: context.checkpoint.windowPackets, dataPayloadBytes: context.checkpoint.dataPayloadBytes,
-            } }),
-            ...(target.priorUpload === undefined ? {} : { priorJournalEntry: {
-              recordingId: target.priorUpload.recordingId, sessionId: target.priorUpload.sessionId,
-              ownerRevision: target.priorUpload.ownerRevision } }),
-          })); }
-          catch (error) {
+          try {
+            const input = JSON.stringify({
+              operationId,
+              ...capture(device, context.recording, target),
+              capability: { rawValueHex: context.capability.rawValueHex, flags: context.capability.flags,
+                ...(target.transport === 'local_wifi' ? { localWifiRawValueHex: context.capability.localWifiRawValueHex } : {}) },
+              ...(context.checkpoint === undefined ? {} : { checkpoint: {
+                version: context.checkpoint.version, uploadSessionId: context.checkpoint.uploadSessionId,
+                ownerRevision: context.checkpoint.ownerRevision, revision: context.checkpoint.revision,
+                nextCiphertextOffset: context.checkpoint.nextCiphertextOffset, prefixSha256: context.checkpoint.prefixSha256,
+                highestContiguousSequence: context.checkpoint.highestContiguousSequence,
+                transportSessionId: context.checkpoint.transportSessionId, sinkRegistrationId: context.checkpoint.sinkRegistrationId,
+                windowPackets: context.checkpoint.windowPackets, dataPayloadBytes: context.checkpoint.dataPayloadBytes,
+              } }),
+              ...(target.priorUpload === undefined ? {} : { priorJournalEntry: {
+                recordingId: target.priorUpload.recordingId, sessionId: target.priorUpload.sessionId,
+                ownerRevision: target.priorUpload.ownerRevision } }),
+            });
+            prepared = native.prepareWithRecovery
+              ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState)
+              : await native.prepare(input);
+          } catch (error) {
             if (revision === providerRevision) preparationFailure = prepareDiagnostic(error);
             throw error;
           }

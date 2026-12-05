@@ -55,6 +55,8 @@ export type { BotaJsHostPorts, JsBlePort, JsFilePort, JsHostContext, JsPersisten
   JsNetworkPort, JsLifecyclePort, OpaqueHostHandle } from './jsHost/contracts';
 
 export { BOTA_RUNTIME_API_VERSION, BotaRuntimeCompatibilityError } from './runtimeAdapter';
+export { MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
+export type { EncryptedUploadV2RecoveryState, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 export type { BotaDeviceAdapter, BotaNativeOperation, BotaUploadBackendAdapter } from './runtimeAdapter';
 export type { BotaReconnectPolicy } from './reconnectPolicy';
 export type { BotaFirmwareRecoveryPolicy } from './firmwareRecovery';

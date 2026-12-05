@@ -698,3 +698,74 @@ fn generic_target_headers_require_capability_and_reject_framing_or_duplicates() 
     );
     assert!(run(&i, stage(json!({"X-Test":"a".repeat(2049)}))).is_err());
 }
+
+#[test]
+fn dashboard_capture_discovery_requires_explicit_absence_for_unknown_results() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    i["scope"]["endUserId"] = json!("user:a@example.org");
+    let plan = run(&i, json!({"type":"ReconcilePlan"})).unwrap();
+    assert_eq!(
+        plan["path"],
+        "/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/reconcile?include_deleted=true&recovery=1&end_user_id=user%3Aa%40example.org"
+    );
+    let lookup = |previous: Value, uncertain: bool, response: Value| {
+        run(
+            &i,
+            json!({"type":"ReconcilePointer","previous":previous,"uncertain":uncertain,"responseJson":response.to_string()}),
+        )
+    };
+    let absent = json!({"profile":"encrypted_upload_v2","absent":true});
+    let create = lookup(Value::Null, true, absent.clone()).unwrap();
+    assert_eq!(
+        create["create"]["path"],
+        "/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/recordings"
+    );
+    let body: Value = serde_json::from_str(create["create"]["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body["capture"],
+        serde_json::from_str::<Value>(plan["bodyJSON"].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(
+        lookup(Value::Null, false, Value::Null).unwrap()["create"]["path"],
+        "/dashboard/projects/p/recordings"
+    );
+    assert!(lookup(Value::Null, true, Value::Null).unwrap()["create"].is_null());
+    assert!(lookup(entry(), false, absent).unwrap()["create"].is_null());
+    let pointer = json!({"profile":"encrypted_upload_v2","recording_id":"rec_1","session_id":SESSION,"owner_revision":2});
+    assert_eq!(
+        lookup(Value::Null, true, pointer.clone()).unwrap()["entry"],
+        entry()
+    );
+    assert_eq!(
+        lookup(json!({"recordingId":"rec_other"}), true, pointer.clone()).unwrap_err(),
+        ManagedUploadError::IdentityConflict
+    );
+    let mut bad = pointer;
+    bad["absent"] = json!(true);
+    assert_eq!(
+        lookup(Value::Null, false, bad).unwrap_err(),
+        ManagedUploadError::InvalidDocument
+    );
+}
+
+#[test]
+fn a_lost_recovery_replays_the_parent_instead_of_adopting_an_unproven_successor() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let pointer = json!({"profile":"encrypted_upload_v2","recording_id":"rec_1","session_id":UUID,"owner_revision":3});
+    let result=run(&i,json!({"type":"ReconcilePointer","previous":entry(),"uncertain":true,"recovering":true,"responseJson":pointer.to_string()})).unwrap();
+    assert_eq!(result["entry"], entry());
+    assert_eq!(result["expectedSuccessor"]["sessionId"], UUID);
+}
+
+#[test]
+fn dashboard_published_keeps_the_exact_owner_even_after_lost_recovery() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let mut published = session();
+    published["state"] = json!("published");
+    let result=run(&i,json!({"type":"RestoreDecision","entry":entry(),"responseJson":published.to_string(),"nowMs":1,"recoveryNonceBase64":"AAAAAAAAAAAAAAAAAAAAAA==","hop":0,"retainedAuthorizationRejected":true})).unwrap();
+    assert_eq!(result["recover"], false);
+    assert_eq!(result["checkNonce"], false);
+}

@@ -170,7 +170,7 @@ test('actual generated HTTP conflict composes through client redaction without e
 test('the public managed facade returns the Dashboard recording outcome for an imported prior session', async () => {
   for (const confirmed of [false, true]) {
     const { f, core, managed, journal, http } = runtimeFixture(url => {
-      if (!url.endsWith('/reconcile?include_deleted=true')) return [404, { error: { code: 'not_found' } }];
+      if (!url.includes('/reconcile?include_deleted=true&recovery=1&end_user_id=')) return [404, { error: { code: 'not_found' } }];
       return confirmed ? [410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }] : [200, null];
     });
     f.config.baseUrl = 'https://api.example.com/dashboard/projects/project';
@@ -179,9 +179,37 @@ test('the public managed facade returns the Dashboard recording outcome for an i
       await assert.rejects(f.create().sync(device, recording, { ...target, priorUpload: old }), {
         code: confirmed ? 'BOTA_UPLOAD_RECORDING_DELETED' : 'BOTA_UPLOAD_RECORDING_UNAVAILABLE', operation: 'PrepareEncryptedUploadV2',
       });
-      assert.deepEqual(http.map(({ request }) => request.method), ['GET', 'POST']);
+      assert.deepEqual(http.map(({ request }) => request.method), ['POST']);
       assert.equal([...journal.values()][0].phase, confirmed ? 'recording_deleted' : 'reconcile_required');
       assert.equal(f.subscriptions.size, 0);
     } finally { await managed.dispose(); core.dispose?.(); }
   }
+});
+
+test('public recovery imports only the exact pending create, awaits the app and inspects without creating work', async () => {
+  const { f, core, managed, journal, http } = runtimeFixture(() => [200, null]);
+  f.native.prepareWithRecovery = managed.prepareWithRecovery;
+  f.native.inspectManagedRecovery = managed.inspectManagedRecovery;
+  f.config.baseUrl = 'https://api.example.com/dashboard/projects/project';
+  const entered = deferred(), gate = deferred();
+  try {
+    const api = f.create();
+    assert.equal(await api.inspectRecovery(device, recording, target), undefined);
+    assert.equal(http.length, 0);
+    assert.equal(journal.size, 0);
+    const attempt = api.sync(device, recording, { ...target,
+      pendingCreate: { phase: 'session_create_unknown', recordingId: 'rec_1' },
+      onRecoveryState: async state => { entered.resolve(state); await gate.promise; } });
+    assert.equal(await entered.promise, 'reconciling');
+    assert.equal(http.length, 0);
+    gate.resolve();
+    await assert.rejects(attempt, { code: 'BOTA_UPLOAD_PENDING' });
+    assert.equal(http.length, 1);
+    assert.equal([...journal.values()][0].phase, 'session_create_unknown');
+    assert.equal([...journal.values()][0].entry.recordingId, 'rec_1');
+    assert.equal(await api.inspectRecovery(device, recording, target), undefined);
+    await assert.rejects(api.sync(device, recording, { ...target, priorUpload: { recordingId: 'rec_other' },
+      pendingCreate: { phase: 'session_create_unknown', recordingId: 'rec_1' } }), /Conflicting/);
+    assert.equal(http.length, 1);
+  } finally { gate.resolve(); await managed.dispose(); core.dispose(); }
 });

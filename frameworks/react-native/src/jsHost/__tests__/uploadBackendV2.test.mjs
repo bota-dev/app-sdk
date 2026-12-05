@@ -381,7 +381,12 @@ for (const { name, rotated, offset, successor } of [
 ]) test('restoring an interrupted BLE session: ' + name, async () => {
   const f = fixture((url, request) => {
     if (url.endsWith('/recover')) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
-    if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
+    if (url.endsWith(SUCCESSOR)) {
+      const renewed = Buffer.from(authorization);
+      renewed.fill(2, 136, 152);
+      return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3,
+        authorization_base64: renewed.toString('base64'), authorization_sha256: hex(renewed) }));
+    }
     if (url.endsWith(SESSION)) return response(url, 200, session());
     return baseHandler(url, request);
   });
@@ -661,14 +666,28 @@ function dashboardInput(id) {
   return value;
 }
 function reconciliationPointer(sessionId, ownerRevision) {
-  return { profile: 'encrypted_upload_v2', recording_id: 'rec_1', session_id: sessionId, owner_revision: ownerRevision };
+  return { profile: 'encrypted_upload_v2', recording_id: 'rec_1', session_id: sessionId, owner_revision: ownerRevision,
+    ...(sessionId === null ? { guarded: true } : {}) };
+}
+
+const reconcile = '/reconcile?include_deleted=true&recovery=1&end_user_id=eu_1';
+const absent = { profile: 'encrypted_upload_v2', absent: true };
+const conflict = { error: { code: 'encrypted_upload_v2_session_conflict' } };
+function existingDashboard(handler) {
+  const f = fixture((url, request, calls) => {
+    if (calls.length === 1 && url.endsWith(reconcile)) return response(url, 200, null);
+    if (calls.length <= 3 && (url.endsWith('/recordings') || url.endsWith('/sessions'))) return baseHandler(url, request);
+    return handler(url, request);
+  });
+  f.nonceState.value = '07'.repeat(16);
+  return f;
 }
 
 test('dashboard restore separates confirmed deletion from an unavailable recording and retains the device evidence', async () => {
   let confirmed = false;
-  const f = fixture((url, request) => {
+  const f = existingDashboard((url, request) => {
     if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) {
+    if (url.endsWith(reconcile)) {
       assert.equal(request.method, 'POST');
       assert.deepEqual(JSON.parse(request.body), { binding_generation: 2, recording_uuid: UUID, recording_generation: 3,
         storage_format: 'bota_enc_v2', channel: 'ble', capabilities_base64: Buffer.alloc(24).toString('base64'),
@@ -684,7 +703,7 @@ test('dashboard restore separates confirmed deletion from an unavailable recordi
     assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
     confirmed = true;
     await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('deleted'))), { code: 'BOTA_UPLOAD_RECORDING_DELETED' });
-    assert.equal(f.calls.filter(c => c.url.endsWith(SESSION)).length, 1);
+    assert.equal(f.calls.filter(c => c.url.endsWith(SESSION)).length, 0);
     const calls = f.calls.length;
     await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), { code: 'BOTA_UPLOAD_RECORDING_DELETED' });
     assert.equal(f.calls.length, calls);
@@ -693,31 +712,21 @@ test('dashboard restore separates confirmed deletion from an unavailable recordi
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
-test('dashboard restore creates only a session for the same confirmed pending recording using a fresh nonce', async () => {
-  let created = 0;
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) return response(url, 200, reconciliationPointer(null, null));
-    if (url.endsWith('/sessions') && ++created > 1) {
-      assert.equal(JSON.parse(request.body).auth_nonce_base64, Buffer.alloc(16, 4).toString('base64'));
-      return response(url, 201, session({ session_id: SUCCESSOR, owner_revision: 1 }));
-    }
-    return baseHandler(url, request);
-  });
+test('a known session cannot be replaced by a recording-only pointer', async () => {
+  const f = existingDashboard(url => url.endsWith(SESSION) ? response(url, 404, {}) :
+    response(url, 200, reconciliationPointer(null, null)));
   try {
     await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    f.nonceState.value = '04'.repeat(16);
-    const selected = JSON.parse(await f.backend.prepare(JSON.stringify(dashboardInput('resume'))));
-    assert.equal(selected.uploadSessionId, SUCCESSOR);
-    assert.equal(f.calls.filter(c => c.url.endsWith('/recordings')).length, 1);
-    assert.equal([...f.journal.values()][0].authorizationNonceSha256, hex(Buffer.alloc(16, 4)));
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('resume'))), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
+    assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 1);
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
 test('dashboard restore validates the authoritative successor and resumes using its own authorization nonce', async () => {
-  const f = fixture((url, request) => {
+  const f = existingDashboard((url, request) => {
     if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) return response(url, 200, reconciliationPointer(SUCCESSOR, 3));
+    if (url.endsWith(reconcile)) return response(url, 200, reconciliationPointer(SUCCESSOR, 3));
     if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
     return baseHandler(url, request);
   });
@@ -740,8 +749,8 @@ test('restore rejects unverifiable responses without replacing a prior owner', a
     [200, { ...reconciliationPointer(null, null), recording_id: 'rec_other' }, 'BOTA_UPLOAD_IDENTITY_CONFLICT'],
     [200, reconciliationPointer(SUCCESSOR, 2), 'BOTA_UPLOAD_IDENTITY_CONFLICT'],
   ]) {
-    const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
-      url.endsWith('/reconcile?include_deleted=true') ? response(url, status, value) : baseHandler(url, request));
+    const f = existingDashboard((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
+      url.endsWith(reconcile) ? response(url, status, value) : baseHandler(url, request));
     try {
       await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
       const before = [...f.journal.values()][0];
@@ -753,22 +762,22 @@ test('restore rejects unverifiable responses without replacing a prior owner', a
 });
 
 test('a dangling Dashboard pointer cannot restart cloud creation or repeat the stale initial GET', async () => {
-  const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
-    url.endsWith('/reconcile?include_deleted=true') ? response(url, 200, reconciliationPointer(SESSION, 2)) : baseHandler(url, request));
+  const f = existingDashboard((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
+    url.endsWith(reconcile) ? response(url, 200, reconciliationPointer(SESSION, 2)) : baseHandler(url, request));
   try {
     await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
     for (const attempt of ['second', 'third']) {
       await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput(attempt))), { code: 'BOTA_UPLOAD_RECORDING_UNAVAILABLE' });
     }
     assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 1);
-    assert.equal(f.calls.filter(c => c.url.endsWith(SESSION)).length, 3);
+    assert.equal(f.calls.filter(c => c.url.endsWith(SESSION)).length, 2);
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
 test('dashboard cannot move a BLE checkpoint to another owner or a sessionless recording', async () => {
   for (const pointer of [reconciliationPointer(null, null), reconciliationPointer(SUCCESSOR, 3)]) {
-    const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
-      url.endsWith('/reconcile?include_deleted=true') ? response(url, 200, pointer) : baseHandler(url, request));
+    const f = existingDashboard((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
+      url.endsWith(reconcile) ? response(url, 200, pointer) : baseHandler(url, request));
     try {
       await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
       const value = dashboardInput('again');
@@ -793,9 +802,9 @@ test('unscoped customer proxies do not acquire the Dashboard reconciliation cont
 });
 
 test('a reconciled successor with mismatched capture bytes cannot change the journal', async () => {
-  const f = fixture((url, request) => {
+  const f = existingDashboard((url, request) => {
     if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) return response(url, 200, reconciliationPointer(SUCCESSOR, 3));
+    if (url.endsWith(reconcile)) return response(url, 200, reconciliationPointer(SUCCESSOR, 3));
     if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3, ciphertext_length: 901 }));
     return baseHandler(url, request);
   });
@@ -810,9 +819,9 @@ test('a reconciled successor with mismatched capture bytes cannot change the jou
 
 test('cancellation before deletion confirmation cannot mark the journal deleted', async () => {
   const started = deferred(), held = deferred();
-  const f = fixture((url, request) => {
+  const f = existingDashboard((url, request) => {
     if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) { started.resolve(url); return held.promise; }
+    if (url.endsWith(reconcile)) { started.resolve(url); return held.promise; }
     return baseHandler(url, request);
   });
   try {
@@ -829,7 +838,8 @@ test('cancellation before deletion confirmation cannot mark the journal deleted'
 });
 
 test('a 404 from nonce recovery never triggers the missing-status fallback', async () => {
-  const f = fixture((url, request) => {
+  const f = existingDashboard((url, request) => {
+    if (url.endsWith(reconcile)) return response(url, 200, reconciliationPointer(SESSION, 2));
     if (url.endsWith(SESSION)) return response(url, 200, session());
     if (url.endsWith('/recover')) return response(url, 404, {});
     return baseHandler(url, request);
@@ -838,7 +848,7 @@ test('a 404 from nonce recovery never triggers the missing-status fallback', asy
     await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
     f.nonceState.value = '02'.repeat(16);
     await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('retry'))), /BOTA_UPLOAD_HTTP_404/);
-    assert.equal(f.calls.filter(c => c.url.includes('/reconcile')).length, 0);
+    assert.equal(f.calls.filter(c => c.url.includes('/reconcile')).length, 2);
     assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
@@ -891,4 +901,269 @@ test('managed relay preserves each extended grant, capabilities and manifest and
       assert.equal(limited.materials.size, 0);
     } finally { await limited.backend.dispose(); limited.core.dispose?.(); }
   }
+});
+
+function captureJSON(value) { return JSON.stringify({ scope: value.scope, recording: value.recording }); }
+const published = () => session({ state: 'published', plaintext_length: 608,
+  completion_receipt_base64: receipt.toString('base64'), completion_receipt_sha256: hex(receipt) });
+
+for (const lost of ['recording', 'session']) test('Dashboard recovers a lost ' + lost + ' response after restart without a duplicate', async () => {
+  let recording = false, started = false;
+  const f = fixture((url, request) => {
+    if (url.endsWith(reconcile)) return response(url, 200, recording ?
+      reconciliationPointer(started ? SESSION : null, started ? 2 : null) : absent);
+    if (url.endsWith('/devices/dev_1/encrypted-upload-v2/recordings')) {
+      assert.deepEqual(JSON.parse(request.body).capture, JSON.parse(f.calls[0].request.body));
+      recording = true;
+      if (lost === 'recording') throw new TypeError('lost');
+    }
+    if (url.endsWith('/sessions')) {
+      started = true;
+      assert.equal(JSON.parse(request.body).auth_nonce_base64, Buffer.alloc(16, 7).toString('base64'));
+      if (lost === 'session') throw new TypeError('lost');
+    }
+    if (url.endsWith(SESSION)) return response(url, 200, session({ state: 'created' }));
+    return baseHandler(url, request);
+  });
+  let backend = f.backend;
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const first = dashboardInput('lost');
+    await assert.rejects(backend.prepare(JSON.stringify(first)), { code: 'BOTA_UPLOAD_TRANSPORT' });
+    assert.equal([...f.journal.values()][0].phase, lost + '_create_unknown');
+    await backend.dispose();
+    backend = createJsEncryptedUploadV2Backend(f.options);
+    const calls = f.calls.length;
+    assert.deepEqual(await backend.inspectManagedRecovery(captureJSON(first), new AbortController().signal), { transport: 'ble' });
+    assert.equal(f.calls.length, calls);
+    const result = JSON.parse(await backend.prepare(JSON.stringify(dashboardInput('retry'))));
+    assert.equal(result.uploadSessionId, SESSION);
+    assert.equal(f.calls.filter(call => call.url.endsWith('/recordings')).length, 1);
+    assert.equal(f.calls.filter(call => call.url.endsWith('/sessions')).length, 1);
+    assert.equal([...f.journal.values()][0].authorizationNonceSha256, hex(Buffer.alloc(16, 7)));
+  } finally { await backend.dispose(); f.core.dispose(); }
+});
+
+test('legacy null never clears an imported unknown, explicit absence uses only guarded create', async () => {
+  let upgraded = false;
+  const f = fixture(url => url.endsWith(reconcile) ? response(url, 200, upgraded ? absent : null) : response(url, 404, {}));
+  try {
+    await assert.rejects(f.backend.prepareWithRecovery(JSON.stringify(dashboardInput('import')), 'recording_create_unknown'),
+      { code: 'BOTA_UPLOAD_PENDING' });
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('old'))), { code: 'BOTA_UPLOAD_PENDING' });
+    assert.equal(f.calls.length, 2);
+    upgraded = true;
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('new'))), /BOTA_UPLOAD_HTTP_404/);
+    assert.equal(f.calls.length, 4);
+    assert.match(f.calls[3].url, /devices\/dev_1\/encrypted-upload-v2\/recordings$/);
+    assert.equal([...f.journal.values()][0].phase, 'recording_create_unknown');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const race of ['legacy', 'guarded', 'session', 'still absent', 'still sessionless']) test('bounded create race: ' + race, async () => {
+  let reads = 0;
+  const sessionRace = race === 'session' || race === 'still sessionless';
+  const f = fixture(url => {
+    if (url.endsWith(reconcile)) {
+      if (++reads === 1) return response(url, 200, sessionRace ? reconciliationPointer(null, null) : race === 'legacy' ? null : absent);
+      return response(url, 200, race === 'still absent' ? absent :
+        race === 'still sessionless' ? reconciliationPointer(null, null) : reconciliationPointer(SESSION, 2));
+    }
+    if (url.endsWith(SESSION)) return response(url, 200, session());
+    return response(url, 409, race === 'legacy' ? { error: { code: 'resource_already_exists' } } : conflict);
+  });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const attempt = f.backend.prepare(JSON.stringify(dashboardInput('race')));
+    if (race.startsWith('still')) {
+      await assert.rejects(attempt, /BOTA_UPLOAD_HTTP_409/);
+      assert.match([...f.journal.values()][0].phase, /_create_unknown$/);
+    } else assert.equal(JSON.parse(await attempt).uploadSessionId, SESSION);
+    assert.equal(reads, 2);
+    assert.equal(f.calls.filter(call => /\/(sessions|recordings)$/.test(call.url)).length, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('published discovery awaits the app, reuses the exact receipt and keeps the journal until device handoff', async () => {
+  const gate = deferred(), entered = deferred(), states = [];
+  let bad = true;
+  const f = fixture(url => {
+    if (url.endsWith(reconcile)) return response(url, 200, reconciliationPointer(SESSION, 2));
+    assert.ok(url.endsWith(SESSION));
+    return response(url, 200, bad ? { ...published(), completion_receipt_sha256: '00'.repeat(32) } : published());
+  });
+  try {
+    const start = f.backend.prepareWithRecovery(JSON.stringify(dashboardInput('first')), undefined, async state => {
+      states.push(state);
+      if (state === 'awaiting_device_confirmation') { entered.resolve(); await gate.promise; }
+    });
+    await entered.promise;
+    assert.deepEqual(states, ['reconciling', 'awaiting_device_confirmation']);
+    assert.equal(f.materials.size, 0);
+    gate.resolve(); await start;
+    const m = f.materials.get('first'), ctx = f.context('first');
+    assert.equal(await m.reconcileStaging(manifest, evidence, ctx), false);
+    await m.stageCiphertext(f.sink, evidence, ctx);
+    await m.submitManifest(manifest, evidence, ctx);
+    await assert.rejects(m.finalize(evidence, ctx), { code: 'BOTA_UPLOAD_INVALID_DOCUMENT' });
+    await assert.rejects(m.completionReceipt(evidence, ctx), { code: 'BOTA_UPLOAD_STATE' });
+    await f.backend.cancel('first');
+    assert.equal(f.journal.size, 1);
+    bad = false;
+    await f.backend.prepare(JSON.stringify(dashboardInput('again')));
+    const resumed = f.materials.get('again'), next = f.context('again');
+    await resumed.finalize(evidence, next);
+    assert.deepEqual(Buffer.from(await resumed.completionReceipt(evidence, next)), receipt);
+    await assert.rejects(f.backend.complete('again'), { code: 'BOTA_UPLOAD_STATE' });
+    await resumed.confirmed(next);
+    await f.backend.complete('again');
+    assert.equal(f.journal.size, 0);
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.nonceState.reads, 0);
+    assert.ok(f.calls.every(call => call.url.endsWith(reconcile) || call.url.endsWith(SESSION)));
+  } finally { gate.resolve(); await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('Wi-Fi recovery replays the exact parent nonce and verifies its child before rebasing a full checkpoint', async () => {
+  let recovered = false, wrongNonce = false;
+  const f = fixture((url, request) => {
+    if (url.endsWith(reconcile)) return response(url, 200, recovered ? reconciliationPointer(SUCCESSOR, 3) : reconciliationPointer(SESSION, 2));
+    if (url.endsWith(SESSION)) return response(url, 200, session({ channel: 'local_wifi', state: recovered ? 'expired' : 'staging' }));
+    if (url.endsWith('/recover')) {
+      assert.equal(JSON.parse(request.body).auth_nonce_base64, Buffer.alloc(16, 2).toString('base64'));
+      recovered = true;
+      return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
+    }
+    assert.ok(url.endsWith(SUCCESSOR));
+    const auth = Buffer.from(authorization);
+    auth.fill(wrongNonce ? 3 : 2, 136, 152);
+    return response(url, 200, session({ channel: 'local_wifi', session_id: SUCCESSOR, owner_revision: 3,
+      authorization_base64: auth.toString('base64'), authorization_sha256: hex(auth) }));
+  });
+  const local = id => {
+    const v = dashboardInput(id);
+    v.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+    return v;
+  };
+  const value = local('first'), scope = f.options.persistence.namespace;
+  const identity = f.core.codec('encryptedUploadV2LocalIdentity', { scope, serialNumber: value.scope.serialNumber, recording: value.recording });
+  const checkpoint = { version: 1, upload_session_uuid: [...Buffer.from(SESSION.replaceAll('-', ''), 'hex')],
+    recording_uuid: [...Buffer.from(UUID.replaceAll('-', ''), 'hex')], recording_generation: 3, owner_revision: 2,
+    ciphertext_length: '900', ciphertext_sha256: [...hash(ciphertext)], manifest_sha256: [...hash(manifest)],
+    next_ciphertext_offset: '900', prefix_sha256: [...hash(ciphertext)] };
+  f.journal.set('encrypted-upload-v2/' + identity.journalKey + '/local-wifi', { scope, sinkId: 'opaque-file', checkpoint });
+  const journal = () => [...f.journal].find(([key]) => key.startsWith('managed-'))?.[1];
+  try {
+    assert.deepEqual(await f.backend.inspectManagedRecovery(captureJSON(value), new AbortController().signal), { transport: 'local_wifi' });
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.nonceState.reads, 0);
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('wrong-route'))), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal(f.calls.length, 0);
+    f.nonceState.value = '02'.repeat(16);
+    wrongNonce = true;
+    await assert.rejects(f.backend.prepare(JSON.stringify(value)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal(journal().entry.sessionId, SESSION);
+    assert.equal(journal().recoveryNonceBase64, Buffer.alloc(16, 2).toString('base64'));
+    assert.equal(journal().localRecoveryParents, undefined);
+    wrongNonce = false;
+    const result = JSON.parse(await f.backend.prepare(JSON.stringify(local('resume'))));
+    assert.equal(result.uploadSessionId, SUCCESSOR);
+    assert.equal(journal().localRecoveryParents[0].sessionId, SESSION);
+    assert.equal(journal().recoveryNonceBase64, undefined);
+    assert.equal(f.nonceState.reads, 2); // First device nonce, then one check of the verified child.
+    const recovery = await f.materials.get('resume').localWifiRecovery(checkpoint, f.context('resume'));
+    assert.equal(recovery.owner_revision, 3);
+    assert.equal(recovery.previous_owner_revision, 2);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('same recording without a session can retry only its session, and prior ID mismatches stay blocked', async () => {
+  let other = true;
+  const f = fixture(url => url.endsWith(reconcile)
+    ? response(url, 200, { ...reconciliationPointer(null, null), recording_id: other ? 'rec_other' : 'rec_1' })
+    : baseHandler(url));
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const attempt = id => f.backend.prepareWithRecovery(JSON.stringify({ ...dashboardInput(id),
+      priorJournalEntry: { recordingId: 'rec_1' } }), 'session_create_unknown');
+    await assert.rejects(attempt('wrong'), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal([...f.journal.values()][0].phase, 'session_create_unknown');
+    other = false;
+    assert.equal(JSON.parse(await attempt('exact')).uploadSessionId, SESSION);
+    assert.equal(f.calls.filter(c => c.url.endsWith('/recordings')).length, 0);
+    assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('a failed confirmation-state write prevents receipt delivery and keeps the journal', async () => {
+  const f = existingDashboard(url => response(url, 200, published()));
+  try {
+    await f.backend.prepareWithRecovery(JSON.stringify(dashboardInput('normal')), undefined, async state => {
+      if (state === 'awaiting_device_confirmation') throw new Error('persistence failed');
+    });
+    const material = f.materials.get('normal'), ctx = f.context('normal');
+    await assert.rejects(material.finalize(evidence, ctx), /persistence failed/);
+    await assert.rejects(material.completionReceipt(evidence, ctx), { code: 'BOTA_UPLOAD_STATE' });
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('an older recording-only response cannot authorize takeover even after an unknown create', async () => {
+  const f = fixture(url => response(url, 200, { profile: 'encrypted_upload_v2', recording_id: 'rec_1',
+    session_id: null, owner_revision: null }));
+  try {
+    await assert.rejects(f.backend.prepareWithRecovery(JSON.stringify(dashboardInput('old')), 'recording_create_unknown'),
+      { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.nonceState.reads, 0);
+    assert.equal([...f.journal.values()][0].phase, 'recording_create_unknown');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('binding rejection stops a known owner before GET or nonce recovery and preserves the same journal', async () => {
+  const f = existingDashboard(url => response(url, 409, conflict));
+  try {
+    await f.backend.prepare(JSON.stringify(dashboardInput('first')));
+    await f.backend.cancel('first');
+    const before = structuredClone([...f.journal.values()][0]);
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), /BOTA_UPLOAD_HTTP_409/);
+    assert.equal(f.calls.length, 4);
+    assert.ok(f.calls.at(-1).url.endsWith(reconcile));
+    assert.deepEqual([...f.journal.values()][0], before);
+    assert.equal(f.nonceState.reads, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('cancellation during pre-dispatch save restores a pre-existing unknown without dispatching create', async () => {
+  const entered = deferred(), release = deferred();
+  const f = fixture(url => response(url, 200, absent));
+  const persist = f.options.persistence.save;
+  f.options.persistence.save = async (key, value, ctx) => {
+    await persist(key, value, ctx);
+    if (value.transport) { entered.resolve(); await release.promise; }
+  };
+  try {
+    const attempt = f.backend.prepareWithRecovery(JSON.stringify(dashboardInput('stop')), 'recording_create_unknown');
+    const rejected = assert.rejects(attempt, { code: 'BOTA_UPLOAD_CANCELLED' });
+    await entered.promise;
+    const cancelled = f.backend.cancel('stop');
+    release.resolve();
+    await cancelled;
+    await rejected;
+    assert.equal(f.calls.length, 1);
+    const saved = [...f.journal.values()][0];
+    assert.equal(saved.phase, 'recording_create_unknown');
+    assert.equal(saved.transport, undefined);
+  } finally { release.resolve(); await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('first lookup honors only the exact tombstone and never turns it into a fresh attempt', async () => {
+  const f = fixture(url => response(url, 410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }));
+  try {
+    for (const id of ['first', 'again']) {
+      await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput(id))), { code: 'BOTA_UPLOAD_RECORDING_DELETED' });
+    }
+    assert.equal(f.calls.length, 1);
+    assert.equal([...f.journal.values()][0].phase, 'recording_deleted');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
 });

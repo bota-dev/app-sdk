@@ -1,3 +1,4 @@
+import type { EncryptedUploadV2SyncTarget, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 import type { RegulatoryAdapter } from './regulatory';
 import type { CountryConfigurationAdapter } from './countryConfiguration';
@@ -18,12 +19,16 @@ export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & RecordingActivityAd
 };
 export type BotaDeviceAdapter = Partial<Omit<BotaRuntimeSpec, 'getConstants'>>;
 export type BotaNativeOperation = keyof BotaDeviceAdapter;
-export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>>;
+export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>> & {
+  prepareWithRecovery?(inputJSON: string, pendingPhase?: EncryptedUploadV2PendingCreate['phase'],
+    onState?: EncryptedUploadV2SyncTarget['onRecoveryState']): Promise<string>;
+  inspectManagedRecovery?(captureJSON: string, signal: AbortSignal): Promise<{ transport: 'ble' | 'local_wifi' } | undefined>;
+};
 
 export function requireUploadBackend(
   adapter: BotaUploadBackendAdapter | null, operation: string,
   methods: readonly (keyof BotaUploadBackendAdapter)[],
-): asserts adapter is BackendSpec {
+): asserts adapter is BackendSpec & BotaUploadBackendAdapter {
   if (!adapter || methods.some(name => typeof adapter[name] !== 'function')) {
     throw new BotaRuntimeCompatibilityError('native_operation_unavailable', operation);
   }

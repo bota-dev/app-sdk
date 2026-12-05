@@ -382,8 +382,51 @@ declaration builds, strict types, Codegen, compiler-free core provenance, packag
 metadata and the 33-package license gate. Exact main CI, preserved archives,
 publication and fresh normal-app acceptance remain separate gates.
 
-### Dashboard recovery after a status lookup returns 404
+### Dashboard recovery by capture
 
-The generated React Native managed backend rechecks the capture through the authenticated Dashboard device reconciliation endpoint when the first status lookup for a journaled session returns 404. It sends the binding generation, transfer channel, recording UUID and generation, ciphertext length and digest, and advertised capabilities. The Dashboard prefix must match the configured project. Customer-proxy paths retain their existing status lookup behavior.
+The generated React Native managed backend now checks the exact physical capture before
+Dashboard creation or restoration. This supersedes the earlier conflict and missing-journal
+limits above for Dashboard routes. Customer proxies keep their existing routes and stop on
+unknown create outcomes. Other native and web hosts do not opt in through this change.
 
-An explicit pending recording with no session permits a fresh session for that recording. An existing owner is read back and checked against the catalogue identity before it replaces the journal pointer. A different owner requires a newer owner revision and no active BLE checkpoint. A null result on older Dashboard versions yields `BOTA_UPLOAD_RECORDING_UNAVAILABLE`; a later retry repeats the scoped lookup. A 410 from that endpoint with the exact `encrypted_upload_v2_recording_deleted` code persists `BOTA_UPLOAD_RECORDING_DELETED` for this capture and prevents further HTTP retry. Both outcomes retain the local recording. Completion and device cleanup still require the verified receipt and confirmation flow.
+The Dashboard prefix must match the configured project. The device reconciliation request
+sends the binding generation, channel, recording UUID and generation, ciphertext length and
+digest, and advertised capabilities. Its query includes `include_deleted=true`, `recovery=1`
+and the encoded end user. The response controls the next operation.
+
+| Response | Allowed next operation |
+| --- | --- |
+| Explicit `absent: true` | With no known recording or checkpoint, use the guarded device recording endpoint with the same capture. Never fall back on endpoint failure. |
+| Legacy `null` | Only a pristine first attempt can use the original recording endpoint. Preserve unresolved results, known IDs and checkpoints. |
+| Recording only | Require `guarded: true`, the same known recording if present, and no known session or checkpoint. Create just its session with a fresh device nonce. |
+| Session pointer | Read that session and check owner, channel, ciphertext and authorization before adoption. Keep a known recording ID. Never downgrade an established session to a recording-only result. |
+| Recognized create conflict | Allow one scoped recheck. Never repeat the conflicting create in the same attempt. |
+| Exact deletion code with HTTP 410 on reconciliation | Retain a scoped tombstone and device evidence. Other errors cannot establish deletion. |
+
+Upgrade the Dashboard API and its database before relying on guarded creation. Older servers
+ignore the new query parameters and cannot prove an unowned recording-only result. Their
+first-create compatibility path retains the older race limitations. An unknown create is
+journaled before dispatch, even when the response is lost. A definitive credential rejection
+restores any earlier uncertainty. A successor must have a higher owner revision. Rebinding
+a Wi-Fi checkpoint also requires a verified direct recovery chain. When replaying a lost
+recovery, the host compares the returned child to the discovered pointer and checks the nonce
+in its authorization before saving lineage.
+
+The generated runtime exports `MANAGED_CAPTURE_RECOVERY_VERSION`. Apps can import
+`pendingCreate` for an exact legacy attempt, with phase `recording_create_unknown` or
+`session_create_unknown` and its recording ID for the latter. Never synthesize an ID or
+move a pending attempt across accounts, bindings or captures. Optional `inspectRecovery`
+reads the scoped journal and existing transfer checkpoints without network access, a device
+nonce or a new task. A returned transport is a routing hint. Older journals can lack that
+hint. Newly written journals may contain a transport field that older strict readers reject.
+Keep the journal across upgrades and avoid downgrading during a pending transfer.
+
+The host awaits `onRecoveryState` at reconciliation and before handing off a published
+receipt for device confirmation. On restored publication it also signals
+`awaiting_device_confirmation` during preparation. Cloud publication does not prove device
+confirmation. The host still uses the original authorization, validates fresh receipt material
+and requires the existing firmware exchange. It skips cloud ciphertext, manifest and marker
+submission on a published session. A verified complete local checkpoint can avoid downloading
+the bytes again, but firmware may still require admission and EOF. If proof is missing or
+firmware rejects the original authorization, retain the task and device data. Only the existing
+receipt and device confirmation path can complete the journal.
