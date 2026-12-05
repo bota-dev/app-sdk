@@ -593,3 +593,33 @@ fn local_wifi_reuses_staging_without_ble_checkpoint_truncation_or_window_ack() {
         EncryptedUploadV2BatchStatus::Completed
     );
 }
+
+#[test]
+fn wifi_to_ble_restart_is_bound_to_source_and_authorized_successor() {
+    use bota_device_sdk_core::protocol::{LocalWifiCheckpoint, LocalWifiRecovery};
+    let mut target = request();
+    let lineage = LocalWifiRecovery {
+        previous_upload_session_uuid: [1; 16],
+        previous_owner_revision: 2,
+        upload_session_uuid: target.upload_session_uuid,
+        owner_revision: target.owner_revision,
+    };
+    let point = LocalWifiCheckpoint {
+        version: 1,
+        upload_session_uuid: [1; 16],
+        recording_uuid: *target.recording.as_bytes(),
+        recording_generation: target.recording_generation,
+        owner_revision: 2,
+        ciphertext_length: target.ciphertext_length,
+        ciphertext_sha256: target.ciphertext_sha256,
+        manifest_sha256: [5; 32],
+        next_ciphertext_offset: 100,
+        prefix_sha256: [6; 32],
+    };
+    point.validate_ble_restart(&target, &lineage).unwrap();
+    target.owner_revision += 1;
+    assert!(point.validate_ble_restart(&target, &lineage).is_err());
+    target.owner_revision -= 1;
+    target.ciphertext_sha256 = [9; 32];
+    assert!(point.validate_ble_restart(&target, &lineage).is_err());
+}
