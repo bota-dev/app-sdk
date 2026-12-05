@@ -336,8 +336,9 @@ test('CLOSE timeout cancels and joins a submitted BLE write while the phone leas
   }
 });
 
-for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
-  const f=fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
+for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`existing ${publicEntry === 'ble-handoff' ? 'public SDK switching from BLE' : publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
+  const switching = publicEntry === 'ble-handoff';
+  const f=switching ? fromBle(150) : fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
   if (publicEntry === 'native-bridge') {
     const { createNativeLocalWifiPort } = loadSource('nativeLocalWifi.ts');
     const source = ports.localWifi;
@@ -365,6 +366,7 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     document.writeUInt32LE(request.owner_revision,offset(`${prefix}_UPLOAD_OWNER_REVISION_OFFSET`));
     document.set(request.ciphertext_sha256,offset(`${prefix}_CIPHERTEXT_SHA256_OFFSET`));
   }
+  if (switching) authorization[offset('UPLOAD_AUTHORIZATION_V2_FLAGS_OFFSET')] |= 8;
   authorization[offset('UPLOAD_AUTHORIZATION_V2_ALLOWED_CHANNEL_MASK_OFFSET')]=8;
   authorization[offset('UPLOAD_AUTHORIZATION_V2_EFFECTIVE_POLICY_OFFSET')]=1;
   authorization.writeBigUInt64LE(330n,offset('UPLOAD_AUTHORIZATION_V2_MINIMUM_CIPHERTEXT_LENGTH_OFFSET'));
@@ -403,6 +405,10 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
       [metadata.CHAR_PAIRING_STATE, Uint8Array.of(2)],
       [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2, Uint8Array.from([1,2,24,0,127,1,0,0,0,4,0,4,244,0,16,0,8,0,0,0,16,0,0,0])],
     ]);
+    if (switching) {
+      values.get(metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2)[5] |= 2;
+      material.transfer = f.options.transfer;
+    }
     const priorRead=ports.ble.read;
     Object.assign(ports, { apiVersion:1, platform:'test' });
     Object.assign(ports.ble, { async scan(){return {async remove(){}};},async connect(){},async discoverServices(){},async disconnect(){},async getMtu(){return 185;},
@@ -420,14 +426,33 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     const recording={uuid:uuid(request.recording),generation:3,storageFormat:3,
       ciphertextLength:'330',ciphertextSha256:Buffer.from(request.ciphertext_sha256).toString('hex')};
     const identity=rust.codec('encryptedUploadV2LocalIdentity',{scope:ports.persistence.namespace,serialNumber:request.device,recording});
-    retainedBleKey=`encrypted-upload-v2/${identity.journalKey}`;
+    // The two transports now share a capture. Invalid state for this capture
+    // must fail closed, while a different recording stays untouched.
+    const key=`encrypted-upload-v2/${identity.journalKey}`;
+    const invalid={sentinel:'invalid checkpoint'};
+    f.saved.set(key,invalid);
+    let admitted=false;
+    await assert.rejects(sdk.recordings.syncEncryptedRecordingV2(connected,recording,async()=>{
+      admitted=true;throw new Error('unexpected admission');
+    },undefined,{transport:'local_wifi'}));
+    assert.equal(admitted,false);
+    assert.deepEqual(f.saved.get(key),invalid);
+    f.saved.delete(key);
+    if (switching) {
+      const checkpoint = f.options.savedTransfer.checkpoint;
+      f.saved.delete(bleKey);
+      f.saved.set(key, { version: 1, scope: ports.persistence.namespace, sinkRegistrationId: identity.sinkId, checkpoint,
+        receiverCheckpoint: { revision: 2, highest_contiguous_sequence: 1, next_ciphertext_offset: '150', prefix_sha256: checkpoint.prefix_sha256 } });
+    }
+    retainedBleKey=key+'-different-recording';
     f.saved.set(retainedBleKey,{sentinel:'BLE checkpoint must remain untouched'});
     await sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
       assert.equal(context.capability.localWifiRawValueHex,'020210001f0000000300b900b600b600');
       assert.equal(context.checkpoint,undefined);
-      return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:5,securityPolicy:'v2_preferred',
+      return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:request.owner_revision,securityPolicy:'v2_preferred',
         materialRegistrationId:adapter.registerMaterial(context.operationId,material)};
     },undefined,{transport:'local_wifi'});
+    if (switching) assert.ok(f.calls.includes('range:150'));
     destroy=()=>adapter.destroy();
   } else {
     const executor=new BotaJsHostExecutor(rust,ports);
@@ -517,9 +542,9 @@ for (const [retained, failure] of [[200,null],[330,null],[330,'save'],[200,'corr
   const sessionId=n=>Array(16).fill(n).map(x=>x.toString(16).padStart(2,'0')).join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/,'$1-$2-$3-$4-$5');
   const durable=new Map(), materials=new Map(), requests=[];
   let nonce='01'.repeat(16), backend;
-  const authorization=Buffer.alloc(408,7);
+  const authorization=n=>Buffer.alloc(408,7).fill(n===1?1:2,136,152);
   const session=n=>({profile:'encrypted_upload_v2',session_id:sessionId(n),owner_revision:n===1?5:6,
-    policy:'v2_required',authorization_base64:authorization.toString('base64'),authorization_sha256:Buffer.from(hash(authorization)).toString('hex'),
+    policy:'v2_required',authorization_base64:authorization(n).toString('base64'),authorization_sha256:Buffer.from(hash(authorization(n))).toString('hex'),
     expires_at:'2030-01-01T00:00:00Z',state:'staging',channel:'local_wifi',ciphertext_length:330,ciphertext_sha256:Buffer.from(hash(first.file())).toString('hex')});
   const input=operationId=>({operationId,scope:{apiOrigin:'https://api.example.com',apiBasePath:'/v1',accountId:'a',projectId:'p',organizationId:'org',environment:'production',endUserId:'eu_1',deviceId:'dev_1',bindingGeneration:2,serialNumber:'BOTA1',nativeDeviceId:'ble-id',scopeKey:'account/project/binding'},
     recording:{uuid:sessionId(2),generation:3,ciphertextLength:'330',ciphertextSha256:session(1).ciphertext_sha256,startedAtMs:'1704067200123',durationMs:'1000',plaintextLength:'38',storageFormat:3},
@@ -580,4 +605,83 @@ test('local WiFi accepts the negotiated ordinary manifest through PREPARED, tran
       assert.deepEqual(Buffer.from(result.manifest), recipientManifest);
     } finally { await f.host.close(); }
   }
+});
+
+const { readTransferCheckpoint, handoffProof } = loadSource('transferCheckpoint.ts');
+test('only published owners can redirect confirmation and a missing WiFi prefix requires consent', () => {
+  const { useWifiForTransfer } = loadSource('transferCheckpoint.ts');
+  const wifi = { transport: 'local_wifi', published: true };
+  assert.equal(useWifiForTransfer(true, { transport: 'ble', published: true }, undefined, '330'), false);
+  assert.throws(() => useWifiForTransfer(true, { transport: 'ble', published: false }, undefined, '330'),
+    e => e.code === 'BOTA_UPLOAD_IDENTITY_CONFLICT');
+  assert.throws(() => useWifiForTransfer(false, wifi, undefined, '330'),
+    e => e.code === 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+  assert.equal(useWifiForTransfer(false, wifi, { checkpoint: { next_ciphertext_offset: '330' } }, '330'), true);
+});
+const bleKey = 'encrypted-upload-v2/test';
+const wifiKey = bleKey + '/local-wifi';
+const previousOwner = { sessionId: '01010101-0101-0101-0101-010101010101', ownerRevision: 5 };
+function fromBle(length) {
+  const initialFile = Buffer.alloc(length, 9);
+  const f = fixture({ initialFile, successor: true });
+  const checkpoint = { device: 'EVFXXW67KP', recording: Array(16).fill(2), recording_generation: 3,
+    upload_session_uuid: Array(16).fill(1), owner_revision: 5, transport_session_id: '19',
+    checkpoint_revision: 2, next_ciphertext_offset: String(length), prefix_sha256: hash(initialFile),
+    window_packets: 8, data_payload_bytes: 120 };
+  const journal = { scope: f.options.sink.scope, checkpoint };
+  f.saved.set(bleKey, journal);
+  f.options.savedTransfer = { transport: 'ble', journal, checkpoint, native: null };
+  f.options.transfer = { transport: 'local_wifi', published: false, previousOwner };
+  return f;
+}
+async function runTransfer(f) {
+  try {
+    await f.host.preflight(f.context);
+    await f.host.run(f.context, Array(32).fill(4));
+  } finally { await f.host.close(); }
+}
+for (const length of [150, 330]) test(`BLE to WiFi verifies and reuses ${length} bytes`, native, async () => {
+  const f = fromBle(length);
+  await runTransfer(f);
+  assert.deepEqual(f.file(), Buffer.alloc(330, 9));
+  assert.deepEqual(f.calls.filter(x => x.startsWith('range:')), length === 330 ? [] : ['range:150']);
+  assert.ok(f.saved.has(wifiKey) && !f.saved.has(bleKey));
+});
+for (const fault of ['prefix', 'parent', 'save']) test(`failed BLE handoff preserves data on ${fault} failure`, native, async () => {
+  const f = fromBle(150);
+  if (fault === 'prefix') f.options.savedTransfer.checkpoint.prefix_sha256.fill(0);
+  if (fault === 'parent') f.options.transfer.previousOwner = { ...previousOwner, ownerRevision: 3 };
+  if (fault === 'save') f.options.ports.persistence.save = async () => {};
+  await assert.rejects(runTransfer(f));
+  assert.ok(f.saved.has(bleKey) && !f.calls.includes('join'));
+  assert.deepEqual(f.file(), Buffer.alloc(150, 9));
+});
+test('interruption between WiFi commit and BLE retirement preserves the verified prefix on restart', native, async () => {
+  const f = fromBle(150);
+  f.options.ports.persistence.remove = async () => {};
+  await assert.rejects(runTransfer(f), e => e.code === 'checkpoint_commit_mismatch');
+  assert.ok(f.saved.has(bleKey) && f.saved.has(wifiKey));
+  const next = fixture({ initialFile: f.file(), successor: true, journal: f.saved.get(wifiKey) });
+  next.saved.set(bleKey, f.saved.get(bleKey));
+  const identity = { codec: name => name === 'encryptedUploadV2LocalIdentity' ? { journalKey: 'test' } : { ownerRevision: 5 } };
+  next.options.savedTransfer = await readTransferCheckpoint(identity, next.options.ports.persistence,
+    { scope: next.options.sink.scope }, next.context);
+  await runTransfer(next);
+  assert.ok(next.calls.includes('range:150') && !next.saved.has(bleKey));
+});
+test('a published WiFi receipt never silently joins a hotspot on BLE retry', native, async () => {
+  const f = fixture();
+  f.options.allowHotspotJoin = false;
+  await assert.rejects(runTransfer(f), e => e.code === 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+  assert.ok(!f.calls.includes('join'));
+});
+test('a BLE restart requires the owner of the actual WiFi checkpoint', native, async () => {
+  const f = fixture();
+  await runTransfer(f);
+  const checkpoint = f.saved.get(wifiKey).checkpoint;
+  const request = { ...f.options.request, local_wifi: false, upload_session_uuid: Array(16).fill(3), owner_revision: 6 };
+  const recovery = handoffProof({ previousOwner }, request);
+  const check = point => f.options.core.codec('localWifiTransfer', { op: 'ValidateBleRestart', request, checkpoint: point, recovery });
+  check(checkpoint);
+  assert.throws(() => check({ ...checkpoint, owner_revision: 4 }));
 });

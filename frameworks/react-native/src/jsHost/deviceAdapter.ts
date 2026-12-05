@@ -15,6 +15,7 @@ import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceContr
 import { JsFileEffects } from './fileEffects';
 import { JsEncryptedUploadV2Catalog, JsEncryptedUploadV2Host, JsUploadContextExchange } from './encryptedUploadV2';
 import type { JsEncryptedUploadV2Material } from './encryptedUploadV2';
+import { readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
 import { JsMaterialEffects } from './materialEffects';
 import { JsStreamingEffects } from './streamingEffects';
 import { validateJsHostPorts } from './ports';
@@ -815,15 +816,16 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               checkLease(lease, context.operation);
               await deviceControls.execute('readIdentity', [device], context);
               checkLease(lease, context.operation);
-              const localIdentity = object(core.codec('encryptedUploadV2LocalIdentity', {
+              const capture = {
                 scope: lease.scope, serialNumber: device.serialNumber, recording: recording as unknown as JsValue,
-              }));
+              };
+              const localIdentity = object(core.codec('encryptedUploadV2LocalIdentity', capture));
               journalKey = text(localIdentity.journalKey);
               const capability = await uploadCapabilities(device, context);
               if (!(capability instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
               const nativeCapability = { ...object(core.codec('nativeEncryptedUploadV2Capability', { bytes: Array.from(capability) })) };
               let localCapability: Uint8Array | undefined;
-              if (localWifi) {
+              const readWifi = async () => {
                 if (!ports.localWifi || recording.markersRequired || device.mtu < 185) {
                   throw new BotaJsHostError('unsupported_capability', context.operation);
                 }
@@ -836,27 +838,31 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 localCapability = value;
                 core.codec('localWifiTransfer', { op: 'Capabilities', bytes: Array.from(localCapability), att_mtu: device.mtu });
                 nativeCapability.localWifiRawValueHex = Array.from(localCapability, value => value.toString(16).padStart(2, '0')).join('');
-              }
-              const journal = localWifi ? null : await ports.persistence.load(`encrypted-upload-v2/${journalKey}`, context);
-              const checkpoint = localWifi ? null : core.codec('nativeEncryptedUploadV2Checkpoint', {
-                journal, scope: lease.scope,
-                serialNumber: device.serialNumber, recording: recording as unknown as JsValue,
-              });
-              const decision = await requestProfile(operationId, lease, recording, nativeCapability, checkpoint, context);
+              };
+              if (localWifi) await readWifi();
+              const saved = await readTransferCheckpoint(core, ports.persistence, capture, context);
+              checkLease(lease, context.operation);
+              const decision = await requestProfile(operationId, lease, recording, nativeCapability, localWifi ? null : saved?.native ?? null, context);
               if (lease.cancelled) throw new BotaJsHostError('operation_cancelled', context.operation);
               const selected = materials.get(decision.materialRegistrationId);
               if (!selected || selected.operationId !== operationId) throw new BotaJsHostError('material_identity_mismatch', context.operation);
+              // A published receipt is bound to the already admitted owner. The
+              // caller need not remember that owner's transport to finish it.
+              const useWifi = useWifiForTransfer(localWifi, selected.material.transfer, saved, recording.ciphertextLength);
+              if (useWifi && !localCapability) await readWifi();
+              const checkpoint = useWifi ? null : saved?.native ?? null;
               const request = core.codec('planEncryptedUploadV2Request', { serialNumber: device.serialNumber,
                 recording: recording as unknown as JsValue, capabilityBytes: Array.from(capability),
                 decision: decision as unknown as JsValue, transportSessionId: (++registration).toString(),
                 sinkId: text(localIdentity.sinkId), maximumWriteBytes: device.mtu - 3, checkpoint,
-                ...(localWifi ? { localWifi: true, localWifiCapabilityBytes: Array.from(localCapability!) } : {}),
+                ...(useWifi ? { localWifi: true, localWifiCapabilityBytes: Array.from(localCapability!) } : {}),
               });
               const sink = await ports.files!.open(text(object(request).sink_id), 'file', context);
               checkLease(lease, context.operation);
               host = new JsEncryptedUploadV2Host({ core, ports, request, journalKey, sink,
                 peripheralId: device.id, maximumWriteBytes: device.mtu - 3, material: selected.material,
-                priorCheckpoint: journal === null ? null : object(journal).checkpoint!,
+                priorCheckpoint: checkpoint === null ? null : saved!.checkpoint,
+                savedTransfer: saved, allowHotspotJoin: localWifi,
                 expectedMarkersRequired: recording.markersRequired === true,
                 checkOwner: owner => checkWorkflowOwner(owner, device.serialNumber),
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),

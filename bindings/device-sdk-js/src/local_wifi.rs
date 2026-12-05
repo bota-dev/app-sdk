@@ -7,8 +7,10 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bota_device_sdk_core::{
-    error::DeviceSdkError, generated::protocol as p, protocol::*,
-    workflow::EncryptedUploadV2BatchRequest,
+    error::DeviceSdkError,
+    generated::protocol as p,
+    protocol::*,
+    workflow::{EncryptedUploadV2BatchRequest, EncryptedUploadV2Checkpoint},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +63,16 @@ enum Request {
     },
     Rebase {
         id: u32,
+        checkpoint: LocalWifiCheckpoint,
+        recovery: LocalWifiRecovery,
+    },
+    ImportBle {
+        id: u32,
+        checkpoint: EncryptedUploadV2Checkpoint,
+        recovery: LocalWifiRecovery,
+    },
+    ValidateBleRestart {
+        request: EncryptedUploadV2BatchRequest,
         checkpoint: LocalWifiCheckpoint,
         recovery: LocalWifiRecovery,
     },
@@ -256,6 +268,20 @@ impl LocalWifiCodecs {
             Request::Manifest { id, bytes } => output(&self.get(id)?.manifest(&bytes)?),
             Request::Prefix { id, checkpoint } => {
                 output(&self.get(id)?.resume_prefix(checkpoint.as_ref())?)
+            }
+            Request::ImportBle {
+                id,
+                checkpoint,
+                recovery,
+            } => output(&self.get(id)?.import_ble_prefix(&checkpoint, &recovery)?),
+            Request::ValidateBleRestart {
+                request,
+                checkpoint,
+                recovery,
+            } => {
+                v2::validate_request(&request)?;
+                checkpoint.validate_ble_restart(&request, &recovery)?;
+                output(&())
             }
             Request::Rebase {
                 id,

@@ -1,5 +1,6 @@
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
+import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 import { logger } from '../utils/logger';
 
 // Only report protocol labels. Never pass a frame, connection identity or key to a log handler.
@@ -48,6 +49,9 @@ export interface JsLocalWifiPort {
   join(material: JsLocalWifiMaterial, context: JsHostContext): Promise<JsLocalWifiLease>;
 }
 interface Options {
+  savedTransfer?: SavedTransfer;
+  transfer?: TransferOwner;
+  allowHotspotJoin?: boolean;
   core: Pick<RawJsCoreFactory, 'codec'>;
   ports: Pick<BotaJsHostPorts, 'ble' | 'files' | 'persistence' | 'localWifi'>;
   request: JsValue;
@@ -235,7 +239,19 @@ export class JsLocalWifiTransfer {
     }
     let checkpoint = saved?.checkpoint ?? null;
     let rebased = false;
-    if (checkpoint !== null && this.options.recovery) {
+    const prior = this.options.savedTransfer;
+    const bleKey = 'encrypted-upload-v2/' + this.options.journalKey;
+    if (prior?.transport === 'local_wifi' && canonical(journal) !== canonical(prior.journal)) {
+      throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+    }
+    if (prior?.transport === 'ble') {
+      if (saved) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+      const current = await this.step(context, () => this.options.ports.persistence.load(bleKey, context));
+      if (canonical(current) !== canonical(prior.journal)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+      checkpoint = this.rpc('ImportBle', { id: this.receiverId, checkpoint: prior.checkpoint,
+        recovery: handoffProof(this.options.transfer, this.request) });
+      rebased = true;
+    } else if (checkpoint !== null && this.options.recovery) {
       const recovery = await this.step(context, () => this.options.recovery!(checkpoint, context));
       if (recovery !== null) {
         checkpoint = this.rpc('Rebase', { id: this.receiverId, checkpoint, recovery });
@@ -247,11 +263,21 @@ export class JsLocalWifiTransfer {
     this.check(context);
     const plan = obj(this.rpc('Resume', { id: this.receiverId, checkpoint,
       proof: { byte_length: proof.length, prefix_sha256: proof.sha256 } }));
+    if (plan.download === true && this.options.allowHotspotJoin === false) {
+      // Receipt delivery may need the original channel. Never join a hotspot
+      // implicitly when the user selected BLE.
+      throw new BotaJsHostError('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', context.operation);
+    }
     if (plan.truncate_to !== null) await this.step(context, () => this.options.ports.files!.truncate(
       this.options.sink, decimal(plan.truncate_to), context));
     // Commit only after Rust verifies the retained prefix against actual bytes.
     // A crash before or after this write retains the provider's recovery lineage.
     if (rebased) await this.saveCheckpoint(checkpoint, context);
+    if (prior?.transport === 'ble' || prior?.staleKey) {
+      // Recovery after a crash between save and remove sees both journals.
+      // The verified successor is durable before the old BLE route is retired.
+      await this.step(context, () => retireCheckpoint(this.options.ports.persistence, bleKey, context));
+    }
     if (plan.download === true) await this.download(plan, context);
     await this.write(bytes(this.rpc('Finish', { id: this.receiverId })), context);
     const result = obj(this.rpc('Eof', { id: this.receiverId, bytes: Array.from(await this.next('eof', context)) }));
@@ -299,10 +325,10 @@ export class JsLocalWifiTransfer {
   }
   private async saveCheckpoint(checkpoint: JsValue, context: JsHostContext): Promise<void> {
     const journal = { scope: this.options.sink.scope, sinkId: this.options.sink.id, checkpoint };
-    const expected = JSON.stringify(journal);
+    const expected = canonical(journal);
     await this.step(context, () => this.options.ports.persistence.save(this.key, JSON.parse(expected) as JsValue, context));
     const actual = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
-    if (JSON.stringify(actual) !== expected) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+    if (canonical(actual) !== expected) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
   }
   private async releaseNetwork(): Promise<void> {
     let failure: unknown;

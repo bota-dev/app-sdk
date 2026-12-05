@@ -21,6 +21,7 @@ pub enum ManagedUploadError {
     Pending,
     Expired,
     RecordingDeleted,
+    DirectOwner,
     State,
 }
 impl ManagedUploadError {
@@ -32,6 +33,7 @@ impl ManagedUploadError {
             Self::InvalidDocument => "BOTA_UPLOAD_INVALID_DOCUMENT",
             Self::Pending => "BOTA_UPLOAD_PENDING",
             Self::Expired => "BOTA_UPLOAD_EXPIRED",
+            Self::DirectOwner => "BOTA_UPLOAD_DIRECT_OWNER",
             Self::RecordingDeleted => "BOTA_UPLOAD_RECORDING_DELETED",
             Self::State => "BOTA_UPLOAD_STATE",
         }
@@ -115,10 +117,32 @@ pub struct ManagedUploadInput {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedRecoveryRoute {
+    channel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_wifi_raw_value_hex: Option<String>,
+}
+impl ManagedRecoveryRoute {
+    fn validate(&self) -> Result<()> {
+        match (
+            self.channel.as_str(),
+            self.local_wifi_raw_value_hex.as_deref(),
+        ) {
+            ("ble", None) => Ok(()),
+            ("local_wifi", Some(v)) if hex(v, 16) => Ok(()),
+            _ => Err(ManagedUploadError::Journal),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedUploadJournal {
     pub version: u8,
     pub identity: String,
     pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<ManagedUploadEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +151,8 @@ pub struct ManagedUploadJournal {
     pub authorization_nonce_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_nonce_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_route: Option<ManagedRecoveryRoute>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retained_authorization_expired: bool,
     /// Only verified recovery parents; retained across crashes until completion.
@@ -175,6 +201,7 @@ pub enum ManagedUploadEvent {
     Identity,
     Inspect {
         record: Option<ManagedUploadJournal>,
+        pending_phase: Option<String>,
     },
     SaveJournal {
         previous: Option<ManagedUploadJournal>,
@@ -183,10 +210,15 @@ pub enum ManagedUploadEvent {
         authorization_nonce_sha256: Option<String>,
         recovery_nonce_base64: Option<String>,
         recovered_from: Option<ManagedUploadEntry>,
+        transport: Option<String>,
+        recovery_route: Option<ManagedRecoveryRoute>,
     },
     MarkRetainedAuthorizationExpired {
         record: ManagedUploadJournal,
         entry: ManagedUploadEntry,
+    },
+    CheckLocalCapture {
+        checkpoint: LocalWifiCheckpoint,
     },
     LocalWifiRecovery {
         record: ManagedUploadJournal,
@@ -201,13 +233,28 @@ pub enum ManagedUploadEvent {
         expected: ManagedUploadEntry,
         receipt_delivered: bool,
     },
-    ReconcilePlan,
-    ReconcilePointer {
-        previous: ManagedUploadEntry,
+    PreparePlan {
+        previous: Option<ManagedUploadEntry>,
+        allow_create: bool,
+        has_checkpoint: bool,
+        nonce: Option<Vec<u8>>,
+    },
+    Prepared {
+        checkpoint_session_id: Option<String>,
+        checkpoint_owner_revision: Option<u32>,
+        previous: Option<ManagedUploadEntry>,
+        recovering: bool,
+        allow_create: bool,
+        status: u16,
+        nonce_sha256: Option<String>,
         response_json: String,
     },
     ReconciledAuthorization {
         entry: ManagedUploadEntry,
+        #[serde(default)]
+        replay_parent: bool,
+        expected_channel: Option<String>,
+        expected_nonce_sha256: Option<String>,
         response_json: String,
     },
     CreateRecording,
@@ -245,6 +292,10 @@ pub enum ManagedUploadEvent {
         entry: ManagedUploadEntry,
         nonce: Vec<u8>,
         expired: bool,
+        source_channel: Option<String>,
+        replay_route: Option<ManagedRecoveryRoute>,
+        #[serde(default)]
+        replay: bool,
     },
     AcceptRecovery {
         parent: ManagedUploadEntry,
@@ -302,6 +353,7 @@ pub enum ManagedUploadEvent {
         response_json: String,
     },
     Finalize {
+        expected_channel: Option<String>,
         entry: ManagedUploadEntry,
         response_json: String,
         evidence: ManagedUploadEvidence,
@@ -313,6 +365,8 @@ pub enum ManagedUploadEvent {
         nonce: Vec<u8>,
     },
     LocalControlGrant {
+        #[serde(default)]
+        published_wifi: bool,
         nonce: Vec<u8>,
         session_id: String,
     },
@@ -375,6 +429,69 @@ impl ManagedUploadEntry {
                 .is_none_or(|v| Some(v) == other.owner_revision)
     }
 }
+fn journal_key(scope: &ManagedUploadScope, recording: &ManagedUploadRecording) -> Result<String> {
+    hash_json(&json!([
+        scope.scope_key,
+        scope.device_id,
+        scope.binding_generation,
+        recording.uuid,
+        recording.generation,
+        recording.ciphertext_length,
+        recording.ciphertext_sha256
+    ]))
+}
+fn capture_identity(
+    scope: &ManagedUploadScope,
+    recording: &ManagedUploadRecording,
+    transport: bool,
+) -> Result<String> {
+    let mut scope = scope.clone();
+    if !transport {
+        scope.native_device_id.clear();
+    }
+    let mut recording = recording.clone();
+    if recording.markers_required == Some(false) {
+        recording.markers_required = None;
+    }
+    hash_json(&json!({"scope":scope,"recording":recording}))
+}
+
+/// Read-only lookup before the device advertises a transport or issues a nonce.
+/// A route hint is never authority to adopt an upload owner.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedUploadLookup {
+    scope: ManagedUploadScope,
+    recording: ManagedUploadRecording,
+    record: Option<ManagedUploadJournal>,
+}
+impl ManagedUploadLookup {
+    pub fn inspect(&self) -> Result<ManagedUploadReply> {
+        let mut transport = None;
+        if let Some(record) = &self.record {
+            if ![1, 2].contains(&record.version)
+                || record.identity
+                    != capture_identity(&self.scope, &self.recording, record.version == 1)?
+            {
+                return Err(ManagedUploadError::IdentityConflict);
+            }
+            if record
+                .entry
+                .as_ref()
+                .is_some_and(|e| e.session_id.is_some())
+            {
+                transport = record.transport.as_deref();
+            }
+            if !matches!(transport, None | Some("ble" | "local_wifi")) {
+                return Err(ManagedUploadError::Journal);
+            }
+        }
+        Ok(ManagedUploadReply {
+            value: json!({"journalKey":journal_key(&self.scope,&self.recording)?,"transport":transport}),
+        })
+    }
+}
+
 impl ManagedUploadInput {
     fn channel(&self) -> &'static str {
         if self.capability.local_wifi_raw_value_hex.is_some() {
@@ -385,26 +502,34 @@ impl ManagedUploadInput {
     }
 
     pub fn journal_key(&self) -> Result<String> {
-        hash_json(&json!([
-            self.scope.scope_key,
-            self.scope.device_id,
-            self.scope.binding_generation,
-            self.recording.uuid,
-            self.recording.generation,
-            self.recording.ciphertext_length,
-            self.recording.ciphertext_sha256
-        ]))
+        journal_key(&self.scope, &self.recording)
     }
     pub fn identity(&self, transport: bool) -> Result<String> {
-        let mut scope = self.scope.clone();
-        if !transport {
-            scope.native_device_id.clear();
-        }
-        let mut recording = self.recording.clone();
-        if recording.markers_required == Some(false) {
-            recording.markers_required = None;
-        }
-        hash_json(&json!({"scope":scope,"recording":recording}))
+        capture_identity(&self.scope, &self.recording, transport)
+    }
+    fn dashboard(&self) -> bool {
+        self.base() == format!("/dashboard/projects/{}", self.scope.project_id)
+    }
+    fn device_path(&self) -> String {
+        format!(
+            "{}/devices/{}/encrypted-upload-v2",
+            self.base(),
+            self.scope.device_id
+        )
+    }
+    fn metadata(&self) -> Result<Value> {
+        let start = decimal(&self.recording.started_at_ms, DATE_MAX)?;
+        let end = start + decimal(&self.recording.duration_ms, DATE_MAX)?;
+        Ok(json!({"started_at":iso_date(start),"ended_at":iso_date(end)}))
+    }
+    fn create_recording(&self) -> Result<Value> {
+        plan(
+            format!("{}/recordings", self.base()),
+            json!({"device_id":self.scope.device_id,
+            "recording_uuid":self.recording.uuid,"recording_generation":self.recording.generation,
+            "end_user_id":self.scope.end_user_id,"upload_method":if self.channel()=="ble" {"ble"} else {"unknown"},"streaming":false,
+            "metadata":self.metadata()?}),
+        )
     }
     fn base(&self) -> &str {
         self.scope.api_base_path.as_deref().unwrap_or("/v1")
@@ -463,6 +588,8 @@ impl ManagedUploadInput {
             || (!s.organization_id.is_empty()
                 && (s.organization_id.len() > 256 || !s.organization_id.bytes().all(id_byte)))
             || !base_path(self.base())
+            // A misconfigured Dashboard project must never select the proxy creation routes.
+            || (self.base().starts_with("/dashboard/projects/") && !self.dashboard())
             || !uuid(&r.uuid)
             || r.generation == 0
             || r.storage_format != 3
@@ -572,9 +699,23 @@ impl ManagedUploadInput {
         }
         Ok(())
     }
+    fn check_local_capture(&self, checkpoint: &LocalWifiCheckpoint) -> Result<()> {
+        if checkpoint.owner_revision == 0
+            || checkpoint.recording_uuid != uuid_array(&self.recording.uuid)?
+            || checkpoint.recording_generation != self.recording.generation
+            || checkpoint.ciphertext_length != decimal(&self.recording.ciphertext_length, SAFE)?
+            || checkpoint.ciphertext_sha256.as_slice() != unhex(&self.recording.ciphertext_sha256)?
+        {
+            return Err(ManagedUploadError::IdentityConflict);
+        }
+        Ok(())
+    }
     fn validate_journal(&self, record: &ManagedUploadJournal) -> Result<()> {
         if ![1, 2].contains(&record.version)
             || record.identity != self.identity(record.version == 1)?
+            || record.transport.as_deref().is_some_and(|v| {
+                !matches!(v, "ble" | "local_wifi") || (!self.dashboard() && v != self.channel())
+            })
         {
             return Err(ManagedUploadError::IdentityConflict);
         }
@@ -604,15 +745,17 @@ impl ManagedUploadInput {
         if let Some(e) = &record.entry {
             e.validate()?;
         }
-        if matches!(
-            record.phase.as_str(),
-            "reconcile_required" | "recording_deleted"
-        ) && record
+        let has_session = record
             .entry
             .as_ref()
-            .and_then(|e| e.session_id.as_ref())
-            .is_none()
-        {
+            .is_some_and(|e| e.session_id.is_some());
+        if match record.phase.as_str() {
+            "recording_create_unknown" => record.entry.is_some(),
+            "session_create_unknown" => record.entry.is_none() || has_session,
+            "ready" => record.entry.is_none(),
+            "reconcile_required" => !has_session,
+            _ => false,
+        } {
             return Err(ManagedUploadError::Journal);
         }
         if record.retained_authorization_expired
@@ -623,7 +766,7 @@ impl ManagedUploadInput {
         }
         if !record.local_recovery_parents.is_empty() {
             let current = record.entry.as_ref().ok_or(ManagedUploadError::Journal)?;
-            if self.capability.local_wifi_raw_value_hex.is_none()
+            if (!self.dashboard() && self.capability.local_wifi_raw_value_hex.is_none())
                 || record.local_recovery_parents.len() > 64
             {
                 return Err(ManagedUploadError::Journal);
@@ -646,6 +789,12 @@ impl ManagedUploadInput {
                     return Err(ManagedUploadError::Journal);
                 }
                 revision = owner;
+            }
+        }
+        if let Some(route) = &record.recovery_route {
+            route.validate()?;
+            if record.recovery_nonce_base64.is_none() || !self.dashboard() {
+                return Err(ManagedUploadError::Journal);
             }
         }
         if let Some(nonce) = &record.recovery_nonce_base64 {
@@ -679,13 +828,49 @@ impl ManagedUploadSession {
         self.pointer()?;
         if Some(&self.session_id) != entry.session_id.as_ref()
             || Some(self.owner_revision) != entry.owner_revision
-            || self.channel.as_deref() != Some(input.channel())
+            || (!input.dashboard() && self.channel.as_deref() != Some(input.channel()))
             || self.ciphertext_length != Some(decimal(&input.recording.ciphertext_length, SAFE)?)
             || self.ciphertext_sha256.as_ref() != Some(&input.recording.ciphertext_sha256)
         {
             return Err(ManagedUploadError::IdentityConflict);
         }
         Ok(())
+    }
+    fn proof(
+        &self,
+        input: &ManagedUploadInput,
+        entry: &ManagedUploadEntry,
+        replay_parent: bool,
+        expected_channel: Option<&str>,
+        expected_nonce: Option<&str>,
+    ) -> Result<Value> {
+        self.identity(input, entry)?;
+        let channel = match self.channel.as_deref() {
+            Some(v @ ("ble" | "local_wifi")) => v,
+            Some("wifi" | "cellular") if input.dashboard() => {
+                return Err(ManagedUploadError::DirectOwner);
+            }
+            _ => return Err(ManagedUploadError::IdentityConflict),
+        };
+        if expected_channel.is_some_and(|v| v != channel) {
+            return Err(ManagedUploadError::IdentityConflict);
+        }
+        if self.state.as_deref() != Some("expired")
+            && !(replay_parent && self.state.as_deref() == Some("cancelled"))
+        {
+            self.actions()?;
+        }
+        date(&self.expires_at)?;
+        let bytes = input.authorization_document(self)?;
+        let start = UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET;
+        let nonce = hash(&bytes[start..start + UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_WIDTH]);
+        if expected_nonce.is_some_and(|v| v != nonce) {
+            return Err(ManagedUploadError::IdentityConflict);
+        }
+        Ok(
+            json!({"nonceSha256":nonce,"channel":channel,"published":self.state.as_deref()==Some("published"),
+            "processing":matches!(self.state.as_deref(),Some("ready"|"processing"))}),
+        )
     }
     /// A durable checkpoint nominates an authorization to present for device admission.
     /// It cannot authorize transferring bytes or changing upload owners.
@@ -704,7 +889,7 @@ impl ManagedUploadSession {
     }
     fn actions(&self) -> Result<(bool, bool)> {
         match self.state.as_deref() {
-            Some("staging") => Ok((true, true)),
+            Some("created" | "staging") => Ok((true, true)),
             Some("staged") => Ok((false, true)),
             Some("ready" | "processing" | "published") => Ok((false, false)),
             Some("expired") => Err(ManagedUploadError::Expired),
@@ -721,25 +906,41 @@ impl ManagedUploadRequest {
             ManagedUploadEvent::Identity => {
                 json!({"journalKey":input.journal_key()?,"identity":input.identity(false)?})
             }
-            ManagedUploadEvent::Inspect { record } => {
+            ManagedUploadEvent::Inspect {
+                record,
+                pending_phase,
+            } => {
                 let mut migrated = record.clone();
-                if let Some(r) = &mut migrated {
-                    input.validate_journal(r)?;
-                    if matches!(
-                        r.phase.as_str(),
-                        "recording_create_unknown" | "session_create_unknown"
-                    ) {
+                let prior = input.prior_journal_entry.as_ref();
+                if let Some(phase) = pending_phase {
+                    if !input.dashboard() {
                         return Err(ManagedUploadError::Pending);
                     }
-                    let entry = r.entry.as_ref().ok_or(ManagedUploadError::Journal)?;
-                    if let Some(prior) = &input.prior_journal_entry
-                        && !prior.agrees(entry)
-                        && r.imported_prior_sha256.as_ref() != Some(&hash_json(prior)?)
+                    if !matches!((phase.as_str(), prior), ("recording_create_unknown", None))
+                        && !(phase == "session_create_unknown"
+                            && prior.is_some_and(|p| p.session_id.is_none()))
                     {
                         return Err(ManagedUploadError::IdentityConflict);
                     }
+                }
+                if let Some(r) = &mut migrated {
+                    input.validate_journal(r)?;
                     if r.phase == "recording_deleted" {
                         return Err(ManagedUploadError::RecordingDeleted);
+                    }
+                    if !input.dashboard()
+                        && matches!(
+                            r.phase.as_str(),
+                            "recording_create_unknown" | "session_create_unknown"
+                        )
+                    {
+                        return Err(ManagedUploadError::Pending);
+                    }
+                    if let Some(prior) = prior
+                        && !r.entry.as_ref().is_some_and(|e| prior.agrees(e))
+                        && r.imported_prior_sha256.as_ref() != Some(&hash_json(prior)?)
+                    {
+                        return Err(ManagedUploadError::IdentityConflict);
                     }
                     r.version = 2;
                     r.identity = input.identity(false)?;
@@ -747,8 +948,11 @@ impl ManagedUploadRequest {
                 let entry = migrated
                     .as_ref()
                     .and_then(|v| v.entry.clone())
-                    .or_else(|| input.prior_journal_entry.clone());
-                input.checkpoint_agrees(entry.as_ref())?;
+                    .or_else(|| prior.cloned());
+                // A lost journal with a BLE checkpoint can only reattach after exact discovery.
+                if !input.dashboard() {
+                    input.checkpoint_agrees(entry.as_ref())?;
+                }
                 json!({"journalKey":input.journal_key()?,"identity":input.identity(false)?,"record":migrated,"entry":entry})
             }
             ManagedUploadEvent::SaveJournal {
@@ -758,6 +962,8 @@ impl ManagedUploadRequest {
                 authorization_nonce_sha256,
                 recovery_nonce_base64,
                 recovered_from,
+                transport,
+                recovery_route,
             } => {
                 if let Some(p) = previous {
                     input.validate_journal(p)?;
@@ -798,7 +1004,7 @@ impl ManagedUploadRequest {
                     {
                         return Err(ManagedUploadError::IdentityConflict);
                     }
-                    if input.capability.local_wifi_raw_value_hex.is_some() {
+                    if input.dashboard() || input.capability.local_wifi_raw_value_hex.is_some() {
                         parents.push(parent.clone());
                     }
                 } else if previous.as_ref().and_then(|p| p.entry.as_ref()) != entry.as_ref() {
@@ -808,6 +1014,10 @@ impl ManagedUploadRequest {
                     version: 2,
                     identity: input.identity(false)?,
                     phase: phase.clone(),
+                    transport: transport
+                        .clone()
+                        .or_else(|| previous.as_ref().and_then(|p| p.transport.clone())),
+                    recovery_route: recovery_route.clone(),
                     entry: entry.clone(),
                     imported_prior_sha256: imported,
                     authorization_nonce_sha256: auth,
@@ -844,19 +1054,17 @@ impl ManagedUploadRequest {
                 marked.retained_authorization_expired = true;
                 json!({"record":marked})
             }
+            ManagedUploadEvent::CheckLocalCapture { checkpoint } => {
+                input.check_local_capture(checkpoint)?;
+                json!({"sessionId":crate::model::RecordingUuid::from_bytes(checkpoint.upload_session_uuid).to_string(),"ownerRevision":checkpoint.owner_revision})
+            }
             ManagedUploadEvent::LocalWifiRecovery { record, checkpoint } => {
                 input.validate_journal(record)?;
                 let current = record.entry.as_ref().ok_or(ManagedUploadError::Journal)?;
-                if input.capability.local_wifi_raw_value_hex.is_none()
-                    || checkpoint.recording_uuid != uuid_array(&input.recording.uuid)?
-                    || checkpoint.recording_generation != input.recording.generation
-                    || checkpoint.ciphertext_length
-                        != decimal(&input.recording.ciphertext_length, SAFE)?
-                    || checkpoint.ciphertext_sha256.as_slice()
-                        != unhex(&input.recording.ciphertext_sha256)?
-                {
+                if !input.dashboard() && input.capability.local_wifi_raw_value_hex.is_none() {
                     return Err(ManagedUploadError::IdentityConflict);
                 }
+                input.check_local_capture(checkpoint)?;
                 let session = uuid_array(
                     current
                         .session_id
@@ -918,84 +1126,134 @@ impl ManagedUploadRequest {
                 }
                 json!({"remove":true})
             }
-            ManagedUploadEvent::ReconcilePlan => {
-                if input.base() == format!("/dashboard/projects/{}", input.scope.project_id) {
-                    plan(
-                        format!(
-                            "{}/devices/{}/encrypted-upload-v2/reconcile?include_deleted=true",
-                            input.base(),
-                            input.scope.device_id
-                        ),
-                        input.capture_body()?,
-                    )?
-                } else {
+            ManagedUploadEvent::PreparePlan {
+                previous,
+                allow_create,
+                has_checkpoint,
+                nonce,
+            } => {
+                if !input.dashboard() {
                     json!({})
+                } else {
+                    let can_create = *allow_create
+                        && !*has_checkpoint
+                        && input.checkpoint.is_none()
+                        && !previous.as_ref().is_some_and(|v| v.session_id.is_some());
+                    let mut body = input.capture_body()?;
+                    body["end_user_id"] = json!(input.scope.end_user_id);
+                    body["metadata"] = input.metadata()?;
+                    body["allow_create"] = json!(can_create);
+                    if let Some(old) = previous {
+                        old.validate()?;
+                        body["expected_recording_id"] = json!(old.recording_id);
+                    }
+                    if let Some(bytes) = nonce {
+                        if !can_create || bytes.len() != 16 {
+                            return Err(ManagedUploadError::State);
+                        }
+                        body["auth_nonce_base64"] = json!(base64(bytes));
+                    }
+                    let mut request = plan(format!("{}/prepare", input.device_path()), body)?;
+                    request["allowCreate"] = json!(can_create);
+                    request["nonceSha256"] = json!(nonce.as_ref().map(|v| hash(v)));
+                    request
                 }
             }
-            ManagedUploadEvent::ReconcilePointer {
+            ManagedUploadEvent::Prepared {
+                checkpoint_session_id,
+                checkpoint_owner_revision,
                 previous,
+                recovering,
+                allow_create,
+                status,
+                nonce_sha256,
                 response_json,
             } => {
-                previous.validate()?;
-                let pointer: Value = decode(response_json)?;
-                if pointer.is_null() {
-                    json!({"entry":null})
+                if !input.dashboard() {
+                    return Err(ManagedUploadError::State);
+                }
+                let value: Value = decode(response_json)?;
+                if value == json!({"needs_nonce":true})
+                    && *status == 200
+                    && nonce_sha256.is_none()
+                    && *allow_create
+                {
+                    json!({"needsNonce":true})
                 } else {
-                    if pointer["profile"] != "encrypted_upload_v2"
-                        || pointer.get("session_id").is_none()
-                        || pointer.get("owner_revision").is_none()
+                    if !matches!(*status, 200 | 201)
+                        || value.get("needs_nonce").is_some()
+                        || (*status == 201 && (!*allow_create || nonce_sha256.is_none()))
                     {
                         return Err(ManagedUploadError::InvalidDocument);
                     }
-                    #[derive(Deserialize)]
-                    struct Pointer {
-                        recording_id: String,
-                        session_id: Option<String>,
-                        owner_revision: Option<u32>,
-                    }
-                    let pointer: Pointer = serde_json::from_value(pointer)
-                        .map_err(|_| ManagedUploadError::InvalidDocument)?;
-                    let entry = ManagedUploadEntry {
-                        recording_id: pointer.recording_id,
-                        session_id: pointer.session_id,
-                        owner_revision: pointer.owner_revision,
-                    };
-                    entry.validate()?;
-                    if previous.session_id.is_none()
-                        || entry.recording_id != previous.recording_id
-                        || (previous != &entry
-                            && (input.checkpoint.is_some()
-                                || (entry.session_id.is_some()
-                                    && (entry.session_id == previous.session_id
-                                        || entry.owner_revision <= previous.owner_revision))))
+                    let id = value["recording_id"]
+                        .as_str()
+                        .ok_or(ManagedUploadError::InvalidDocument)?;
+                    let entry = pointer(id, response_json)?;
+                    if checkpoint_session_id.is_some() != checkpoint_owner_revision.is_some()
+                        || (checkpoint_session_id.is_some()
+                            && (checkpoint_owner_revision > &entry.owner_revision
+                                || (checkpoint_owner_revision == &entry.owner_revision)
+                                    != (checkpoint_session_id == &entry.session_id)))
                     {
                         return Err(ManagedUploadError::IdentityConflict);
                     }
-                    json!({"entry":entry})
+                    if let Some(old) = previous {
+                        old.validate()?;
+                        if !old.agrees(&entry)
+                            && (old.recording_id != entry.recording_id
+                                || old.session_id == entry.session_id
+                                || entry.owner_revision <= old.owner_revision)
+                        {
+                            return Err(ManagedUploadError::IdentityConflict);
+                        }
+                    }
+                    let session: ManagedUploadSession = decode(response_json)?;
+                    // A 200 can be a concurrent winner. Only 201 proves issuance for our nonce.
+                    let mut proof = session.proof(
+                        input,
+                        &entry,
+                        false,
+                        (*status == 201).then_some(input.channel()),
+                        if *status == 201 {
+                            nonce_sha256.as_deref()
+                        } else {
+                            None
+                        },
+                    )?;
+                    let accepted = matches!(
+                        session.state.as_deref(),
+                        Some("ready" | "processing" | "published")
+                    );
+                    if let Some(old) = previous
+                        && old != &entry
+                        && *recovering
+                        && !accepted
+                    {
+                        proof["expectedSuccessor"] = json!(entry);
+                    }
+                    proof["entry"] = json!(entry);
+                    proof["created"] = json!(*status == 201);
+                    proof
                 }
             }
             ManagedUploadEvent::ReconciledAuthorization {
                 entry,
+                replay_parent,
+                expected_channel,
+                expected_nonce_sha256,
                 response_json,
             } => {
                 let s: ManagedUploadSession = decode(response_json)?;
-                s.identity(input, entry)?;
-                date(&s.expires_at)?;
-                let bytes = input.authorization_document(&s)?;
-                // UploadAuthorizationV2 auth_nonce occupies bytes 136..152.
-                json!({"nonceSha256":hash(&bytes[136..152])})
-            }
-            ManagedUploadEvent::CreateRecording => {
-                let start = decimal(&input.recording.started_at_ms, DATE_MAX)?;
-                let end = start + decimal(&input.recording.duration_ms, DATE_MAX)?;
-                plan(
-                    format!("{}/recordings", input.base()),
-                    json!({"device_id":input.scope.device_id,
-                    "recording_uuid":input.recording.uuid,"recording_generation":input.recording.generation,
-                    "end_user_id":input.scope.end_user_id,"upload_method":if input.channel() == "ble" { "ble" } else { "unknown" },"streaming":false,
-                    "metadata":{"started_at":iso_date(start),"ended_at":iso_date(end)}}),
+                s.proof(
+                    input,
+                    entry,
+                    *replay_parent,
+                    expected_channel.as_deref(),
+                    expected_nonce_sha256.as_deref(),
                 )?
             }
+            ManagedUploadEvent::CreateRecording => input.create_recording()?,
             ManagedUploadEvent::AcceptRecording { response_json } => {
                 #[derive(Deserialize)]
                 struct Created {
@@ -1040,6 +1298,11 @@ impl ManagedUploadRequest {
                 date(&s.expires_at)?;
                 let (upload, manifest) = if *restore {
                     s.identity(input, entry)?;
+                    if s.channel.as_deref() != Some(input.channel())
+                        && s.state.as_deref() != Some("published")
+                    {
+                        return Err(ManagedUploadError::IdentityConflict);
+                    }
                     s.actions()?
                 } else {
                     (true, true)
@@ -1061,10 +1324,28 @@ impl ManagedUploadRequest {
                 let pre = matches!(s.state.as_deref(), Some("created" | "staging" | "staged"));
                 let expired = s.state.as_deref() == Some("expired")
                     || (pre && date(&s.expires_at)? <= *now_ms);
-                if *retained_authorization_rejected && !pre && !expired {
+                // Once accepted, the manifest belongs to this exact owner. An older lost
+                // recovery response or rejected device admission cannot rotate it.
+                if input.dashboard()
+                    && matches!(
+                        s.state.as_deref(),
+                        Some("ready" | "processing" | "published")
+                    )
+                {
+                    return Ok(ManagedUploadReply {
+                        value: json!({"checkNonce":false,"recover":false,"retryAcceptedAuthorization":false}),
+                    });
+                }
+                if *retained_authorization_rejected
+                    && !pre
+                    && !expired
+                    && recovery_nonce_base64.is_none()
+                {
                     return Err(ManagedUploadError::Expired);
                 }
-                let check_nonce = recovery_nonce_base64.is_some()
+                let switch = input.dashboard() && s.channel.as_deref() != Some(input.channel());
+                let check_nonce = switch
+                    || recovery_nonce_base64.is_some()
                     || expired
                     || (pre && authorization_nonce_sha256.is_some());
                 let selected = if let Some(v) = recovery_nonce_base64 {
@@ -1085,12 +1366,14 @@ impl ManagedUploadRequest {
                     && recovery_nonce_base64.is_none()
                     && selected.is_some()
                     && !changed
+                    && !switch
                 {
                     // A known-expired document cannot be re-admitted, and an unchanged nonce
                     // is not evidence for a nonce-changed recovery request.
                     return Err(ManagedUploadError::Expired);
                 }
-                let retry_accepted_authorization = changed
+                let retry_accepted_authorization = !switch
+                    && changed
                     && !expired
                     && recovery_nonce_base64.is_none()
                     && !retained_authorization_rejected
@@ -1105,7 +1388,8 @@ impl ManagedUploadRequest {
                         return Err(ManagedUploadError::IdentityConflict);
                     }
                 }
-                let recover = recovery_nonce_base64.is_some()
+                let recover = switch
+                    || recovery_nonce_base64.is_some()
                     || expired
                     || (changed && !retry_accepted_authorization);
                 if recover && (input.capability.flags & 0x37f != 0x37f || *hop >= 3) {
@@ -1117,16 +1401,46 @@ impl ManagedUploadRequest {
                 entry,
                 nonce,
                 expired,
+                source_channel,
+                replay_route,
+                replay,
             } => {
                 if nonce.len() != 16 || input.capability.flags & 0x37f != 0x37f {
                     return Err(ManagedUploadError::Expired);
                 }
                 let mut body = json!({"owner_revision":entry.owner_revision.ok_or(ManagedUploadError::State)?,
                     "auth_nonce_base64":base64(nonce),"capabilities_base64":base64(&unhex(&input.capability.raw_value_hex)?)});
-                if !expired {
+                // Persist a switch destination before dispatch. A later user choice
+                // cannot change a lost request while proving the direct successor.
+                let route = if *replay {
+                    replay_route.clone()
+                } else if input.dashboard()
+                    && source_channel
+                        .as_deref()
+                        .is_some_and(|v| v != input.channel())
+                {
+                    Some(ManagedRecoveryRoute {
+                        channel: input.channel().to_owned(),
+                        local_wifi_raw_value_hex: input.capability.local_wifi_raw_value_hex.clone(),
+                    })
+                } else {
+                    None
+                };
+                if let Some(target) = &route {
+                    target.validate()?;
+                    if !input.dashboard() {
+                        return Err(ManagedUploadError::State);
+                    }
+                    body["reason"] = json!("channel_changed");
+                    body["channel"] = json!(target.channel);
+                    if let Some(raw) = &target.local_wifi_raw_value_hex {
+                        body["local_wifi_capabilities_base64"] = json!(base64(&unhex(raw)?));
+                    }
+                } else if !expired {
                     body["reason"] = json!("nonce_changed");
                 }
                 let mut value = plan(format!("{}/recover", input.session_path(entry)?), body)?;
+                value["recoveryRoute"] = json!(route);
                 value["nonceSha256"] = json!(hash(nonce));
                 value["recoveryNonceBase64"] = json!(base64(nonce));
                 value
@@ -1319,10 +1633,12 @@ impl ManagedUploadRequest {
                     .and_then(|v| v.get("code"))
                     .and_then(Value::as_str);
                 json!({"success":(200..=299).contains(status),"authorizationRejected":([401,403].contains(status)),
+                    "identityConflict":*status == 409 && code==Some("encrypted_upload_v2_session_conflict"),
                     "stagingMissing":*status == 409 && code == Some("encrypted_upload_v2_staging_missing"),
                     "recordingDeleted":*status == 410 && code == Some("encrypted_upload_v2_recording_deleted")})
             }
             ManagedUploadEvent::Finalize {
+                expected_channel,
                 entry,
                 response_json,
                 evidence,
@@ -1330,6 +1646,12 @@ impl ManagedUploadRequest {
                 input.verify(evidence)?;
                 let s: ManagedUploadSession = decode(response_json)?;
                 s.identity(input, entry)?;
+                if expected_channel
+                    .as_ref()
+                    .is_some_and(|v| Some(v) != s.channel.as_ref())
+                {
+                    return Err(ManagedUploadError::IdentityConflict);
+                }
                 s.actions()?;
                 if s.state.as_deref() != Some("published") {
                     json!({"published":false,"waitMs":2000,"maximumPolls":60})
@@ -1375,11 +1697,15 @@ impl ManagedUploadRequest {
                 date(&c.expires_at)?;
                 json!({"initial":c,"challenge":document(&c.challenge_base64,196,None)?})
             }
-            ManagedUploadEvent::LocalControlGrant { nonce, session_id } => {
+            ManagedUploadEvent::LocalControlGrant {
+                nonce,
+                session_id,
+                published_wifi,
+            } => {
                 let session = session_id
                     .parse::<u64>()
                     .map_err(|_| ManagedUploadError::InvalidDocument)?;
-                if input.channel() != "local_wifi"
+                if input.channel() != "local_wifi" && !(*published_wifi && input.dashboard())
                     || session == 0
                     || session.to_string() != *session_id
                     || nonce.len() != 16

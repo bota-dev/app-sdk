@@ -26,6 +26,7 @@ const FIELDS: &[&str] = &[
     "contentSha256",
     "relayUpload",
     "completionPending",
+    "transferPending",
 ];
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -622,7 +623,7 @@ fn clean(value: Value) -> Result<Value, DeviceSdkError> {
                 return Err(invalid("invalid upload queue number field"));
             }
         }
-        for key in ["relayUpload", "completionPending"] {
+        for key in ["relayUpload", "completionPending", "transferPending"] {
             if row.get(key).is_some_and(|v| !v.is_boolean()) {
                 return Err(invalid("invalid upload queue boolean field"));
             }

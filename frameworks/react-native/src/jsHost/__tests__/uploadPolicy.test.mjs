@@ -127,3 +127,17 @@ test('generated recording recovery rejects malformed or changed evidence and der
     const repair = await provider(task); assert.equal(repair.alreadyUploaded, false); assert.equal(repair.reuploadRequired, true); assert.equal(targets, 1);
   } finally { core.dispose(); }
 });
+
+test('generated compatibility journal preserves an interrupted transfer marker without credentials', () => {
+  const core = createGeneratedJsCore();
+  const sanitize = task => core.codec('sanitizeCompatibilityUploadQueue', { tasks: [task] });
+  const task = { id: 'task', recordingId: 'rec_1', deviceId: 'dev_1', recordingUuid: 'recording',
+    recoveryScope: 'scope', status: 'pending', retryCount: 0, localPath: '', transferPending: true,
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', uploadToken: 'private' };
+  try {
+    const [saved] = sanitize(task);
+    assert.equal(saved.transferPending, true);
+    assert.equal(saved.uploadToken, undefined);
+    assert.throws(() => sanitize({ ...task, transferPending: 1 }));
+  } finally { core.dispose(); }
+});

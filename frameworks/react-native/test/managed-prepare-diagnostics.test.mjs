@@ -170,18 +170,80 @@ test('actual generated HTTP conflict composes through client redaction without e
 test('the public managed facade returns the Dashboard recording outcome for an imported prior session', async () => {
   for (const confirmed of [false, true]) {
     const { f, core, managed, journal, http } = runtimeFixture(url => {
-      if (!url.endsWith('/reconcile?include_deleted=true')) return [404, { error: { code: 'not_found' } }];
-      return confirmed ? [410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }] : [200, null];
+      if (!url.endsWith('/encrypted-upload-v2/prepare')) return [404, { error: { code: 'not_found' } }];
+      return confirmed ? [410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }] : [409, { error: { code: 'encrypted_upload_v2_session_conflict' } }];
     });
     f.config.baseUrl = 'https://api.example.com/dashboard/projects/project';
     const old = { recordingId: 'rec_1', sessionId: '11112233-4455-6677-8899-aabbccddeeff', ownerRevision: 2 };
     try {
       await assert.rejects(f.create().sync(device, recording, { ...target, priorUpload: old }), {
-        code: confirmed ? 'BOTA_UPLOAD_RECORDING_DELETED' : 'BOTA_UPLOAD_RECORDING_UNAVAILABLE', operation: 'PrepareEncryptedUploadV2',
+        code: confirmed ? 'BOTA_UPLOAD_RECORDING_DELETED' : 'BOTA_UPLOAD_IDENTITY_CONFLICT', operation: 'PrepareEncryptedUploadV2',
       });
-      assert.deepEqual(http.map(({ request }) => request.method), ['GET', 'POST']);
-      assert.equal([...journal.values()][0].phase, confirmed ? 'recording_deleted' : 'reconcile_required');
+      assert.deepEqual(http.map(({ request }) => request.method), ['POST']);
+      assert.equal([...journal.values()][0].phase, confirmed ? 'recording_deleted' : 'ready');
       assert.equal(f.subscriptions.size, 0);
     } finally { await managed.dispose(); core.dispose?.(); }
   }
+});
+
+test('public recovery imports only the exact pending create, awaits the app and inspects without creating work', async () => {
+  const { f, core, managed, journal, http } = runtimeFixture(() => [409, { error: { code: 'encrypted_upload_v2_session_conflict' } }]);
+  f.native.prepareWithRecovery = managed.prepareWithRecovery;
+  f.native.inspectManagedRecovery = managed.inspectManagedRecovery;
+  f.config.baseUrl = 'https://api.example.com/dashboard/projects/project';
+  const entered = deferred(), gate = deferred();
+  try {
+    const api = f.create();
+    assert.equal(await api.inspectRecovery(device, recording, target), undefined);
+    assert.equal(http.length, 0);
+    assert.equal(journal.size, 0);
+    const attempt = api.sync(device, recording, { ...target,
+      pendingCreate: { phase: 'session_create_unknown', recordingId: 'rec_1' },
+      onRecoveryState: async state => { entered.resolve(state); await gate.promise; } });
+    assert.equal(await entered.promise, 'reconciling');
+    assert.equal(http.length, 0);
+    gate.resolve();
+    await assert.rejects(attempt, { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal(http.length, 1);
+    assert.equal([...journal.values()][0].phase, 'session_create_unknown');
+    assert.equal([...journal.values()][0].entry.recordingId, 'rec_1');
+    assert.equal(await api.inspectRecovery(device, recording, target), undefined);
+    await assert.rejects(api.sync(device, recording, { ...target, priorUpload: { recordingId: 'rec_other' },
+      pendingCreate: { phase: 'session_create_unknown', recordingId: 'rec_1' } }), /Conflicting/);
+    assert.equal(http.length, 1);
+  } finally { gate.resolve(); await managed.dispose(); core.dispose(); }
+});
+
+test('a scoped channel conflict survives the public material rejection without exposing response details', async () => {
+  const { f, core, managed, journal, http } = runtimeFixture(() => [409, {
+    error: { code: 'encrypted_upload_v2_session_conflict', message: 'private response detail' },
+  }]);
+  f.config.baseUrl = 'https://api.example.com/dashboard/projects/project';
+  try {
+    await assert.rejects(f.create().sync(device, recording, target), error =>
+      error.code === 'BOTA_UPLOAD_IDENTITY_CONFLICT' && error.operation === 'PrepareEncryptedUploadV2'
+      && !error.message.includes('private'));
+    assert.equal(http.length, 1);
+    assert.equal(journal.size, 0);
+  } finally { await managed.dispose(); core.dispose(); }
+});
+
+test('a published Wi-Fi owner that needs consent survives the public sync and cleanup', async () => {
+  const { useWifiForTransfer } = loadSource('transferCheckpoint.ts');
+  const f = fixture(), states = [];
+  f.native.prepareWithRecovery = async (_input, _pending, notify) => {
+    await notify('awaiting_device_confirmation');
+    return JSON.stringify({ profile: 'encrypted_upload_v2', recordingId: 'rec_1', uploadSessionId: recording.uuid,
+      ownerRevision: 2, materialRegistrationId: 'material', securityPolicy: 'v2_required' });
+  };
+  f.module.resolveEncryptedUploadV2Profile = async () => {
+    assert.deepEqual(states, ['awaiting_device_confirmation']);
+    try { useWifiForTransfer(false, { transport: 'local_wifi', published: true }, undefined, recording.ciphertextLength); }
+    catch (error) { f.operations.get(f.context.operationId).reject(error); }
+  };
+  await assert.rejects(f.create().sync(device, recording, { ...target, transport: 'ble',
+    onRecoveryState: state => states.push(state) }), { code: 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', operation: 'TransferRecording' });
+  assert.equal(f.subscriptions.size, 0);
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1);
+  assert.ok(!f.calls.some(call => call[0] === 'complete'));
 });

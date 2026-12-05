@@ -102,6 +102,14 @@ final class BotaDeviceSDKAppleRecordingUploadsTests: XCTestCase {
     func testCompletionPendingPersistsWithoutAuthorizingRelease() async throws {
         let fixture = try UploadFixture()
         let uploads = BotaDeviceSDKAppleRecordingUploads(queueFile: fixture.queueFile)
+        var pending = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(fixture.journal(status: "pending").utf8)) as? [[String: Any]])
+        pending[0]["localPath"] = ""
+        pending[0]["transferPending"] = true
+        try await uploads.saveQueue(String(decoding: JSONSerialization.data(withJSONObject: pending), as: UTF8.self))
+        let pendingJSON = try await uploads.loadQueue()
+        let restored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(pendingJSON.utf8)) as? [[String: Any]])
+        XCTAssertEqual(restored[0]["transferPending"] as? Bool, true)
         try await uploads.saveQueue(fixture.journal(status: "pending").replacingOccurrences(
             of: "\"status\":\"pending\"", with: "\"status\":\"pending\",\"completionPending\":true"
         ))
