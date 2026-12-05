@@ -19,6 +19,10 @@ tracked separately.
 
 ## Unreleased
 
+- React Native encrypted uploads retry temporary failures when renewing the
+  cloud upload URL. Retries keep the original session and stop on cancellation
+  or expiry. An uncertain file upload still requires reconciliation.
+
 - Keep Android local Wi-Fi joins active while the system network dialog pauses
   the Activity. React Native hosts can track the join interval and still stop
   explicitly. Cancellation keeps BLE control notifications until the device

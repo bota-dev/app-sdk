@@ -282,6 +282,21 @@ the retained local file after the provider callback. An accepted manifest skips 
 transport failure and server failure do not prove the object absent. Already
 staged/ready/processing/published sessions also skip PUT.
 
+In the generated React Native host, a failed `staging-url` request can be
+repeated on the same recording, session and owner revision. Temporary network failures,
+HTTP 429 and HTTP 5xx allow four retries after 2, 8, 20 and 30 seconds. Request
+duration adds to these delays. Each attempt checks cancellation, scope and
+session expiry and obtains credentials again. This applies to both BLE and
+local Wi-Fi transfers. The phone can regain Internet access after leaving the
+device hotspot without starting a second download. Explicit permanent transport
+failures such as a rejected TLS connection stop immediately.
+
+Only the URL request runs inside this retry loop. The host checks the retained
+file before sending it. A failed file request returns to the usual recovery
+flow. Exhaustion preserves the last error and the upload journal. In Demo,
+retry the pending recording with its original transfer method. Device cleanup
+still requires the signed completion receipt and matching confirmation.
+
 After manifest acceptance, native code polls session status every two seconds
 for at most 60 polls. Each retry-safe request can make up to three attempts
 with a 250 ms delay for transport/429/5xx failures. HTTP latency adds to the
