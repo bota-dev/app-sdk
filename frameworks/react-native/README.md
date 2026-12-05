@@ -504,6 +504,10 @@ Host-owned explicit auto-sync calls remain separate. See the
 
 ### Unreleased local WiFi OS bridge
 
+The JS host accepts manifest chunks that arrive on the storage monitor before
+the matching PREPARED control notification. It still requires authenticated
+PREPARED and a verified manifest before opening the hotspot.
+
 Android hosts that stop transfers on a background event should track
 `onSystemNetworkChooserChange(pending)` in the options passed to
 `createNativeLocalWifiPort`. While a join is pending, the system Wi-Fi dialog
