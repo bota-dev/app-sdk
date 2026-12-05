@@ -211,9 +211,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     else await save(slot, entry);
   };
   const http = async (slot: Slot, path: string, body?: string, {
-    drain = false, beforeDispatch, authorizationRejected, validateRenewal,
+    drain = false, captureLookup = false, beforeDispatch, authorizationRejected, validateRenewal,
   }: {
     drain?: boolean;
+    captureLookup?: boolean;
     beforeDispatch?: () => Promise<void>;
     authorizationRejected?: () => Promise<void>;
     validateRenewal?: () => void;
@@ -251,6 +252,11 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         });
         if (!drain) check(slot);
         const policy = reduce(slot.input, { type: 'HttpResponse', status: response.status, responseJson: text });
+        // The public facade can suggest checking the original channel only for
+        // a scoped ownership conflict. Other 409s retain their HTTP diagnosis.
+        if (captureLookup && policy.createConflict && JSON.parse(text).error.code === 'encrypted_upload_v2_session_conflict') {
+          throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+        }
         if (policy.authorizationRejected && authorizationRejected) {
           await authorizationRejected();
         }
@@ -330,7 +336,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     await notify(slot, 'reconciling');
     const previous = slot.entry;
     let result: string;
-    try { result = await retry(slot, () => http(slot, plan.path, plan.bodyJSON)); }
+    try { result = await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { captureLookup: true })); }
     catch (error) {
       if (!(error instanceof HttpFailure && error.recordingDeleted)) throw error;
       check(slot);
@@ -357,7 +363,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     };
     if (!entry) return unavailable();
     if (!entry.sessionId) {
-      if (JSON.parse(result).guarded !== true) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
       await save(slot, entry);
       return undefined;
     }
@@ -369,7 +374,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     }
     check(slot);
     const same = previous?.sessionId === entry.sessionId;
-    const proof = reduce(slot.input, { type: 'ReconciledAuthorization', entry, responseJson: status,
+    const proof = reduce(slot.input, { type: 'ReconciledAuthorization', entry, responseJson: status, replayParent: !!slot.expectedSuccessor,
       expectedNonceSha256: same ? slot.journal?.authorizationNonceSha256 ?? null : null });
     // An already published parent cannot also be the parent of a pending replacement.
     if (proof.published && slot.expectedSuccessor) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
@@ -660,16 +665,21 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       } else if (saved !== null && canonical(saved) !== canonical(slot.journal)) {
         await persist(slot, slot.journal!);
       }
-      let status: string | undefined;
-      let created: string | undefined;
-      try {
-        status = await resume(slot, plan);
-        if (status === undefined) created = await createSession(slot);
-      } catch (error) {
+      // Both writes can independently lose a race. A reread can only advance
+      // the attempt to the next step, never repeat the write that just failed.
+      const afterConflict = (error: unknown, phase: EncryptedUploadV2PendingCreate['phase']) => {
         if (!plan.path || !(error instanceof HttpFailure && error.createConflict)
-          || !slot.journal?.phase.endsWith('_create_unknown')) throw error;
-        status = await discover(slot, plan, error);
-        if (status === undefined) created = await createSession(slot);
+          || slot.journal?.phase !== phase) throw error;
+        return discover(slot, plan, error);
+      };
+      let status = await resume(slot, plan).catch(error => afterConflict(error, 'recording_create_unknown'));
+      let created: string | undefined;
+      if (status === undefined) {
+        try { created = await createSession(slot); }
+        catch (error) {
+          status = await afterConflict(error, 'session_create_unknown');
+          if (status === undefined) throw error;
+        }
       }
       const restoring = status !== undefined;
       const response = status === undefined ? created! : await restore(slot, status);

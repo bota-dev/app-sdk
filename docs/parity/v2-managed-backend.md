@@ -400,7 +400,7 @@ and the encoded end user. The response controls the next operation.
 | Legacy `null` | Only a pristine first attempt can use the original recording endpoint. Preserve unresolved results, known IDs and checkpoints. |
 | Recording only | Require `guarded: true`, the same known recording if present, and no known session or checkpoint. Create just its session with a fresh device nonce. |
 | Session pointer | Read that session and check owner, channel, ciphertext and authorization before adoption. Keep a known recording ID. Never downgrade an established session to a recording-only result. |
-| Recognized create conflict | Allow one scoped recheck. Never repeat the conflicting create in the same attempt. |
+| Recognized create conflict | Allow one scoped recheck for recording creation and one for session creation. Never repeat either conflicting write in the same attempt. |
 | Exact deletion code with HTTP 410 on reconciliation | Retain a scoped tombstone and device evidence. Other errors cannot establish deletion. |
 
 Upgrade the Dashboard API and its database before relying on guarded creation. Older servers
@@ -430,3 +430,18 @@ submission on a published session. A verified complete local checkpoint can avoi
 the bytes again, but firmware may still require admission and EOF. If proof is missing or
 firmware rejects the original authorization, retain the task and device data. Only the existing
 receipt and device confirmation path can complete the journal.
+
+#### Source conformance and remaining checks
+
+| Requirement | Evidence and scope |
+| --- | --- |
+| Resolve uncertainty before creating anything | Rust managed-upload tests and generated-host tests cover lost recording and session responses, old null, guarded absence, bounded conflicts and tombstones. Verify the migration and mixed-version behavior on the target Dashboard deployment. |
+| Preserve ownership and the original channel | Generated-host regressions cover a full Wi-Fi checkpoint, an interrupted recovery, a mismatched child nonce and exact parent replay. Device admission and reboot behavior still require physical testing. |
+| Keep publication distinct from confirmation | The generated host test rejects a corrupt receipt and retains the journal across cancellation. It skips cloud data submission and requires the confirmation handoff on retry. No independent positive device acknowledgment or deletion guarantee is added. |
+| Preserve app state during migration | The public facade test awaits the state write and rejects mismatched imported identities. Exercise process death and logout in the consuming app before rollout. |
+| Resume only a proven interrupted legacy transfer | Queue, generated policy and native bridge fixtures cover the explicit `transferPending` flag. Older ambiguous pending tasks remain blocked. Use matching native persistence adapters to retain the new flag. Full native integration and physical interruption checks remain separate. |
+
+The Rust model now carries optional transport and reconciliation data. Direct
+Rust users constructing these public structs or event variants must update their
+initializers. Existing JSON journals without the new field are accepted. No
+release, deployed API or device qualification follows from these source checks.

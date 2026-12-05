@@ -769,3 +769,30 @@ fn dashboard_published_keeps_the_exact_owner_even_after_lost_recovery() {
     assert_eq!(result["recover"], false);
     assert_eq!(result["checkNonce"], false);
 }
+
+#[test]
+fn only_guarded_recording_only_discovery_can_authorize_a_session() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let mut pointer = json!({"profile":"encrypted_upload_v2","recording_id":"rec_1","session_id":null,"owner_revision":null});
+    let resolve = |v: &Value| {
+        run(
+            &i,
+            json!({"type":"ReconcilePointer","previous":{"recordingId":"rec_1"},"uncertain":true,"responseJson":v.to_string()}),
+        )
+    };
+    assert_eq!(
+        resolve(&pointer).unwrap_err(),
+        ManagedUploadError::IdentityConflict
+    );
+    pointer["guarded"] = json!("true");
+    assert_eq!(
+        resolve(&pointer).unwrap_err(),
+        ManagedUploadError::IdentityConflict
+    );
+    pointer["guarded"] = json!(true);
+    assert_eq!(
+        resolve(&pointer).unwrap()["entry"],
+        json!({"recordingId":"rec_1"})
+    );
+}

@@ -517,9 +517,9 @@ for (const [retained, failure] of [[200,null],[330,null],[330,'save'],[200,'corr
   const sessionId=n=>Array(16).fill(n).map(x=>x.toString(16).padStart(2,'0')).join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/,'$1-$2-$3-$4-$5');
   const durable=new Map(), materials=new Map(), requests=[];
   let nonce='01'.repeat(16), backend;
-  const authorization=Buffer.alloc(408,7);
+  const authorization=n=>Buffer.alloc(408,7).fill(n===1?1:2,136,152);
   const session=n=>({profile:'encrypted_upload_v2',session_id:sessionId(n),owner_revision:n===1?5:6,
-    policy:'v2_required',authorization_base64:authorization.toString('base64'),authorization_sha256:Buffer.from(hash(authorization)).toString('hex'),
+    policy:'v2_required',authorization_base64:authorization(n).toString('base64'),authorization_sha256:Buffer.from(hash(authorization(n))).toString('hex'),
     expires_at:'2030-01-01T00:00:00Z',state:'staging',channel:'local_wifi',ciphertext_length:330,ciphertext_sha256:Buffer.from(hash(first.file())).toString('hex')});
   const input=operationId=>({operationId,scope:{apiOrigin:'https://api.example.com',apiBasePath:'/v1',accountId:'a',projectId:'p',organizationId:'org',environment:'production',endUserId:'eu_1',deviceId:'dev_1',bindingGeneration:2,serialNumber:'BOTA1',nativeDeviceId:'ble-id',scopeKey:'account/project/binding'},
     recording:{uuid:sessionId(2),generation:3,ciphertextLength:'330',ciphertextSha256:session(1).ciphertext_sha256,startedAtMs:'1704067200123',durationMs:'1000',plaintextLength:'38',storageFormat:3},

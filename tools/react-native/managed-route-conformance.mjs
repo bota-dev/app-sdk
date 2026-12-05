@@ -35,6 +35,20 @@ export function runManagedRouteConformance(codec, success, check, same) {
     input.scope.apiBasePath = prefix;
     check(reduce({ type: 'CreateRecording' }).error.code === 'BOTA_UPLOAD_INVALID_INPUT', 'Malformed managed prefix must reject');
   });
+  input.scope.apiBasePath = '/dashboard/projects/p';
+  var lookup = reduce({ type: 'ReconcilePlan' }).value;
+  same(lookup.path, '/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/reconcile?include_deleted=true&recovery=1&end_user_id=eu_1', 'Scoped Dashboard lookup');
+  function resolve(pointer) {
+    return reduce({ type: 'ReconcilePointer', previous: null, uncertain: true, responseJson: JSON.stringify(pointer) });
+  }
+  check(!resolve(null).value.create, 'Legacy absence cannot replace an unknown create');
+  var guarded = resolve({ profile: 'encrypted_upload_v2', absent: true }).value.create;
+  same(guarded.path, '/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/recordings', 'Guarded Dashboard route');
+  same(JSON.stringify(JSON.parse(guarded.bodyJSON).capture), JSON.stringify(JSON.parse(lookup.bodyJSON)), 'Same capture on lookup and creation');
+  var pending = { profile: 'encrypted_upload_v2', recording_id: 'rec_1', session_id: null, owner_revision: null };
+  same(resolve(pending).error.code, 'BOTA_UPLOAD_IDENTITY_CONFLICT', 'Legacy recording-only response has no binding proof');
+  pending.guarded = true;
+  same(resolve(pending).value.entry.recordingId, 'rec_1', 'Guarded pending recording keeps its ID');
   delete input.scope.apiBasePath;
   same(reduce({ type: 'CreateRecording' }).value.path, '/v1/recordings', 'Omitted managed prefix keeps v1');
 }

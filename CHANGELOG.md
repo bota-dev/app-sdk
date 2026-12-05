@@ -19,6 +19,9 @@ tracked separately.
 
 ## Unreleased
 
+- The generated React Native Dashboard upload adapter can rediscover an exact encrypted capture, reconcile lost create responses and resume device confirmation after cloud publication. Upgrade the Dashboard API for guarded creation. Customer proxy routes remain unchanged.
+- The legacy recording queue now distinguishes an interrupted device transfer from an ambiguous pending upload after restart.
+
 - React Native encrypted uploads retry temporary failures when renewing the
   cloud upload URL. Retries keep the original session and stop on cancellation
   or expiry. An uncertain file upload still requires reconciliation.

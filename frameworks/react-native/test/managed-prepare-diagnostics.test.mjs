@@ -213,3 +213,17 @@ test('public recovery imports only the exact pending create, awaits the app and 
     assert.equal(http.length, 1);
   } finally { gate.resolve(); await managed.dispose(); core.dispose(); }
 });
+
+test('a scoped channel conflict survives the public material rejection without exposing response details', async () => {
+  const { f, core, managed, journal, http } = runtimeFixture(() => [409, {
+    error: { code: 'encrypted_upload_v2_session_conflict', message: 'private response detail' },
+  }]);
+  f.config.baseUrl = 'https://api.example.com/dashboard/projects/project';
+  try {
+    await assert.rejects(f.create().sync(device, recording, target), error =>
+      error.code === 'BOTA_UPLOAD_IDENTITY_CONFLICT' && error.operation === 'PrepareEncryptedUploadV2'
+      && !error.message.includes('private'));
+    assert.equal(http.length, 1);
+    assert.equal(journal.size, 0);
+  } finally { await managed.dispose(); core.dispose(); }
+});

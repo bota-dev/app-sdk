@@ -331,6 +331,16 @@ signed-receipt delivery. See the [managed integration](../../docs/parity/v2-mana
 for the example, backend routes, restart trigger and release limits. Beta.10
 does not contain this helper. The low-level provider below remains supported.
 
+In unreleased source, the generated JavaScript adapter exposes
+`MANAGED_CAPTURE_RECOVERY_VERSION` for integrations migrating older tasks. Call
+`backend.inspectRecovery?.(device, recording, target)` to look up the original
+transport locally. Pass `pendingCreate` only when a previous create of this exact
+capture has an unknown outcome. The optional asynchronous `onRecoveryState`
+callback can persist a pause or display that cloud publication still awaits
+device confirmation. Keep the task until sync completes. See the
+[Dashboard recovery contract](../../docs/parity/v2-managed-backend.md#dashboard-recovery-by-capture)
+for backend rollout, compatibility and proof requirements.
+
 The target encrypted-upload-v2 runtime is an additive `BotaDeviceSDK` API; it
 does not change the legacy `BotaClient` recording providers or events:
 
@@ -494,6 +504,11 @@ Missing/ambiguous identity or completion-pending evidence must not be discarded.
 `encrypted_header_missing`); the protocol, ACK and durable completion gates are unchanged.
 
 ## Automatic retained uploads
+
+New legacy queue entries persist `transferPending` while waiting for a device file.
+On restart the manager can retry that exact interrupted transfer with its original
+recording ID. Older pending entries without enough evidence remain blocked. Keep
+the original queue and its scoped files.
 
 Configure `backgroundSyncEnabled: false` to disable automatic retained-upload
 recovery and restored-completed-file release before initialization. Explicit sync

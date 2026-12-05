@@ -216,6 +216,8 @@ pub enum ManagedUploadEvent {
     },
     ReconciledAuthorization {
         entry: ManagedUploadEntry,
+        #[serde(default)]
+        replay_parent: bool,
         expected_nonce_sha256: Option<String>,
         response_json: String,
     },
@@ -913,7 +915,7 @@ impl ManagedUploadRequest {
                     version: 2,
                     identity: input.identity(false)?,
                     phase: phase.clone(),
-                    transport: if *preserve_transport {
+                    transport: if *preserve_transport || !input.dashboard() {
                         previous.as_ref().and_then(|p| p.transport.clone())
                     } else {
                         Some(input.channel().to_owned())
@@ -1077,6 +1079,12 @@ impl ManagedUploadRequest {
                     {
                         return Err(ManagedUploadError::InvalidDocument);
                     }
+                    // A legacy lookup ignores recovery=1 and can return a recording
+                    // without proving its binding, channel or ciphertext. Only the
+                    // guarded endpoint can authorize creating its first session.
+                    if pointer["session_id"].is_null() && pointer["guarded"] != true {
+                        return Err(ManagedUploadError::IdentityConflict);
+                    }
                     #[derive(Deserialize)]
                     struct Pointer {
                         recording_id: String,
@@ -1123,11 +1131,19 @@ impl ManagedUploadRequest {
             }
             ManagedUploadEvent::ReconciledAuthorization {
                 entry,
+                replay_parent,
                 expected_nonce_sha256,
                 response_json,
             } => {
                 let s: ManagedUploadSession = decode(response_json)?;
                 s.identity(input, entry)?;
+                // A cancelled parent may still identify an interrupted /recover.
+                // Never replace the durable owner with a failed or unrelated child.
+                if !matches!(s.state.as_deref(), Some("expired"))
+                    && !(*replay_parent && s.state.as_deref() == Some("cancelled"))
+                {
+                    s.actions()?;
+                }
                 date(&s.expires_at)?;
                 let bytes = input.authorization_document(&s)?;
                 let start = UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET;
@@ -1233,7 +1249,11 @@ impl ManagedUploadRequest {
                         value: json!({"checkNonce":false,"recover":false,"retryAcceptedAuthorization":false}),
                     });
                 }
-                if *retained_authorization_rejected && !pre && !expired {
+                if *retained_authorization_rejected
+                    && !pre
+                    && !expired
+                    && recovery_nonce_base64.is_none()
+                {
                     return Err(ManagedUploadError::Expired);
                 }
                 let check_nonce = recovery_nonce_base64.is_some()

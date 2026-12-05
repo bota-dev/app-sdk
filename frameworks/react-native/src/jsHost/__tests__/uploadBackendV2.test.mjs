@@ -1126,7 +1126,7 @@ test('binding rejection stops a known owner before GET or nonce recovery and pre
     await f.backend.prepare(JSON.stringify(dashboardInput('first')));
     await f.backend.cancel('first');
     const before = structuredClone([...f.journal.values()][0]);
-    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), /BOTA_UPLOAD_HTTP_409/);
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
     assert.equal(f.calls.length, 4);
     assert.ok(f.calls.at(-1).url.endsWith(reconcile));
     assert.deepEqual([...f.journal.values()][0], before);
@@ -1165,5 +1165,47 @@ test('first lookup honors only the exact tombstone and never turns it into a fre
     }
     assert.equal(f.calls.length, 1);
     assert.equal([...f.journal.values()][0].phase, 'recording_deleted');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+
+test('only the exact Dashboard lookup conflict reports an identity mismatch without a local pointer', async () => {
+  for (const [body, expected] of [
+    [conflict, { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' }],
+    [{ error: { code: 'resource_already_exists' } }, /BOTA_UPLOAD_HTTP_409/],
+    [{ error: { code: 'different_conflict' } }, /BOTA_UPLOAD_HTTP_409/],
+    ['non-JSON failure', /BOTA_UPLOAD_HTTP_409/],
+  ]) {
+    const f = fixture(url => response(url, 409, body));
+    try {
+      await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('fresh'))), expected);
+      assert.equal(f.calls.length, 1);
+      assert.ok(f.calls[0].url.endsWith(reconcile));
+      assert.equal(f.journal.size, 0);
+      assert.equal(f.nonceState.reads, 0);
+    } finally { await f.backend.dispose(); f.core.dispose(); }
+  }
+});
+
+for (const transport of ['ble', 'local_wifi']) test('each create can lose its own race exactly once on ' + transport, async () => {
+  let reads = 0;
+  const f = fixture(url => {
+    if (url.endsWith(reconcile)) {
+      reads++;
+      return response(url, 200, reads === 1 ? absent : reads === 2 ? reconciliationPointer(null, null) : reconciliationPointer(SESSION, 2));
+    }
+    if (url.endsWith(SESSION)) return response(url, 200, session({ channel: transport }));
+    return response(url, 409, conflict);
+  });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const value = dashboardInput('both');
+    if (transport === 'local_wifi') value.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+    const selected = JSON.parse(await f.backend.prepare(JSON.stringify(value)));
+    assert.equal(selected.uploadSessionId, SESSION);
+    assert.equal([...f.journal.values()][0].transport, transport);
+    assert.deepEqual(f.calls.map(c => c.url.split('/').at(-1)), [
+      reconcile.slice(1), 'recordings', reconcile.slice(1), 'sessions', reconcile.slice(1), SESSION,
+    ]);
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
