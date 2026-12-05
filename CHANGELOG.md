@@ -19,6 +19,11 @@ tracked separately.
 
 ## Unreleased
 
+- Keep Android local Wi-Fi joins active while the system network dialog pauses
+  the Activity. React Native hosts can track the join interval and still stop
+  explicitly. Cancellation keeps BLE control notifications until the device
+  acknowledges shutdown or cleanup times out. Rebuild the Android app to adopt.
+
 - Decode the device-reported Wi-Fi no-Internet flag for connected networks
   in the Android, Apple, React Native and Web SDKs. Older firmware and
   unverified Internet reachability keep existing Wi-Fi connection behavior.

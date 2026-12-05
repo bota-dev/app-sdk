@@ -472,6 +472,13 @@ Host-owned explicit auto-sync calls remain separate. See the
 
 ### Unreleased local WiFi OS bridge
 
+Android hosts that stop transfers on a background event should track
+`onSystemNetworkChooserChange(pending)` in the options passed to
+`createNativeLocalWifiPort`. While a join is pending, the system Wi-Fi dialog
+can pause the visible Activity. Let the native module handle Activity stop and
+destruction during that interval. Keep explicit Stop available. This behavior
+requires a rebuilt Android app.
+
 The optional `BotaLocalWifiTransport` module and `/runtime` export
 `createNativeLocalWifiPort` connect native association/pinned TLS IO to the
 existing generated-JS workflow. A rebuilt native App and an actual authenticated
