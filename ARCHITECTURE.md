@@ -1,5 +1,13 @@
 # Architecture
 
+The optional Rust [Local Mode adapter](core/device-sdk-core/src/protocol/local_mode/mod.rs)
+binds one installation offline, recovers uncertain confirmation and reads an
+authenticated recording catalog. A native host supplies the exclusive GATT
+link, OS randomness, prompts and atomic secure storage. See the
+[host contract](docs/parity/local-mode.md). The `local-mode` feature defaults
+off. Shipping facades have no Local entry point. Online provisioning and
+upload authorization remain independent.
+
 Unreleased encrypted token delivery adds an opaque HPKE envelope to existing
 provisioning material and a dedicated credential characteristic. Apps retain the
 same bind/provision/confirm flow. See [contract and evidence](docs/parity/device-token-envelope.md).
