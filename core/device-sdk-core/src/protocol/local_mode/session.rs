@@ -166,9 +166,10 @@ struct Channel {
 }
 
 fn nonce(seq: u64) -> [u8; 12] {
-    let mut nonce = [0; 12];
-    nonce[4..].copy_from_slice(&seq.to_le_bytes());
-    nonce
+    // Each direction has its own session key. Its checked counter supplies
+    // all eight variable bytes after the four-byte wire prefix.
+    let counter = seq.to_le_bytes();
+    std::array::from_fn(|i| if i < 4 { 0 } else { counter[i - 4] })
 }
 
 impl Channel {
@@ -228,6 +229,15 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonce_encodes_the_full_direction_counter_without_truncation() {
+        for seq in [0, 1, 255, 256, 0x0807_0605_0403_0201, u64::MAX] {
+            let encoded = nonce(seq);
+            assert_eq!(&encoded[..4], &[0; 4]);
+            assert_eq!(&encoded[4..], &seq.to_le_bytes());
+        }
+    }
 
     // Use a different pair of synthetic direction keys in every malformed exchange.
     fn pair(case: u8) -> (PendingSession, Channel) {
