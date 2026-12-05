@@ -203,6 +203,20 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     if (await options.persistence.load(slot.key, context) !== null) throw failure('BOTA_UPLOAD_JOURNAL');
     slot.journal = null;
   };
+  const releaseUnprovenRoute = async (slot: Slot) => {
+    // Two first creates can race on different channels. Before any recording
+    // ID exists the attempted channel is only a hint. Keep the unknown marker
+    // and all other evidence so a manual choice must still pass discovery.
+    const record = slot.journal;
+    if (record?.phase !== 'recording_create_unknown' || !record.transport || record.entry || slot.entry
+      || slot.input.priorJournalEntry || slot.input.checkpoint || slot.localCheckpoint) return;
+    const current = await options.persistence.load(slot.key, slot.context);
+    check(slot);
+    if (canonical(current) !== canonical(record)) throw failure('BOTA_UPLOAD_JOURNAL');
+    const next = { ...record };
+    delete next.transport;
+    await persist(slot, reduce(slot.input, { type: 'Inspect', record: next }).record);
+  };
   const rollback = async (slot: Slot, previous: Journal | null, entry?: Entry) => {
     const proof = await options.persistence.load(slot.key, persistenceContext(slot));
     const plan = reduce(slot.input, { type: 'RollbackRejectedCreate', record: proof, entry: entry ?? null });
@@ -255,6 +269,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         // The public facade can suggest checking the original channel only for
         // a scoped ownership conflict. Other 409s retain their HTTP diagnosis.
         if (captureLookup && policy.createConflict && JSON.parse(text).error.code === 'encrypted_upload_v2_session_conflict') {
+          await releaseUnprovenRoute(slot);
           throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
         }
         if (policy.authorizationRejected && authorizationRejected) {
@@ -655,7 +670,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       if (plan.path) {
         const local = await checkpoints(slot.input, slot.context);
         check(slot);
-        if (local && (local.transport === 'local_wifi') !== !!object(slot.input.capability).localWifiRawValueHex) {
+        if (local && ((local.transport === 'local_wifi') !== !!object(slot.input.capability).localWifiRawValueHex
+          || (local.transport === 'ble' && !slot.input.checkpoint))) {
           throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
         }
         slot.localCheckpoint = local?.checkpoint;

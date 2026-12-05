@@ -418,7 +418,10 @@ The generated runtime exports `MANAGED_CAPTURE_RECOVERY_VERSION`. Apps can impor
 move a pending attempt across accounts, bindings or captures. Optional `inspectRecovery`
 reads the scoped journal and existing transfer checkpoints without network access, a device
 nonce or a new task. A returned transport is a routing hint. Older journals can lack that
-hint. Newly written journals may contain a transport field that older strict readers reject.
+hint. An explicit Dashboard ownership conflict can clear the attempted route
+only when recording creation is uncertain and no recording ID, session or
+checkpoint exists. The unknown marker stays in place. A manual route selection
+must still pass the scoped lookup. Newly written journals may contain a transport field that older strict readers reject.
 Keep the journal across upgrades and avoid downgrading during a pending transfer.
 
 The host awaits `onRecoveryState` at reconciliation and before handing off a published

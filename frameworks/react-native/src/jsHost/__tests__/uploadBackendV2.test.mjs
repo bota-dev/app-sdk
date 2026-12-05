@@ -1209,3 +1209,73 @@ for (const transport of ['ble', 'local_wifi']) test('each create can lose its ow
     ]);
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+
+for (const lost of [false, true]) test('cross-channel first-create collision releases only the tentative route, lost reply: ' + lost, async () => {
+  let lookups = 0;
+  const f = fixture((url, request) => {
+    if (url.endsWith(reconcile)) {
+      if (++lookups === 1) return response(url, 200, absent);
+      if (JSON.parse(request.body).channel === 'ble') return response(url, 409, conflict);
+      return response(url, 200, reconciliationPointer(SESSION, 2));
+    }
+    if (url.endsWith(SESSION)) return response(url, 200, session({ channel: 'local_wifi' }));
+    if (lost) throw new TypeError('lost response');
+    return response(url, 409, conflict);
+  });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const inspect = () => f.backend.inspectManagedRecovery(captureJSON(dashboardInput('inspect')), new AbortController().signal);
+    if (lost) {
+      await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('lost'))), { code: 'BOTA_UPLOAD_TRANSPORT' });
+      assert.deepEqual(await inspect(), { transport: 'ble' });
+    }
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('race'))), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal([...f.journal.values()][0].phase, 'recording_create_unknown');
+    assert.equal(await inspect(), undefined);
+    const retry = dashboardInput('manual');
+    retry.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+    assert.equal(JSON.parse(await f.backend.prepare(JSON.stringify(retry))).uploadSessionId, SESSION);
+    assert.deepEqual(await inspect(), { transport: 'local_wifi' });
+    assert.equal(f.calls.filter(c => c.url.endsWith('/recordings')).length, 1);
+    assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 0);
+    assert.equal(f.cleanup.removals, 0);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('a recording-only owner stays pinned after a scoped conflict', async () => {
+  let reads = 0;
+  const f = fixture(url => {
+    if (url.endsWith(reconcile) && !reads++) return response(url, 200, reconciliationPointer(null, null));
+    return response(url, 409, conflict);
+  });
+  try {
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('race'))), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    const saved = [...f.journal.values()][0];
+    assert.equal(saved.phase, 'session_create_unknown');
+    assert.equal(saved.entry.recordingId, 'rec_1');
+    assert.equal(saved.transport, 'ble');
+    const calls = f.calls.length;
+    const retry = dashboardInput('wrong');
+    retry.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+    await assert.rejects(f.backend.prepare(JSON.stringify(retry)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal(f.calls.length, calls);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('an orphaned BLE checkpoint prevents releasing even an uncertain route', async () => {
+  let reads = 0;
+  const f = fixture(url => {
+    if (!url.endsWith(reconcile)) throw new TypeError('lost response');
+    return ++reads === 1 ? response(url, 200, absent) : response(url, 409, conflict);
+  });
+  try {
+    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('lost'))), { code: 'BOTA_UPLOAD_TRANSPORT' });
+    const retry = dashboardInput('restore');
+    retry.checkpoint = { version: 1, uploadSessionId: SESSION, ownerRevision: 2, revision: 1,
+      nextCiphertextOffset: '100', prefixSha256: 'aa'.repeat(32), highestContiguousSequence: 1,
+      transportSessionId: '1', sinkRegistrationId: 'sink', windowPackets: 16, dataPayloadBytes: 100 };
+    await assert.rejects(f.backend.prepare(JSON.stringify(retry)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.equal(reads, 2);
+    assert.equal([...f.journal.values()][0].transport, 'ble');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
