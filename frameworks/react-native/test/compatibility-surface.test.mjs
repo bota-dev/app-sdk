@@ -59,7 +59,7 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     optionalBoolean('wifiNoInternet'),
   ];
   additions.members.UploadInfo.push(optionalBoolean('reuploadRequired'));
-  additions.members.UploadTask.push(optionalBoolean('completionPending'));
+  additions.members.UploadTask.push(optionalBoolean('completionPending'), optionalBoolean('transferPending'));
   additions.exports.find(value => value.name === 'UploadRecoveryContext').members.push(optionalBoolean('completionPending'));
   additions.exports.find(value => value.name === 'RecordingManagerOptions').members.push(optionalBoolean('backgroundSyncEnabled'));
   additions.members.WiFiConfigGrant = [
