@@ -56,6 +56,11 @@ checkpoints must be durably persisted/read back before FINISH. A verified comple
 file skips another GET; cloud completion reconciliation skips duplicate staging.
 Only the original signed receipt followed by device CONFIRM authorizes deletion.
 
+At warning level, `[LocalWiFi] Event order` records when the host buffers an
+early manifest or rejects an unexpected event. The fields identify the action,
+expected and received event types, and source characteristic. They omit frame
+contents and connection identifiers.
+
 Cancellation closes the phone lease and joins active IO before another owner can
 start. Once both BLE monitors are installed, the control monitor stays active
 through authenticated CLOSE and OFF even when the transfer signal is cancelled.

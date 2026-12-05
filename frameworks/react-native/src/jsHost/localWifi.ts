@@ -1,5 +1,14 @@
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
+import { logger } from '../utils/logger';
+
+// Only report protocol labels. Never pass a frame, connection identity or key to a log handler.
+function reportOrder(action: 'buffered' | 'rejected', expected: string, kind: JsValue, storage = kind === 'manifest'): void {
+  const received = kind === 'prepared' || kind === 'manifest' || kind === 'link' || kind === 'eof' ? kind : 'unknown';
+  try {
+    logger.warn('[LocalWiFi] Event order', { action, expected, received, source: storage ? 'storage' : 'control' });
+  } catch { /* A host log handler must never affect transfer or cleanup. */ }
+}
 
 /** Ephemeral secure-BLE material. Never log, persist, notify or reuse across connections. */
 export interface JsLocalWifiMaterial {
@@ -169,6 +178,7 @@ export class JsLocalWifiTransfer {
         const storage = characteristic === 'CHAR_RECORDING_TRANSFER_V2';
         const prepareReply = kind === 'prepared' || kind === 'manifest';
         if ((kind === 'manifest') !== storage || prepareReply !== preparing) {
+          reportOrder('rejected', preparing ? (storage ? 'manifest' : 'prepared') : 'link or eof', kind, storage);
           throw new BotaJsHostError('unexpected_event', context.operation);
         }
         this.queue.push({ kind, frame: frame.slice() }); this.wake?.();
@@ -214,7 +224,10 @@ export class JsLocalWifiTransfer {
     while (this.rpc('Manifest', { id: this.receiverId, bytes: Array.from(await this.next('manifest', context)) }) !== true) { /* bounded by Rust */ }
     preparing = false;
     // A second PREPARED or extra chunk can already be behind the entire manifest.
-    if (this.queue.length) throw new BotaJsHostError('unexpected_event', context.operation);
+    if (this.queue.length) {
+      reportOrder('rejected', 'end of manifest', this.queue[0]!.kind);
+      throw new BotaJsHostError('unexpected_event', context.operation);
+    }
     const journal = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
     const saved = journal === null ? null : obj(journal);
     if (saved && (saved.scope !== this.options.sink.scope || saved.sinkId !== this.options.sink.id)) {
@@ -367,15 +380,23 @@ export class JsLocalWifiTransfer {
     this.controlFinished = true;
   }
   private async next(kind: string, context: JsHostContext, deadline = Date.now() + number(this.metadata.operationTimeoutMs)): Promise<Uint8Array> {
+    let reportedEarly = false;
     for (;;) {
       this.check(context);
       // The storage and control monitors can deliver the same PREPARE's replies
       // in either order. Leave manifest chunks in the bounded FIFO until Rust
       // accepts PREPARED. Never skip another control event or extend the deadline.
       const index = kind === 'prepared' ? this.queue.findIndex(entry => entry.kind !== 'manifest') : 0;
+      if (kind === 'prepared' && !reportedEarly && this.queue[0]?.kind === 'manifest') {
+        reportedEarly = true;
+        reportOrder('buffered', kind, 'manifest');
+      }
       const entry = this.queue[index];
       if (entry) {
-        if (entry.kind !== kind) throw new BotaJsHostError('unexpected_event', context.operation);
+        if (entry.kind !== kind) {
+          reportOrder('rejected', kind, entry.kind);
+          throw new BotaJsHostError('unexpected_event', context.operation);
+        }
         this.queue.splice(index, 1);
         return entry.frame;
       }

@@ -182,6 +182,34 @@ for (const [name, code, prepareReplies] of [
   assert.equal(f.calls.filter(x => x === 'unsubscribe').length, 2);
 });
 
+test('event order diagnostics expose only labels and a throwing log handler cannot change the outcome', native, async () => {
+  const { logger } = loadSource('../utils/logger.ts');
+  const level = logger.getLevel(), events = [];
+  logger.setLevel('warn');
+  logger.setHandler(entry => {
+    if (entry.message === '[LocalWiFi] Event order') events.push(entry.context);
+    throw Error('host log sink unavailable');
+  });
+  try {
+    for (const duplicate of [false, true]) {
+      const f = fixture({ prepareReplies({ storage, control, chunks, prepared }) {
+        chunks.forEach(storage);
+        control(prepared);
+        if (duplicate) control(prepared);
+      } });
+      try {
+        await f.host.preflight(f.context);
+        const run = f.host.run(f.context, Array(32).fill(4));
+        if (duplicate) await assert.rejects(run, { code: 'unexpected_event' });
+        else await run;
+      } finally { await f.host.close(); }
+    }
+  } finally { logger.setHandler(null); logger.setLevel(level); }
+  const early = { action: 'buffered', expected: 'prepared', received: 'manifest', source: 'storage' };
+  assert.deepEqual(events, [early, early,
+    { action: 'rejected', expected: 'end of manifest', received: 'prepared', source: 'control' }]);
+});
+
 test('bad HTTP and journal readback cannot emit FINISH; source is retained',native,async()=>{
   for(const config of [{httpStatus:206},{badReadback:true},{failJoin:true}]){
     const f=fixture(config);await f.host.preflight(f.context);await assert.rejects(f.host.run(f.context,Array(32).fill(4)));
