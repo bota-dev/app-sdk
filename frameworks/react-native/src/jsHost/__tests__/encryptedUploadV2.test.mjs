@@ -280,7 +280,7 @@ test('v2 catalog rejects changed physical ownership and preserves exact decoder 
   assert.equal(f.calls.at(-1)[2].decoderId, initialized[2].decoderId);
 });
 
-function protectedFixture({ repair = false, blockSave = false, blockAppend = false, timeout = 1000, wifiRestart = false, requestFields = {} } = {}) {
+function protectedFixture({ repair = false, blockSave = false, blockAppend = false, timeout = 1000, restartFrom = false, requestFields = {} } = {}) {
   const calls = [];
   const cleanupFailures = [];
   const saved = deferred(), saveRelease = deferred(), appended = deferred(), appendRelease = deferred();
@@ -333,7 +333,7 @@ function protectedFixture({ repair = false, blockSave = false, blockAppend = fal
         return 'None';
       case 'applyEncryptedUploadV2Receiver': {
         const fields = Object.values(input.event)[0];
-        if (wifiRestart && fields.request_id === '1' && fields.byte_length === '3') return { TruncateSink: { request_id: '0', length: '0' } };
+        if (restartFrom && fields.request_id === '1' && fields.byte_length === '3') return { TruncateSink: { request_id: '0', length: '0' } };
         if (fields.request_id === '2') return { InspectSink: { request_id: '3', prefix_length: '4', flush: true } };
         if (fields.request_id === '3') return { PersistCheckpoint: { request_id: '4', checkpoint: native } };
         if (fields.request_id === '4') return { Control: { frame: [42] } };
@@ -406,14 +406,15 @@ function protectedFixture({ repair = false, blockSave = false, blockAppend = fal
       if (value.EncryptedUploadV2?.Failed) completed.resolve(value);
     } };
   let savedTransfer;
-  if (wifiRestart) {
+  if (restartFrom) {
     journal = { scope, sinkId: sink.id, checkpoint: { owner_revision: 6 } };
-    savedTransfer = { transport: 'local_wifi', journal, checkpoint: journal.checkpoint, native: null };
+    savedTransfer = { transport: restartFrom === 'ble' ? 'ble' : 'local_wifi', journal, checkpoint: journal.checkpoint, native: null };
     material.transfer = { transport: 'ble', published: false,
       previousOwner: { sessionId: '03030303-0303-0303-0303-030303030303', ownerRevision: 6 } };
     buffers.set(sink.id, Buffer.from('old'));
   }
   host = new JsEncryptedUploadV2Host({ core, ports, request, sink, journalKey: 'exact-session', material, savedTransfer,
+    priorCheckpoint: savedTransfer?.transport === 'ble' ? savedTransfer.checkpoint : null,
     peripheralId: 'peripheral', maximumWriteBytes: 244, gatt: (_context, body) => body(),
     checkOwner(ctx) { if (ctx.signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); },
     onCleanupFailure(error) { cleanupFailures.push(error); } });
@@ -985,8 +986,8 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback } of [
   await executor.destroy();
 });
 
-for (const fault of ['lost start', 'failed retirement', 'none']) test(`WiFi to BLE waits for accepted START before replacing the file (${fault})`, async () => {
-  const f = protectedFixture({ wifiRestart: true });
+for (const origin of ['local_wifi', 'ble']) for (const fault of ['lost start', 'failed retirement', 'none']) test(`${origin} to new BLE owner waits for accepted START before replacing the file (${fault})`, async () => {
+  const f = protectedFixture({ restartFrom: origin });
   const write = f.ports.ble.write;
   f.ports.ble.write = async (...args) => {
     if (args[1][0] === 20) {

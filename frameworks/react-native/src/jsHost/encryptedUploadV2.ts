@@ -489,8 +489,8 @@ export class JsEncryptedUploadV2Host {
   private transferAttempted = false;
   private confirmationAttempted = false;
   private confirmed = false;
-  // A WiFi journal has no peer-acknowledged BLE revision. Start a fresh
-  // receiver, keeping the old bytes intact until the device accepts START.
+  // A different owner cannot reuse a peer-acknowledged BLE revision. Keep
+  // its file and journal until the device accepts the new signed START.
   private restartAfterOpen = false;
   private poison: unknown;
   private poisoned = false;
@@ -523,6 +523,14 @@ export class JsEncryptedUploadV2Host {
           checkpoint: saved.checkpoint, recovery: handoffProof(options.material?.transfer, this.request) });
         this.restartAfterOpen = true;
       }
+    } else if (saved && object(this.request).local_wifi !== true
+      && saved.checkpoint.owner_revision !== object(this.request).owner_revision) {
+      // The planner validates owner advancement. Admission still needs the
+      // original checkpoint to validate the replacement authorization.
+      if (canonical(options.priorCheckpoint ?? null) !== canonical(saved.checkpoint)) {
+        throw new BotaJsHostError('checkpoint_scope_mismatch', 'TransferRecording');
+      }
+      this.restartAfterOpen = true;
     }
     this.handle = (effect, context) => {
       const pending = this.tail.catch(() => undefined).then(() => this.execute(effect, context));
@@ -882,14 +890,14 @@ export class JsEncryptedUploadV2Host {
       }
       if (this.restartAfterOpen) {
         const store = this.options.ports.persistence;
-        const key = this.key + '/local-wifi';
         const prior = this.options.savedTransfer!;
+        const key = prior.transport === 'ble' ? this.key : this.key + '/local-wifi';
         const actual = await this.step(context, () => store.load(key, context));
         if (canonical(actual) !== canonical(prior.journal)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
         if (prior.staleKey) await this.step(context, () => retireCheckpoint(store, prior.staleKey!, context));
         await this.step(context, () => retireCheckpoint(store, key, context));
         // The receiver verifies the empty prefix and truncates excess bytes
-        // before accepting the first new window. A lost START preserves WiFi.
+        // before accepting the first new window.
         await startReceiver();
         this.restartAfterOpen = false;
       }
