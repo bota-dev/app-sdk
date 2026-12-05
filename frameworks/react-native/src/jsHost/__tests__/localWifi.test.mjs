@@ -420,7 +420,19 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     const recording={uuid:uuid(request.recording),generation:3,storageFormat:3,
       ciphertextLength:'330',ciphertextSha256:Buffer.from(request.ciphertext_sha256).toString('hex')};
     const identity=rust.codec('encryptedUploadV2LocalIdentity',{scope:ports.persistence.namespace,serialNumber:request.device,recording});
-    retainedBleKey=`encrypted-upload-v2/${identity.journalKey}`;
+    // The two transports now share a capture. Invalid state for this capture
+    // must fail closed, while a different recording stays untouched.
+    const key=`encrypted-upload-v2/${identity.journalKey}`;
+    const invalid={sentinel:'invalid checkpoint'};
+    f.saved.set(key,invalid);
+    let admitted=false;
+    await assert.rejects(sdk.recordings.syncEncryptedRecordingV2(connected,recording,async()=>{
+      admitted=true;throw new Error('unexpected admission');
+    },undefined,{transport:'local_wifi'}));
+    assert.equal(admitted,false);
+    assert.deepEqual(f.saved.get(key),invalid);
+    f.saved.delete(key);
+    retainedBleKey=key+'-different-recording';
     f.saved.set(retainedBleKey,{sentinel:'BLE checkpoint must remain untouched'});
     await sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
       assert.equal(context.capability.localWifiRawValueHex,'020210001f0000000300b900b600b600');
