@@ -63,14 +63,15 @@ impl<'a> Radio<'a> {
         if msg.len() != 46 || msg[..14] != [1, 0x30, 1, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0] {
             return Err(invalid());
         }
-        let k = derive(&seed("owner"), &self.peer.r, b"bota/local/v1/c2d")?;
+        let r = self.peer.r.ok_or_else(invalid)?;
+        let k = derive(&seed("owner"), &r, b"bota/local/v1/c2d")?;
         let mut nonce = [0; 12];
         nonce[4] = 1;
         let body = ChaCha20Poly1305::new((&*k).into())
             .decrypt(
                 (&nonce).into(),
                 Payload {
-                    aad: &[self.peer.r.as_slice(), &msg[..14]].concat(),
+                    aad: &[r.as_slice(), &msg[..14]].concat(),
                     msg: &msg[14..],
                 },
             )

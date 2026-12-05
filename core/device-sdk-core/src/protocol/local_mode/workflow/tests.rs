@@ -146,9 +146,9 @@ struct Device {
     signing: SigningKey,
     ephemeral: SecretKey,
     committed: [u8; 32],
-    t: [u8; 32],
+    t: Option<[u8; 32]>,
     offer: Vec<u8>,
-    r: [u8; 32],
+    r: Option<[u8; 32]>,
     occupied: bool,
     generation: u64,
     now: u64,
@@ -177,9 +177,9 @@ impl Device {
             signing,
             ephemeral: SecretKey::from_slice(&seed("peer")).unwrap(),
             committed: [0; 32],
-            t: [0; 32],
+            t: None,
             offer: vec![],
-            r: [0; 32],
+            r: None,
             occupied: false,
             generation: 0,
             now: 0,
@@ -209,16 +209,17 @@ impl Device {
     }
     fn proof(&mut self, reveal: &[u8]) -> Vec<u8> {
         assert_eq!(Sha256::digest(reveal).as_slice(), self.committed);
-        self.t = transcript(b"bota/local/bind/v1", SN)
+        let t: [u8; 32] = transcript(b"bota/local/bind/v1", SN)
             .unwrap()
             .chain_update(Sha256::digest(self.fixture.chain()[0]))
             .chain_update(reveal)
             .chain_update(self.challenge())
             .finalize()
             .into();
+        self.t = Some(t);
         let public = point(reveal[16..].try_into().unwrap()).unwrap();
         let shared = diffie_hellman(self.ephemeral.to_nonzero_scalar(), public.as_affine());
-        let key = derive(shared.raw_secret_bytes(), &self.t, b"bota/local/offer/v1").unwrap();
+        let key = derive(shared.raw_secret_bytes(), &t, b"bota/local/offer/v1").unwrap();
         let nonce = [5; 12];
         let plain = [ID.as_slice(), &seed("owner")].concat();
         self.offer = nonce.to_vec();
@@ -227,13 +228,13 @@ impl Device {
                 .encrypt(
                     (&nonce).into(),
                     Payload {
-                        aad: &self.t,
+                        aad: &t,
                         msg: &plain,
                     },
                 )
                 .unwrap(),
         );
-        let signature: Signature = self.signing.sign_prehash(&self.t).unwrap();
+        let signature: Signature = self.signing.sign_prehash(&t).unwrap();
         let mut bytes = signature.normalize_s().to_bytes().to_vec();
         if self.fault == Fault::WrongProof {
             bytes[0] ^= 1;
@@ -246,8 +247,9 @@ impl Device {
         header.extend((body.len() as u32).to_le_bytes());
         let mut nonce = [0; 12];
         nonce[4] = seq;
-        let key = derive(&seed("owner"), &self.r, b"bota/local/v1/d2c").unwrap();
-        let aad = [self.r.as_slice(), &header].concat();
+        let r = self.r.expect("authenticated device response");
+        let key = derive(&seed("owner"), &r, b"bota/local/v1/d2c").unwrap();
+        let aad = [r.as_slice(), &header].concat();
         header.extend(
             ChaCha20Poly1305::new((&*key).into())
                 .encrypt(
@@ -278,6 +280,10 @@ impl Channel for Device {
     }
     fn close(&mut self, generation: u64) {
         self.closed.push(generation);
+        if self.generation == generation {
+            self.t = None;
+            self.r = None;
+        }
     }
     fn discover(&mut self, generation: u64, end: u64) -> Result<Discovery, DeviceSdkError> {
         self.check(generation, end)?;
@@ -298,7 +304,8 @@ impl Channel for Device {
         Ok(())
     }
     fn show_presses(&mut self, long: [bool; 4], _: u64) -> Result<(), DeviceSdkError> {
-        assert_eq!(long, std::array::from_fn(|i| self.t[0] & (128 >> i) != 0));
+        let t = self.t.ok_or_else(invalid)?;
+        assert_eq!(long, std::array::from_fn(|i| t[0] & (128 >> i) != 0));
         self.prompts += 1;
         Ok(())
     }
@@ -364,8 +371,13 @@ impl Channel for Device {
                 self.offer.clone()
             }
             6 => {
-                assert_eq!(body[..16], ID);
-                assert_eq!(body[16..], auth_mac(&[b"bind-confirm", &self.t, &ID]));
+                let t = self.t.take().ok_or_else(invalid)?;
+                if body.len() != 48
+                    || body[..16] != ID
+                    || body[16..] != auth_mac(&[b"bind-confirm", &t, &ID])
+                {
+                    return Err(invalid());
+                }
                 self.occupied = true;
                 if self.fault == Fault::LostConfirmation {
                     return Err(invalid());
@@ -377,20 +389,24 @@ impl Channel for Device {
                 assert!(self.occupied);
                 assert_eq!(body[..16], ID);
                 let nonce = [7; 16];
-                self.r = transcript(b"bota/local/auth/v1", SN)
+                let r: [u8; 32] = transcript(b"bota/local/auth/v1", SN)
                     .unwrap()
                     .chain_update(body)
                     .chain_update(nonce)
                     .finalize()
                     .into();
+                self.r = Some(r);
                 if self.fault == Fault::StaleAuth {
                     self.now += 10001;
                 }
-                [nonce.as_slice(), &auth_mac(&[b"device", &self.r])].concat()
+                [nonce.as_slice(), &auth_mac(&[b"device", &r])].concat()
             }
             0x12 => {
                 self.state_seq = 0;
-                assert_eq!(body, auth_mac(&[b"client", &self.r]));
+                let r = self.r.ok_or_else(invalid)?;
+                if body != auth_mac(&[b"client", &r]) {
+                    return Err(invalid());
+                }
                 return Ok(self.protected(0, op, &[[0, 2].as_slice(), &ID].concat()));
             }
             0x13 => {
@@ -399,8 +415,9 @@ impl Channel for Device {
                 assert_eq!(&request[10..14], &[0; 4]);
                 let mut nonce = [0; 12];
                 nonce[4] = self.state_seq;
-                let key = derive(&seed("owner"), &self.r, b"bota/local/v1/c2d").unwrap();
-                let aad = [self.r.as_slice(), &request[..14]].concat();
+                let r = self.r.ok_or_else(invalid)?;
+                let key = derive(&seed("owner"), &r, b"bota/local/v1/c2d").unwrap();
+                let aad = [r.as_slice(), &request[..14]].concat();
                 assert!(
                     ChaCha20Poly1305::new((&*key).into())
                         .decrypt(
@@ -642,4 +659,15 @@ fn final_poll_collects_a_match_just_before_the_input_window_closed() {
     device.connect(&mut Store::default(), BIND).unwrap();
     assert_eq!(device.now, PRESS_MS);
     assert_eq!(device.prompts, 1);
+}
+
+#[test]
+fn peer_rejects_confirmation_and_finish_without_a_live_transcript() {
+    let mut peer = Device::new();
+    let mut confirm = vec![6];
+    confirm.extend(ID);
+    confirm.extend([0; 32]);
+    assert!(peer.exchange(0, 100, &confirm, 2).is_err());
+    assert!(!peer.occupied);
+    assert!(peer.exchange(0, 100, &[0x12; 33], 48).is_err());
 }
