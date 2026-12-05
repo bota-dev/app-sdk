@@ -13,6 +13,9 @@ keywords = ["bota", "bluetooth", "wearable", "protocol", "sdk"]
 categories = ["api-bindings", "embedded", "encoding"]
 publish = true
 
+[features]
+local-mode = ["dep:p256", "dep:hmac"]
+
 [dependencies]
 base64 = "0.22.1"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -21,8 +24,13 @@ sha2 = "0.11.0"
 hkdf = "0.13.0"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 zeroize = "1.8.2"
+hmac = { version = "0.13.0", features = ["zeroize"], optional = true }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "ecdh"], optional = true }
 
 [dev-dependencies]
+# Exercise the disabled-by-default handshake in the ordinary workspace tests.
+hmac = { version = "0.13.0", features = ["zeroize"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "ecdh"] }
 time = { version = "0.3.44", features = ["formatting"] }
 
 [lib]

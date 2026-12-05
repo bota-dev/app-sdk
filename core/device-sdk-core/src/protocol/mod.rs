@@ -53,3 +53,6 @@ pub use wifi_provisioning::*;
 
 mod regulatory;
 pub use regulatory::*;
+
+#[cfg(any(feature = "local-mode", test))]
+pub mod local_mode;

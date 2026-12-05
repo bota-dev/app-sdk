@@ -1,5 +1,14 @@
 # Architecture
 
+The optional Rust core [Local Mode handshake](core/device-sdk-core/src/protocol/local_mode/mod.rs)
+checks possession of the manufacturing key, protects delivery of one binding
+credential, and authenticates reconnect and state readback. The caller must
+first validate the manufacturing chain and serial, provide OS randomness,
+persist the pending credential in installation-scoped secure storage and
+retire the session on link or ownership changes. The `local-mode` feature is
+off by default. Shipping facades expose no Local entry point. Online
+provisioning and upload authorization remain independent.
+
 Unreleased encrypted token delivery adds an opaque HPKE envelope to existing
 provisioning material and a dedicated credential characteristic. Apps retain the
 same bind/provision/confirm flow. See [contract and evidence](docs/parity/device-token-envelope.md).
