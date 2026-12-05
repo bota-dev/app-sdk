@@ -146,11 +146,14 @@ export class JsLocalWifiTransfer {
   private async transfer(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
     const created = obj(this.rpc('Create', { manifest_length: manifestLength, request: this.request, authorization_sha256: authorizationSha256 }));
     this.receiverId = number(created.id);
+    // LINK_CLOSE is acknowledged on the same monitor after the transfer signal aborts.
+    const controlMonitor = new AbortController();
+    const controlContext = { ...context, signal: controlMonitor.signal };
     const accept = (characteristic: string, value: unknown) => {
       if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.controlFinished) return;
       let frame: Uint8Array | undefined;
       try {
-        this.options.checkOwner(this.closeContext ?? context);
+        this.options.checkOwner(characteristic === 'CHAR_LOCAL_WIFI_EVENT' ? (this.closeContext ?? controlContext) : context);
         frame = characteristic === 'CHAR_LOCAL_WIFI_EVENT'
           ? bytes(this.rpc('ControlOpen', { id: this.controlId!, bytes: Array.from(bytes(value)) })) : bytes(value).slice();
         if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.closeListener) { this.closeListener(frame); return; }
@@ -166,11 +169,19 @@ export class JsLocalWifiTransfer {
       finally { frame?.fill(0); }
     };
     const onError = (error: unknown) => { this.failure = error; this.cancel(); };
-    for (const characteristic of ['CHAR_LOCAL_WIFI_EVENT', 'CHAR_RECORDING_TRANSFER_V2']) {
-      // Keep acquired handles even when cancellation wins the awaited subscribe.
-      const subscription = await this.options.gatt(context, () => this.options.ports.ble.subscribe(
-        this.address(characteristic), value => accept(characteristic, value), context, onError));
-      this.subscriptions.push(subscription); this.check(context);
+    const abortSetup = () => controlMonitor.abort();
+    context.signal.addEventListener('abort', abortSetup, { once: true });
+    try {
+      this.check(context);
+      for (const characteristic of ['CHAR_LOCAL_WIFI_EVENT', 'CHAR_RECORDING_TRANSFER_V2']) {
+        const monitorContext = characteristic === 'CHAR_LOCAL_WIFI_EVENT' ? controlContext : context;
+        // Keep acquired handles even when cancellation wins the awaited subscribe.
+        const subscription = await this.options.gatt(context, () => this.options.ports.ble.subscribe(
+          this.address(characteristic), value => accept(characteristic, value), monitorContext, onError));
+        this.subscriptions.push(subscription); this.check(context);
+      }
+    } finally {
+      context.signal.removeEventListener('abort', abortSetup);
     }
     // The original upload authorization has already consumed its own nonce.
     // Allow at most 270 seconds locally: the device nonce can be 30 seconds old.
@@ -297,7 +308,8 @@ export class JsLocalWifiTransfer {
         this.closeListener = value => {
           try {
             this.options.checkOwner(cleanup);
-            const state = obj(this.rpc('LinkState', { bytes: Array.from(value), session_id: this.request.transport_session_id!, command })).state;
+            const state = this.closeState(value, command);
+            if (state === undefined) return;
             if (state === 0) resolve();
             else if (state !== 3) reject(new BotaJsHostError('protocol_rejected', cleanup.operation));
           } catch (error) { reject(error); }
@@ -317,6 +329,26 @@ export class JsLocalWifiTransfer {
     // Cloud publication/receipt keeps its existing owner and storage listener,
     // but no longer needs the hotspot control key or its short expiry timer.
     if (this.transferred && !this.controlAttempted) this.retireControl();
+  }
+  // Stop can race an earlier reply. ControlOpen already authenticated this frame.
+  // Let Rust validate its session and command. Only CLOSE can acknowledge shutdown.
+  private closeState(frame: Uint8Array, command: number): JsValue | undefined {
+    const input = { bytes: Array.from(frame), session_id: this.request.transport_session_id! };
+    try {
+      const kind = this.rpc('Event', input);
+      if (kind === 'prepared' || kind === 'eof') return;
+      try {
+        return obj(this.rpc('LinkState', { ...input, command })).state;
+      } catch (error) {
+        const earlier = obj(this.rpc('LinkState', { ...input, command: number(this.metadata.LOCAL_WIFI_LINK_OPEN) }));
+        if (earlier.material) {
+          const material = obj(earlier.material);
+          for (const key of ['password', 'tlsSpkiSha256', 'downloadToken']) (material[key] as number[]).fill(0);
+        }
+        if (earlier.state !== 1 && earlier.state !== 2) throw error;
+        return;
+      }
+    } finally { input.bytes.fill(0); }
   }
   private retireControl(): void {
     if (this.controlExpiry) clearTimeout(this.controlExpiry);

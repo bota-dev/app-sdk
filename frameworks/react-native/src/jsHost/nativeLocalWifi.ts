@@ -20,6 +20,8 @@ export interface NativeLocalWifiOptions {
   /** Verify the captured App/physical connection owner, including retirement.
    * Cryptographic device proof is enforced in the shared control protocol. */
   assertOwner(peripheralId: string, context: JsHostContext): Promise<void>;
+  /** The host Activity can pause while the system handles this association. */
+  onSystemNetworkChooserChange?(pending: boolean): void;
 }
 
 /** Safe to import from /runtime without loading React Native or a native engine. */
@@ -100,7 +102,15 @@ export function createNativeLocalWifiPort(
         check(context, owner);
         const remainingMs = material.expiresInSeconds * 1000 - (performance.now() - began);
         if (remainingMs <= 0) fail('timeout', context);
-        await execute(context, () => os.join(handle, JSON.stringify({ ssid, password, remainingMs })));
+        await execute(context, async () => {
+          try {
+            options.onSystemNetworkChooserChange?.(true);
+            check(context, owner);
+            await os.join(handle, JSON.stringify({ ssid, password, remainingMs }));
+          } finally {
+            options.onSystemNetworkChooserChange?.(false);
+          }
+        });
       } catch (error) { await close(); throw error; }
       let opened = false;
       return {

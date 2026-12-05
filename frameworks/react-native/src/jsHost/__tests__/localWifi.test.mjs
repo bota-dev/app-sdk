@@ -48,7 +48,11 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
   function evidence(kind) {const b=common(kind,128);b.set(request.upload_session_uuid,12);b.fill(2,28,44);b.writeUInt32LE(3,44);b.writeUInt32LE(request.owner_revision,48);b.writeBigUInt64LE(330n,52);b.set(hash(data),60);b.set(hash(manifest),92);b.writeUInt32LE(1,124);return b;}
   function emit(characteristic,frame) {const wire=characteristic==='CHAR_LOCAL_WIFI_EVENT'?peer.seal(frame):frame;if(tamperReady&&frame[0]===0x90&&frame[14]===2)wire[wire.length-1]^=1;callbacks.get(metadata[characteristic])?.(new Uint8Array(wire));}
   const ble={async read(){calls.push('caps');return Uint8Array.from([2,2,16,0,31,0,0,0,3,0,185,0,182,0,182,0]);},
-    async subscribe(address,accept){callbacks.set(address.characteristicUuid,accept);return {async remove(){calls.push('unsubscribe');callbacks.delete(address.characteristicUuid);}};},
+    async subscribe(address,accept,context){
+      // BLE PLX stops delivering a monitor's notifications as soon as its signal aborts.
+      callbacks.set(address.characteristicUuid,value=>{if(!context.signal.aborted)accept(value);});
+      return {async remove(){calls.push('unsubscribe');callbacks.delete(address.characteristicUuid);}};
+    },
     async write(address,bytes){if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_CONTROL)bytes=peer.open(bytes);calls.push(`write:${bytes[0]}`);
       if(bytes[0]===0x11){const frame=common(0x90,16);frame[15]=0x11;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x30){request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();if(losePrepared){controller.abort();return;}emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb0));for(let offset=0;offset<manifest.length;offset+=130){const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);frame.writeUInt16LE(manifest.length,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);frame.set(hash(manifest),20);frame.set(part,52);emit('CHAR_RECORDING_TRANSFER_V2',frame);}}
@@ -98,6 +102,85 @@ test('cancel joins the active reader and network lease before releasing subscrip
   while(!f.reads())await Promise.race([run,new Promise(resolve=>setTimeout(resolve,1))]);f.controller.abort();await assert.rejects(run);await f.host.close();
   assert.ok(!f.calls.includes('write:49'));assert.ok(f.calls.indexOf('reader-close')<f.calls.indexOf('lease-close'));
   assert.ok(f.calls.indexOf('lease-close')<f.calls.indexOf('unsubscribe'));
+});
+
+test('Stop can cancel an in-flight control monitor installation before PREPARE',native,async()=>{
+  const f=fixture();
+  let entered;
+  const installing=new Promise(resolve=>{entered=resolve;});
+  f.options.ports.ble.subscribe=async (_address,_accept,context)=>{
+    entered();
+    return new Promise((_,reject)=>context.signal.addEventListener('abort',()=>reject(Error('monitor cancelled')),{once:true}));
+  };
+  await f.host.preflight(f.context);
+  const running=f.host.run(f.context,Array(32).fill(4));
+  const stopped=assert.rejects(running,/monitor cancelled/);
+  await installing;
+  f.controller.abort();
+  await stopped;
+  await f.host.close();
+  assert.ok(!f.calls.includes('write:48'));
+});
+
+test('Stop during the system Wi-Fi chooser receives the device OFF acknowledgement and releases both monitors',native,async()=>{
+  const f=fixture({closeTimeout:100}),{createNativeLocalWifiPort}=loadSource('nativeLocalWifi.ts');
+  let enteredJoin,failJoin;
+  const joining=new Promise(resolve=>{enteredJoin=resolve;});
+  f.options.ports.localWifi=createNativeLocalWifiPort({
+    async preflight(){},async createLease(){return 'pending-lease';},
+    join(){return new Promise((_,reject)=>{failJoin=reject;enteredJoin();});},
+    async closeLease(handle){assert.equal(handle,'pending-lease');f.calls.push('native-close');failJoin(Error('chooser cancelled'));},
+    async open(){assert.fail('cancelled join opened a reader');},async read(){assert.fail('cancelled join read data');},async closeReader(){},
+  },{async assertOwner(){}});
+  await f.host.preflight(f.context);
+  const running=f.host.run(f.context,Array(32).fill(4));
+  const outcome=running.then(()=>null,error=>error);
+  await Promise.race([joining,running.then(()=>assert.fail('transfer ended before join'))]);
+  f.controller.abort();
+  try {
+    assert.match((await outcome).message,/chooser cancelled/);
+  } finally {
+    await f.host.close();
+  }
+  assert.equal(f.calls.filter(x=>x==='native-close').length,1);
+  assert.equal(f.calls.filter(x=>x==='write:18').length,1);
+  assert.equal(f.calls.filter(x=>x==='unsubscribe').length,2);
+  assert.ok(!f.calls.includes('cleanup-failed'));
+});
+
+for (const deliverOff of [true, false]) test(`Stop before READY drains the late reply and still requires OFF (OFF delivered: ${deliverOff})`,native,async()=>{
+  const f=fixture({closeTimeout:100}), ble=f.options.ports.ble;
+  const metadata=f.options.core.codec('protocolMetadata',{}), {subscribe,write}=ble;
+  let opening=false, closing=false, delayed;
+  ble.subscribe=(address,accept,...rest)=>subscribe(address,frame=>{
+    if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_EVENT) {
+      if(opening) {
+        delayed=()=>accept(frame);
+        f.controller.abort();
+        return;
+      }
+      if(closing && !deliverOff)return;
+    }
+    accept(frame);
+  },...rest);
+  ble.write=async(address,frame,...rest)=>{
+    opening=frame[0]===metadata.LOCAL_WIFI_LINK_OPEN;
+    closing=frame[0]===metadata.LOCAL_WIFI_LINK_CLOSE;
+    if(closing && delayed){delayed();delayed=undefined;}
+    return write(address,frame,...rest);
+  };
+  await f.host.preflight(f.context);
+  const run=f.host.run(f.context,Array(32).fill(4));
+  if(deliverOff) {
+    await assert.rejects(run,{code:'operation_cancelled'});
+    await f.host.close();
+    assert.equal(f.calls.filter(x=>x==='write:18').length,1);
+    assert.ok(!f.calls.includes('cleanup-failed'));
+  } else {
+    await assert.rejects(run,{code:'cleanup_incomplete'});
+    await assert.rejects(f.host.close(),{code:'cleanup_incomplete'});
+  }
+  assert.ok(!f.calls.includes('join'));
 });
 
 test('CLOSE timeout cancels and joins a submitted BLE write while the phone lease is released',native,async()=>{

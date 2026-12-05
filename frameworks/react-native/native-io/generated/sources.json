@@ -47,7 +47,7 @@
   {
     "source": "frameworks/react-native/android/src/main/java/dev/bota/sdk/reactnative/localwifi/BotaLocalWifiTransportModule.kt",
     "destination": "android/BotaLocalWifiTransportModule.kt",
-    "sha256": "e866208a890bf7b270c06052e48beb51f90e63b50e618889fa35504667ab4edb"
+    "sha256": "55c433cc9c810941bc649334f5e9d0b1174eccd2e6822d35a2cb655af64b954b"
   },
   {
     "source": "frameworks/react-native/src/specs/NativeBotaLocalWifiTransport.ts",
