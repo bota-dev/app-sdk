@@ -335,7 +335,7 @@ can change the file, so validation must remain after the callback, including
 when it skips PUT. The original tampering regression is retained unchanged.
 The corrected source passes it in exact candidate and main CI.
 
-The change does not claim cross-channel deduplication, a new async API, physical
+The beta.11 change does not claim cross-channel deduplication, a new async API, physical
 parity, streaming-v2, or release-gate enablement. The standalone Apple/Android
 facades keep their custom-provider integration; this packaged HTTP convenience
 entry point is currently React Native only.
@@ -384,67 +384,99 @@ publication and fresh normal-app acceptance remain separate gates.
 
 ### Dashboard recovery by capture
 
-The generated React Native managed backend now checks the exact physical capture before
-Dashboard creation or restoration. This supersedes the earlier conflict and missing-journal
-limits above for Dashboard routes. Customer proxies keep their existing routes and stop on
-unknown create outcomes. Other native and web hosts do not opt in through this change.
+The generated React Native adapter uses one Dashboard preparation endpoint for
+both first sync and retry. This section supersedes the earlier Dashboard creation
+and recovery limits. Custom proxy routes retain their existing behavior, including
+stopping on uncertain creation. Standalone native, web and desktop hosts do not
+gain this adapter automatically.
 
-The Dashboard prefix must match the configured project. The device reconciliation request
-sends the binding generation, channel, recording UUID and generation, ciphertext length and
-digest, and advertised capabilities. Its query includes `include_deleted=true`, `recovery=1`
-and the encoded end user. The response controls the next operation.
+Deploy [Dashboard support](https://github.com/bota-dev/bota/pull/805) across the
+API fleet before enabling this SDK. It uses the existing schema through migration
+174. A missing endpoint, malformed response or authorization failure stops the
+attempt. The SDK never falls back to separate recording and session writes on a
+Dashboard error. The project in the Dashboard base path must match the scope.
 
-| Response | Allowed next operation |
+#### Preparing a recording
+
+`POST /dashboard/projects/{projectId}/devices/{deviceId}/encrypted-upload-v2/prepare`
+identifies the device recording by UUID and generation within its authorized
+scope. Supply binding generation, end user, immutable ciphertext evidence,
+timestamps and device capabilities. The requested channel can change between
+attempts. Keep any known cloud recording ID as `expected_recording_id`.
+
+| Result | SDK behavior |
 | --- | --- |
-| Explicit `absent: true` | With no known recording or checkpoint, use the guarded device recording endpoint with the same capture. Never fall back on endpoint failure. |
-| Legacy `null` | Only a pristine first attempt can use the original recording endpoint. Preserve unresolved results, known IDs and checkpoints. |
-| Recording only | Require `guarded: true`, the same known recording if present, and no known session or checkpoint. Create just its session with a fresh device nonce. |
-| Session pointer | Read that session and check owner, channel, ciphertext and authorization before adoption. Keep a known recording ID. Never downgrade an established session to a recording-only result. |
-| Recognized create conflict | Allow one scoped recheck for recording creation and one for session creation. Never repeat either conflicting write in the same attempt. |
-| Exact deletion code with HTTP 410 on reconciliation | Retain a scoped tombstone and device evidence. Other errors cannot establish deletion. |
+| Existing authorized owner (200) | Check the returned recording, session, revision, channel, ciphertext and authorization. Reject conflicting evidence or an owner rollback. |
+| `needs_nonce: true` (200) | Only when creation is allowed, read the device nonce, persist the uncertain attempt and repeat the same preparation once with the nonce. A concurrent winner can return 200. |
+| Newly issued owner (201) | Require the nonce-bearing request and check the returned grant against that nonce and channel. |
+| Ownership conflict (409) | Keep local state. Only the documented conflict code maps to `BOTA_UPLOAD_IDENTITY_CONFLICT`. Historical recording-only results require server proof before attaching a session. |
+| Confirmed deletion (410) | Only the exact deletion code records a scoped tombstone. No device deletion follows from this response. |
 
-Upgrade the Dashboard API and its database before relying on guarded creation. Older servers
-ignore the new query parameters and cannot prove an unowned recording-only result. Their
-first-create compatibility path retains the older race limitations. An unknown create is
-journaled before dispatch, even when the response is lost. A definitive credential rejection
-restores any earlier uncertainty. A successor must have a higher owner revision. Rebinding
-a Wi-Fi checkpoint also requires a verified direct recovery chain. When replaying a lost
-recovery, the host compares the returned child to the discovered pointer and checks the nonce
-in its authorization before saving lineage.
+A known session or local checkpoint disables initial creation. Apps that have
+already observed publication can also pass `allowCreate: false` without a cloud
+pointer. Preserve IDs, uncertain attempts and device evidence across process
+death. A timeout alone cannot authorize a new recording.
 
-The generated runtime exports `MANAGED_CAPTURE_RECOVERY_VERSION`. Apps can import
-`pendingCreate` for an exact legacy attempt, with phase `recording_create_unknown` or
-`session_create_unknown` and its recording ID for the latter. Never synthesize an ID or
-move a pending attempt across accounts, bindings or captures. Optional `inspectRecovery`
-reads the scoped journal and existing transfer checkpoints without network access, a device
-nonce or a new task. A returned transport is a routing hint. Older journals can lack that
-hint. An explicit Dashboard ownership conflict can clear the attempted route
-only when recording creation is uncertain and no recording ID, session or
-checkpoint exists. The unknown marker stays in place. A manual route selection
-must still pass the scoped lookup. Newly written journals may contain a transport field that older strict readers reject.
-Keep the journal across upgrades and avoid downgrading during a pending transfer.
+#### Changing the requested channel
 
-The host awaits `onRecoveryState` at reconciliation and before handing off a published
-receipt for device confirmation. On restored publication it also signals
-`awaiting_device_confirmation` during preparation. Cloud publication does not prove device
-confirmation. The host still uses the original authorization, validates fresh receipt material
-and requires the existing firmware exchange. It skips cloud ciphertext, manifest and marker
-submission on a published session. A verified complete local checkpoint can avoid downloading
-the bytes again, but firmware may still require admission and EOF. If proof is missing or
-firmware rejects the original authorization, retain the task and device data. Only the existing
-receipt and device confirmation path can complete the journal.
+An unfinished relay owner may change between BLE and local Wi-Fi. The SDK uses
+the existing session recovery endpoint with the parent revision, device nonce
+and target capabilities. It persists the attempt before dispatch. After an
+interruption it can replay that parent request and verify the returned child,
+including the higher revision, grant nonce and destination, before accepting
+lineage. An unrelated owner cannot authorize reuse of a local checkpoint.
+Direct Wi-Fi and cellular owners stay on their device-managed path and report
+`BOTA_UPLOAD_DIRECT_OWNER` to a relay caller. Marker-bearing transfers retain
+their existing supported route.
+
+| Transfer | What can resume |
+| --- | --- |
+| Same channel | Use the existing validated resume protocol and the verified owner or replacement. |
+| BLE to local Wi-Fi | Recheck the durable prefix and the new manifest before requesting the remaining range. Save and read back the new checkpoint before retiring the old one. |
+| Local Wi-Fi to BLE | Validate the previous owner and checkpoint. Start the BLE transfer from zero because a Wi-Fi offset cannot establish a peer BLE acknowledgment. |
+| Ready or processing | Poll the exact accepted session within the existing budget. Preserve it on timeout. |
+| Published | Use the original owner and receipt for confirmation. Skip cloud ciphertext, manifest and marker submission. |
+
+If the managed journal disappears while an old checkpoint remains, a higher
+cloud revision alone cannot prove a Wi-Fi handoff. The SDK preserves the file
+and stops unless it can establish the missing relationship, for example by
+replaying a known parent and nonce. A BLE-only replacement can restart from
+zero after device admission. It cannot inherit an unproven prefix.
+
+Publication alone cannot establish device confirmation. The current firmware
+still requires admission, transfer proof, the exact receipt and its confirmation
+exchange. A verified complete file can avoid reacquiring bytes, but the device
+can still require EOF or reject a stale grant. If the original Wi-Fi owner needs
+a hotspot join and the caller chose BLE, the SDK reports
+`BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED`. The user can retry with local Wi-Fi.
+Keep the task on failure. Only the existing confirmation handoff completes the
+journal. There is no new independent acknowledgment or deletion guarantee.
+
+#### Upgrading an app
+
+`MANAGED_CAPTURE_RECOVERY_VERSION` is 2 on this generated adapter.
+`inspectRecovery` is a local hint that performs no network or nonce reads.
+Do not use it to lock a manual retry to the last channel. Supply `priorUpload`
+for a known legacy pointer or `pendingCreate` for an exact unresolved creation.
+Use `recording_create_unknown` before a recording ID is known and
+`session_create_unknown` with the known recording ID otherwise. With an exact
+session and revision, a legacy journal can seed `priorAuthorizationNonceSha256`
+and `priorRecoveryNonceBase64` once. A newer managed journal wins on restart.
+Keep this evidence private and scoped to the account, binding and capture.
+
+The host awaits `onRecoveryState` at discovery and before device confirmation.
+The app can persist `awaiting_device_confirmation` across a crash. Treat callbacks
+as repeatable and await successful sync before clearing the task. Older strict
+readers may reject the new journal fields. Avoid downgrading with pending work.
+Direct Rust consumers constructing modified public model variants need to
+update their initializers.
 
 #### Source conformance and remaining checks
 
-| Requirement | Evidence and scope |
+| Requirement | Evidence and remaining check |
 | --- | --- |
-| Resolve uncertainty before creating anything | Rust managed-upload tests and generated-host tests cover lost recording and session responses, old null, guarded absence, bounded conflicts and tombstones. Verify the migration and mixed-version behavior on the target Dashboard deployment. |
-| Preserve ownership and the original channel | Generated-host regressions cover a full Wi-Fi checkpoint, an interrupted recovery, a mismatched child nonce and exact parent replay. Device admission and reboot behavior still require physical testing. |
-| Keep publication distinct from confirmation | The generated host test rejects a corrupt receipt and retains the journal across cancellation. It skips cloud data submission and requires the confirmation handoff on retry. No independent positive device acknowledgment or deletion guarantee is added. |
-| Preserve app state during migration | The public facade test awaits the state write and rejects mismatched imported identities. Exercise process death and logout in the consuming app before rollout. |
-| Resume only a proven interrupted legacy transfer | Queue, generated policy and native bridge fixtures cover the explicit `transferPending` flag. Older ambiguous pending tasks remain blocked. Use matching native persistence adapters to retain the new flag. Full native integration and physical interruption checks remain separate. |
-
-The Rust model now carries optional transport and reconciliation data. Direct
-Rust users constructing these public structs or event variants must update their
-initializers. Existing JSON journals without the new field are accepted. No
-release, deployed API or device qualification follows from these source checks.
+| Reuse a capture safely | Rust and generated-host tests exercise project mismatch, lost responses, concurrent issuance, refused creation and tombstones. Verify mixed-version rollout on the target deployment. |
+| Preserve progress only with proof | Transfer fixtures cover signed handoff, nonce mismatch, prefix corruption, interrupted checkpoint commits and a safe BLE restart. Verify real device admission, reboot and interruption on both paths. |
+| Separate publication and device confirmation | Tests cover bounded polling, receipt corruption, hotspot consent, cancellation and retention until confirmation. Test firmware rejection and permanent device state on hardware. |
+| Preserve app state | Public facade tests cover callback ordering, legacy inputs and error propagation. Exercise process death and logout in the consuming app. |
+| Resume an interrupted legacy queue item | Queue and bridge fixtures cover the explicit `transferPending` flag. Older ambiguous pending tasks stay blocked. Matching native persistence adapters are required. |

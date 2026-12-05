@@ -227,3 +227,23 @@ test('a scoped channel conflict survives the public material rejection without e
     assert.equal(journal.size, 0);
   } finally { await managed.dispose(); core.dispose(); }
 });
+
+test('a published Wi-Fi owner that needs consent survives the public sync and cleanup', async () => {
+  const { useWifiForTransfer } = loadSource('transferCheckpoint.ts');
+  const f = fixture(), states = [];
+  f.native.prepareWithRecovery = async (_input, _pending, notify) => {
+    await notify('awaiting_device_confirmation');
+    return JSON.stringify({ profile: 'encrypted_upload_v2', recordingId: 'rec_1', uploadSessionId: recording.uuid,
+      ownerRevision: 2, materialRegistrationId: 'material', securityPolicy: 'v2_required' });
+  };
+  f.module.resolveEncryptedUploadV2Profile = async () => {
+    assert.deepEqual(states, ['awaiting_device_confirmation']);
+    try { useWifiForTransfer(false, { transport: 'local_wifi', published: true }, undefined, recording.ciphertextLength); }
+    catch (error) { f.operations.get(f.context.operationId).reject(error); }
+  };
+  await assert.rejects(f.create().sync(device, recording, { ...target, transport: 'ble',
+    onRecoveryState: state => states.push(state) }), { code: 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', operation: 'TransferRecording' });
+  assert.equal(f.subscriptions.size, 0);
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1);
+  assert.ok(!f.calls.some(call => call[0] === 'complete'));
+});

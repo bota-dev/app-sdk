@@ -19,7 +19,7 @@ tracked separately.
 
 ## Unreleased
 
-- The generated React Native Dashboard upload adapter can rediscover an exact encrypted capture, reconcile lost create responses and resume device confirmation after cloud publication. Upgrade the Dashboard API for guarded creation. Customer proxy routes remain unchanged.
+- The generated React Native Dashboard adapter prepares uploads by device recording, recovers lost responses and supports switching between BLE and local Wi-Fi with a signed replacement owner. Published recordings retain the original receipt for device confirmation. Deploy the matching Dashboard preparation endpoint first. Customer proxy routes remain unchanged.
 - The legacy recording queue now distinguishes an interrupted device transfer from an ambiguous pending upload after restart.
 
 - React Native encrypted uploads retry temporary failures when renewing the

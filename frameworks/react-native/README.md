@@ -331,15 +331,21 @@ signed-receipt delivery. See the [managed integration](../../docs/parity/v2-mana
 for the example, backend routes, restart trigger and release limits. Beta.10
 does not contain this helper. The low-level provider below remains supported.
 
-In unreleased source, the generated JavaScript adapter exposes
-`MANAGED_CAPTURE_RECOVERY_VERSION` for integrations migrating older tasks. Call
-`backend.inspectRecovery?.(device, recording, target)` to look up the original
-transport locally. Pass `pendingCreate` only when a previous create of this exact
-capture has an unknown outcome. The optional asynchronous `onRecoveryState`
-callback can persist a pause or display that cloud publication still awaits
-device confirmation. Keep the task until sync completes. See the
+In unreleased source, `MANAGED_CAPTURE_RECOVERY_VERSION === 2` identifies
+the generated adapter with Dashboard preparation by device recording. Deploy
+the matching API first. Retry with the desired `transport` (`ble` or
+`local_wifi`). The SDK verifies ownership and requests a signed replacement
+when needed. The optional `inspectRecovery` result is a local hint.
+
+When migrating, pass `pendingCreate` only for a known uncertain attempt and
+`priorUpload` for a known pointer. Persist `awaiting_device_confirmation` in
+the optional asynchronous `onRecoveryState` callback and pass
+`allowCreate: false` when retrying published work. Keep the task until sync
+completes. A published Wi-Fi owner that still needs a hotspot join can return
+`BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED` on a BLE retry. Ask the user to
+retry with local Wi-Fi. See the
 [Dashboard recovery contract](../../docs/parity/v2-managed-backend.md#dashboard-recovery-by-capture)
-for backend rollout, compatibility and proof requirements.
+for migration, checkpoint reuse and firmware limits.
 
 The target encrypted-upload-v2 runtime is an additive `BotaDeviceSDK` API; it
 does not change the legacy `BotaClient` recording providers or events:

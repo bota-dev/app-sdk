@@ -105,5 +105,7 @@ and full license texts when redistributing the compiled SDK.
 
 Unreleased generated-host capture recovery is documented in the
 [managed backend guide](../../docs/parity/v2-managed-backend.md#dashboard-recovery-by-capture).
-The version marker applies to the generated adapter. A custom or native adapter
-must implement the optional recovery methods before an app imports pending work.
+Version 2 requires the matching Dashboard preparation endpoint. It supports
+manual BLE and local Wi-Fi retries for the same recording. Published receipts
+remain bound to the original owner. The version marker applies to the generated
+adapter. Verify custom or native adapter support before importing pending work.

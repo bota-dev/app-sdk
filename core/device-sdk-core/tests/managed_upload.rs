@@ -147,7 +147,7 @@ fn recording_create_preserves_capture_identity_across_transport_and_operation_ch
 }
 #[test]
 fn root_and_prefixed_routes_preserve_exact_origin_and_path() {
-    for prefix in ["", "/v1", "/dashboard/projects/proj_a"] {
+    for prefix in ["", "/v1", "/proxy/projects/proj_a"] {
         let mut i = input();
         i["scope"]["apiBasePath"] = json!(prefix);
         assert_eq!(
@@ -166,6 +166,7 @@ fn root_and_prefixed_routes_preserve_exact_origin_and_path() {
     for prefix in [
         "/",
         "//evil.example",
+        "/dashboard/projects/other",
         "v1",
         "/v1/",
         "/v1//nested",

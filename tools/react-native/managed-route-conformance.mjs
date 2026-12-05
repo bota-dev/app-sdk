@@ -20,7 +20,7 @@ export function runManagedRouteConformance(codec, success, check, same) {
   function reduce(event) {
     return success(codec('reduceManagedUpload', { input: JSON.parse(JSON.stringify(input)), event: event }), 'Managed route reduction');
   }
-  ['', '/v1', '/dashboard/projects/proj_a'].forEach(function (prefix) {
+  ['', '/v1', '/proxy/projects/proj_a'].forEach(function (prefix) {
     input.scope.apiBasePath = prefix;
     var plan = reduce({ type: 'CreateRecording' }).value;
     same(plan.path, prefix + '/recordings', 'Exact managed recording route');
@@ -31,7 +31,7 @@ export function runManagedRouteConformance(codec, success, check, same) {
     same(reduce({ type: 'CreateSession', entry: { recordingId: 'rec_1' }, nonce: Array(16).fill(1) }).value.path,
       prefix + '/recordings/rec_1/encrypted-upload-v2/sessions', 'Exact managed session route');
   });
-  ['/', '//evil.example', 'v1', '/v1/', '/v1//nested', '/v1/../nested', '/v1?x=1', '/v1#x', '/v%31', 'https://evil.example'].forEach(function (prefix) {
+  ['/', '/dashboard/projects/other', '//evil.example', 'v1', '/v1/', '/v1//nested', '/v1/../nested', '/v1?x=1', '/v1#x', '/v%31', 'https://evil.example'].forEach(function (prefix) {
     input.scope.apiBasePath = prefix;
     check(reduce({ type: 'CreateRecording' }).error.code === 'BOTA_UPLOAD_INVALID_INPUT', 'Malformed managed prefix must reject');
   });

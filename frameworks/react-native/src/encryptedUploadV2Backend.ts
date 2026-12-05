@@ -7,7 +7,7 @@ import type { BotaUploadBackendAdapter } from './runtimeAdapter';
 const PREPARE_ERROR_CODES = new Set([
   'BOTA_UPLOAD_INVALID_INPUT', 'BOTA_UPLOAD_IDENTITY_CONFLICT', 'BOTA_UPLOAD_JOURNAL',
   'BOTA_UPLOAD_INVALID_DOCUMENT', 'BOTA_UPLOAD_PENDING', 'BOTA_UPLOAD_EXPIRED',
-  'BOTA_UPLOAD_DIRECT_OWNER', 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', 'BOTA_UPLOAD_STATE', 'BOTA_UPLOAD_TRANSPORT', 'BOTA_UPLOAD_RECORDING_DELETED', 'BOTA_UPLOAD_RECORDING_UNAVAILABLE',
+  'BOTA_UPLOAD_DIRECT_OWNER', 'BOTA_UPLOAD_STATE', 'BOTA_UPLOAD_TRANSPORT', 'BOTA_UPLOAD_RECORDING_DELETED', 'BOTA_UPLOAD_RECORDING_UNAVAILABLE',
 ]);
 type PrepareDiagnostic = Error & { code: string; operation: string; status?: number };
 
@@ -52,7 +52,7 @@ export interface EncryptedUploadV2BackendOptions {
   getAccessToken(signal: AbortSignal): Promise<string>;
 }
 
-/** Generated JS host support for durable pending-create import and capture discovery. */
+/** Version 2 supports Dashboard capture preparation and signed BLE/local Wi-Fi handoff in the generated host. */
 export const MANAGED_CAPTURE_RECOVERY_VERSION = 2 as const;
 export type EncryptedUploadV2RecoveryState = 'reconciling' | 'awaiting_device_confirmation';
 export type EncryptedUploadV2PendingCreate =
@@ -68,6 +68,7 @@ export interface EncryptedUploadV2SyncTarget {
   pendingCreate?: EncryptedUploadV2PendingCreate;
   /** Awaited before continuing. Publication alone never proves device confirmation. */
   onRecoveryState?: (state: EncryptedUploadV2RecoveryState) => void | Promise<void>;
+  /** Requested route. A published receipt always uses its original owner. */
   transport?: 'ble' | 'local_wifi';
   deviceId: string;
   bindingGeneration: number;

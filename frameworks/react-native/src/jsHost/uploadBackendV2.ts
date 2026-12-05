@@ -93,6 +93,7 @@ interface Slot {
   recoveryState?: EncryptedUploadV2RecoveryState;
   readonly recovery?: Recovery;
   checkpointOwner?: { sessionId: string; ownerRevision: number };
+  wifiCheckpoint?: boolean;
   publishedStatus?: string;
   processing?: boolean;
   expectedSuccessor?: Entry;
@@ -401,6 +402,16 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     for (let hop = 0; hop <= limits.maximumRecoveryHops; hop++) {
       if (!slot.entry?.sessionId) throw failure('BOTA_UPLOAD_STATE');
       const parent = { ...slot.entry };
+      // A newer remote revision alone cannot rebind a Wi-Fi checkpoint. Stop
+      // before another rotation. A pending parent replay can still prove the
+      // missing link. BLE-only replacement restarts after device admission.
+      const checkpoint = slot.checkpointOwner;
+      if (checkpoint && !slot.expectedSuccessor
+          && (slot.wifiCheckpoint || slot.journal?.transport === 'local_wifi' || object(slot.input.capability).localWifiRawValueHex)
+          && ![parent, ...(slot.journal?.localRecoveryParents ?? [])].some(owner =>
+            owner.sessionId === checkpoint.sessionId && owner.ownerRevision === checkpoint.ownerRevision)) {
+        throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+      }
       visited.push(parent.sessionId!);
       let next = reduce(slot.input, { type: 'RestoreDecision', entry: parent, responseJson: text,
         retainedAuthorizationRejected: slot.journal?.retainedAuthorizationExpired === true,
@@ -682,6 +693,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         const local = await checkpoints(slot.input, slot.context);
         check(slot);
         if (local?.transport === 'local_wifi') {
+          slot.wifiCheckpoint = true;
           slot.checkpointOwner = reduce(slot.input, { type: 'CheckLocalCapture', checkpoint: local.checkpoint }) as Slot['checkpointOwner'];
         } else if (local?.native || slot.input.checkpoint) {
           const native = object(local?.native ?? slot.input.checkpoint);

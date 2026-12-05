@@ -588,6 +588,8 @@ impl ManagedUploadInput {
             || (!s.organization_id.is_empty()
                 && (s.organization_id.len() > 256 || !s.organization_id.bytes().all(id_byte)))
             || !base_path(self.base())
+            // A misconfigured Dashboard project must never select the proxy creation routes.
+            || (self.base().starts_with("/dashboard/projects/") && !self.dashboard())
             || !uuid(&r.uuid)
             || r.generation == 0
             || r.storage_format != 3
