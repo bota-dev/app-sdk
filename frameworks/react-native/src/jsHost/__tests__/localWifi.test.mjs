@@ -336,8 +336,9 @@ test('CLOSE timeout cancels and joins a submitted BLE write while the phone leas
   }
 });
 
-for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
-  const f=fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
+for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`existing ${publicEntry === 'ble-handoff' ? 'public SDK switching from BLE' : publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
+  const switching = publicEntry === 'ble-handoff';
+  const f=switching ? fromBle(150) : fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
   if (publicEntry === 'native-bridge') {
     const { createNativeLocalWifiPort } = loadSource('nativeLocalWifi.ts');
     const source = ports.localWifi;
@@ -365,6 +366,7 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     document.writeUInt32LE(request.owner_revision,offset(`${prefix}_UPLOAD_OWNER_REVISION_OFFSET`));
     document.set(request.ciphertext_sha256,offset(`${prefix}_CIPHERTEXT_SHA256_OFFSET`));
   }
+  if (switching) authorization[offset('UPLOAD_AUTHORIZATION_V2_FLAGS_OFFSET')] |= 8;
   authorization[offset('UPLOAD_AUTHORIZATION_V2_ALLOWED_CHANNEL_MASK_OFFSET')]=8;
   authorization[offset('UPLOAD_AUTHORIZATION_V2_EFFECTIVE_POLICY_OFFSET')]=1;
   authorization.writeBigUInt64LE(330n,offset('UPLOAD_AUTHORIZATION_V2_MINIMUM_CIPHERTEXT_LENGTH_OFFSET'));
@@ -403,6 +405,10 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
       [metadata.CHAR_PAIRING_STATE, Uint8Array.of(2)],
       [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2, Uint8Array.from([1,2,24,0,127,1,0,0,0,4,0,4,244,0,16,0,8,0,0,0,16,0,0,0])],
     ]);
+    if (switching) {
+      values.get(metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2)[5] |= 2;
+      material.transfer = f.options.transfer;
+    }
     const priorRead=ports.ble.read;
     Object.assign(ports, { apiVersion:1, platform:'test' });
     Object.assign(ports.ble, { async scan(){return {async remove(){}};},async connect(){},async discoverServices(){},async disconnect(){},async getMtu(){return 185;},
@@ -432,14 +438,21 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     assert.equal(admitted,false);
     assert.deepEqual(f.saved.get(key),invalid);
     f.saved.delete(key);
+    if (switching) {
+      const checkpoint = f.options.savedTransfer.checkpoint;
+      f.saved.delete(bleKey);
+      f.saved.set(key, { version: 1, scope: ports.persistence.namespace, sinkRegistrationId: identity.sinkId, checkpoint,
+        receiverCheckpoint: { revision: 2, highest_contiguous_sequence: 1, next_ciphertext_offset: '150', prefix_sha256: checkpoint.prefix_sha256 } });
+    }
     retainedBleKey=key+'-different-recording';
     f.saved.set(retainedBleKey,{sentinel:'BLE checkpoint must remain untouched'});
     await sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
       assert.equal(context.capability.localWifiRawValueHex,'020210001f0000000300b900b600b600');
       assert.equal(context.checkpoint,undefined);
-      return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:5,securityPolicy:'v2_preferred',
+      return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:request.owner_revision,securityPolicy:'v2_preferred',
         materialRegistrationId:adapter.registerMaterial(context.operationId,material)};
     },undefined,{transport:'local_wifi'});
+    if (switching) assert.ok(f.calls.includes('range:150'));
     destroy=()=>adapter.destroy();
   } else {
     const executor=new BotaJsHostExecutor(rust,ports);
