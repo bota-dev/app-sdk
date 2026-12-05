@@ -29,6 +29,7 @@ export type ConnectionState =
 export type DeviceState =
   | 'idle'
   | 'recording'
+  | 'paused'
   | 'syncing'
   | 'uploading'
   | 'charging'

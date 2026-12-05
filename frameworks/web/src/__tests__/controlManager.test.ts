@@ -200,6 +200,16 @@ test('malformed authorization nonce fails before provider or device writes', asy
   assert.deepEqual(harness.transport.writes, [])
 })
 
+test('Web decodes paused independently of charging', async () => {
+  const harness = await createHarness()
+  const status = new Uint8Array(14)
+  status[2] = 8
+  status[8] = 1
+  const decoded = harness.core.decodeDeviceStatus(status)
+  assert.equal(decoded.state, 'paused')
+  assert.equal(decoded.flags.charging, true)
+})
+
 test('start passes exact authority context and uses grant, subscribe, Rust command sequencing', async () => {
   const harness = await createHarness()
   const successResult = await recordingControlPacket('recording-control-success')
@@ -218,6 +228,12 @@ test('start passes exact authority context and uses grant, subscribe, Rust comma
     if (characteristicUuid === RECORDING_CONTROL_CHARACTERISTIC) {
       harness.transport.writeGate = commandWrite.promise
       harness.transport.onWrite = () => {
+        // A matching extended snapshot and an opposite legacy snapshot are
+        // both activity reports. Neither can resolve the pending Start.
+        const extended = new Uint8Array(22)
+        extended.set([1, 0, 1, 2, 3, 4])
+        harness.transport.emitNotification(device, BOTA_CONTROL_SERVICE, RECORDING_STATUS_CHARACTERISTIC, extended)
+        harness.transport.emitNotification(device, BOTA_CONTROL_SERVICE, RECORDING_STATUS_CHARACTERISTIC, new Uint8Array(18))
         harness.transport.emitNotification(
           device,
           BOTA_CONTROL_SERVICE,

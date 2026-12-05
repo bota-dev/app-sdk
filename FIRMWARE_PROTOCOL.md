@@ -264,13 +264,21 @@ See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 | 2 | Device state | u8 |
 | 3 | Pending recordings | u8 |
 | 4..7 | Last time sync | Unix seconds u32LE |
-| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active: bits0..5 |
+| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active in bits0..5. Bit6 carries WiFi no-Internet evidence only with bit3 set and connected WiFi status at byte14. |
 | 9..10 | Total storage | u16LE MB |
 | 11..12 | Used storage | u16LE MB |
 | 13 | LTE signal quality | u8; 99/255 mean unknown |
 | 14 | WiFi status | Optional u8 |
 | 15..16 | Battery voltage | Optional u16LE mV; zero means unavailable |
 | 17.. | Modem information | Optional UTF-8 `KEY=value` lines |
+
+Byte 2 uses `00` idle, `01` recording, `02` syncing, `03` uploading, `04`
+charging, `05` low battery, `06` storage full, `07` error and the new `08`
+paused. Preserve concurrent flags in byte 8. For example, a paused device
+that is charging reports `08` with bit 0 set. Keep Find on `B07A0009/0003`.
+A device with only Find active can still report `00`. Check Find activity,
+upload ownership and operation admission independently of this byte.
+No new legacy codes are allocated for Find, OTA or sleep.
 
 `STORAGE_INFO` (`0004/0001`) is at least 12 bytes: total KiB u32LE, used KiB
 u32LE, total recordings u16LE, pending-sync count u16LE. Storage-info KiB and
@@ -671,18 +679,70 @@ Device dispatch goes through `ble_recording_control → orchestrator → recorde
 enabled protected mode enters the direct worker after admission. Protected
 ownership is established before recording=true is notified.
 
-RECORDING_STATUS has two distinct packet shapes:
+RECORDING_STATUS uses these exact packet lengths.
 
 | Length | Bytes | Meaning |
 | --- | --- | --- |
 | 18 | active u8@0; initiated_by u8@1; UUID[16]@2 | Activity/recording identity. Current firmware writes initiated_by=0, so do not use it to infer actual button versus App origin. |
-| 6 | active u8@0; zero bytes@1..4; result u8@5 | Command result. Never interpret byte 5 of an 18-byte snapshot as a result. |
+| 22 | Same 18-byte prefix followed by media_duration_ms u32LE@18 | Extended activity snapshot. |
+| 6 | active u8@0, zero bytes@1..4, result u8@5 | Command result. Byte 5 of either snapshot belongs to its UUID. |
 
 Result values: `00` success, `01` error, `02` already recording, `03` not
 recording, `04` invalid grant, `05` grant expired, `06` invalid state. These are
 recording-control results, not marker persistence or upload completion proofs. A
 successful control ATT write alone is not confirmation that capture
 started/stopped.
+
+### Recording activity and pause (unreleased)
+
+Use the existing control service and its two characteristics. No new handle,
+version negotiation, wire generation or revision is required. Preserve all
+existing commands. This update adds no BLE Pause or Resume operation.
+
+| Condition | DEVICE_STATUS byte 2 | RECORDING_STATUS active | UUID | Extended duration |
+| --- | --- | --- | --- | --- |
+| No recording session | Applicable non-recording state | 0 | All zero | 0 |
+| Capturing | 01 | 1 | Current session | Accumulating |
+| Paused | 08 | 1 | Same session | Frozen |
+| Resumed | 01 | 1 | Same session | Continues |
+
+Keep the capture session and Stop available throughout a pause. A pause never
+seals the file, starts a second session or makes the device available for a
+second Start. Count captured media milliseconds only, excluding every pause.
+Use unsigned little-endian bytes 18..21. Legacy 18-byte reads have unknown
+duration. Do not infer zero from absence. Only Stop ends the session.
+
+Commit both readable snapshots before notifying on Start, Pause, Resume and
+Stop. Send a command's unchanged **six-byte result first**, including failures.
+Older clients may complete a pending command on the first notification. The
+updated SDK ignores 22-byte frames for command completion. It still accepts an
+18-byte legacy acknowledgment matching the requested active direction. Avoid
+interleaving unrelated snapshots ahead of a result. A command result never
+supplies a session UUID or elapsed time.
+
+Extended firmware always exposes a coherent 22-byte read, including ATT Read
+Blob at nonzero offsets. Latch one snapshot for the sequence. At negotiated
+ATT MTU 25 or higher, notify the full 22 bytes. At MTU 23 or 24, notify the
+18-byte prefix and let the host read the full value. Never send 19–21 bytes.
+The six-byte result fits every supported link. Notify both characteristics
+on pause and resume, even when the prefix and rounded duration are unchanged.
+
+The generated RN runtime uses notifications as refresh hints. It brackets
+a fresh DEVICE_STATUS read with two RECORDING_STATUS reads. Both snapshots
+must agree on active, initiator and UUID, with a nonzero UUID for an active
+session. Paused duration must stay fixed across that read. Reject regressions
+within a session and contradictions between the two characteristics. No
+sequence number exists on the wire, so a read cannot prove that no intermediate
+transition occurred. Refresh after reconnect, missed notifications or a
+conflict. Scope callbacks to the physical link and the selected account,
+project and binding. A fresh read supersedes delayed notification payloads.
+
+Verify old firmware with the updated client and older clients with the planned
+firmware, including the handling of unknown device state 08 and 22-byte
+notifications. Some older clients display unknown states as idle or inspect
+UUID bytes as command outcomes. Qualify each supported client before enabling
+pause on boards. The SDK changes alone do not establish firmware support.
+See the [React Native API](frameworks/react-native/README.md#optional-recording-activity).
 
 ### Signed cloud commands over BLE (command-grant-v1)
 
@@ -892,7 +952,7 @@ proof/key is part of the new JS status interface.
 
 Verify: marked LIST negotiation; 864-byte admission; interrupted/replayed `0x4A`
 and missing EOF documents; exact 632-byte receipts; wrong-owner rejection;
-durable-terminal-before-delete; ordinary unmarked compatibility; 6/18-byte
+durable-terminal-before-delete; ordinary unmarked compatibility; 6/18/22-byte
 recording status distinction; protected direct versus legacy BLE ownership;
 pending versus final playback; account/project/binding changes cancelling stale
 results.

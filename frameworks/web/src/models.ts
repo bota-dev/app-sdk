@@ -9,6 +9,7 @@ export type RecordingJournalPhase =
 export type DeviceState =
   | 'idle'
   | 'recording'
+  | 'paused'
   | 'syncing'
   | 'uploading'
   | 'charging'

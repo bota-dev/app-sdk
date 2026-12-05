@@ -40,6 +40,14 @@ assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 16, 0] }).result, 
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 0, 16, 0] }).ok, false);
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 7, 0] }).ok, false);
 // Exercise the public dispatch, not just the Rust decoder or a stubbed host.
+const sessionUuid = Array.from({ length: 16 }, (_, index) => index + 1);
+const activity = [1, 0, ...sessionUuid, 0x34, 0x12, 0, 0];
+const statusPaused = [80, 0, 8, ...Array(11).fill(0)];
+const matchedActivity = after => codec('matchRecordingActivity', { before: activity, status: statusPaused, after });
+assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused }).result.state, 'paused');
+assert.equal(matchedActivity(activity).result.mediaDurationMs, 4660);
+assert.equal(matchedActivity([0, 0, 0, 0, 0, 0]).result, null);
+
 const wifiStatus = codec('decodeWiFiStatusEvent', { bytes: [2, 80, 4, 66, 111, 116, 97] });
 assert.equal(wifiStatus.ok, true);
 assert.equal(wifiStatus.result.status, 'connected');

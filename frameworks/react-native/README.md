@@ -7,6 +7,38 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Optional recording activity
+
+The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
+from the existing status characteristics. Pass the exact connected handle
+returned by the manager. A result contains only `state` (idle, recording or
+paused), `recordingUuid` (32 lowercase hex digits, null when idle) and
+`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read).
+Keep Stop available while paused. No BLE Pause or Resume command is added.
+
+```ts
+const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
+const latest = await devices.getRecordingActivity(device)
+// On screen teardown or before replacing the connection
+await watch?.remove()
+```
+
+There is one activity observer per connection. Subscribing replaces it and
+reads the initial snapshot. Legacy recording observers and Start/Stop share
+the underlying monitor. A six-byte command result never changes the activity
+display. An 18- or 22-byte notification triggers a fresh session check, even
+at ATT MTU 23. The synchronous `canRefresh` gate can suspend notification
+reads during exclusive work. Refresh explicitly afterwards.
+
+Discard stale results on a link, binding or account change. Reconnect with a
+new handle and resubscribe. The listener receives null after monitor loss.
+An inconsistent session yields null. Transport or malformed status reads can
+reject. Refresh periodically to recover missed transitions. Keep the current
+device status available when duration is unknown. Adapters without these
+optional methods return null. Native platform and Flutter enum updates require
+matching rebuilt native libraries. This combined read API is currently
+implemented by the generated RN runtime.
+
 ## Generated JavaScript runtime and app OTA updates
 
 Use `deviceDisconnected` to update connection state after a peripheral reboot.
