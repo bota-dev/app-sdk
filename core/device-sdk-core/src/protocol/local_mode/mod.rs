@@ -1,9 +1,24 @@
-//! Offline client handshake primitives, disabled in shipping facades.
+//! Offline Local Mode for native Rust integrations. Use [LocalTransport::connect]
+//! with a trusted manufacturing policy, an exclusive BLE connection and
+//! installation-scoped protected storage. There is no default production
+//! profile and no fallback to Online. Shipping facades keep this feature off.
 //!
-//! The caller must enforce the encrypted link, pin the verified manufacturing
-//! identity, supply OS randomness, and drop every stage on timeout, link loss or
-//! ownership change. No type here grants a BLE permission or verifies X.509.
-//! Consuming each stage prevents a second reveal, proof or offer on that attempt.
+//! Run on a worker with independent BLE callbacks. Supply the profile from
+//! trusted SDK configuration. Use a new link and the original installation
+//! store on reconnect. Drop the handle to end the session.
+//!
+//! ```
+//! use bota_device_sdk_core::{error::DeviceSdkError, protocol::local_mode::*};
+//!
+//! fn count_owned_recordings<G: Gatt, H: SecureSlots>(
+//!     radio: G, store: &mut InstallationStore<H>, policy: &FactoryPolicy<'_>,
+//!     commands: Commands, serial: &str,
+//! ) -> Result<usize, DeviceSdkError> {
+//!     let mut link = LocalTransport::new(radio);
+//!     let mut owner = link.connect(store, policy, commands, Intent::Reconnect { serial })?;
+//!     Ok(owner.list_recordings()?.entries.len())
+//! }
+//! ```
 
 use crate::error::{DeviceSdkError, ErrorCode, Operation};
 use chacha20poly1305::{
@@ -21,8 +36,18 @@ use p256::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+mod identity;
+mod transport;
+mod workflow;
+pub use identity::FactoryPolicy;
+pub use transport::{Field, Gatt, LocalTransport};
+pub use workflow::{Authenticated, Commands, Intent};
+mod storage;
+pub use storage::{InstallationStore, SecureSlots};
 mod session;
-pub use session::{LocalSession, PendingSession, Reconnect, StateRead};
+#[cfg(test)]
+use session::PendingSession;
+use session::{LocalSession, Reconnect};
 #[cfg(test)]
 mod tests;
 
@@ -74,10 +99,8 @@ fn mac(key: &[u8; 32], parts: &[&[u8]]) -> Result<Hmac<Sha256>, DeviceSdkError> 
     Ok(m)
 }
 
-/// The serial, leaf fingerprint and raw X || Y must come from one validated
-/// production chain matching this device. A public key read over BLE alone is
-/// insufficient. The caller supplies fresh random bytes for every attempt.
-pub struct BindStart {
+/// Called only after validating the leaf against the pinned factory profile.
+struct BindStart {
     hash: Sha256,
     identity: VerifyingKey,
     private: SecretKey,
@@ -135,7 +158,7 @@ impl BindStart {
     }
 }
 
-pub struct BindProof {
+struct BindProof {
     identity: VerifyingKey,
     private: SecretKey,
     peer: PublicKey,
@@ -159,7 +182,7 @@ impl BindProof {
 
 /// Available only after proof verification. Firmware compares the four
 /// physical presses locally before releasing the encrypted credential.
-pub struct BindOffer {
+struct BindOffer {
     key: Secret,
     t: [u8; 32],
 }

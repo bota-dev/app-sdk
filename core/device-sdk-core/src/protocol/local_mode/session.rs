@@ -110,19 +110,24 @@ pub struct StateRead {
 impl StateRead {
     pub fn verify(mut self, wire: &[u8]) -> Result<LocalSession, DeviceSdkError> {
         let reply = self.channel.open(self.state_type, wire)?;
-        // Success, Local v1, Local owner, occupied, no protection reason.
-        let [0, 1, 2, 2, 0, lo, hi] = reply.as_slice() else {
-            return Err(invalid());
-        };
-        let features = u16::from_le_bytes([*lo, *hi]);
-        if features & 3 != 3 {
-            return Err(invalid());
-        }
+        let features = state_features(&reply)?;
         Ok(LocalSession {
             channel: Some(self.channel),
             features,
         })
     }
+}
+
+fn state_features(reply: &[u8]) -> Result<u16, DeviceSdkError> {
+    // Success, Local v1, Local owner, occupied, no protection reason.
+    let [0, 1, 2, 2, 0, lo, hi] = reply else {
+        return Err(invalid());
+    };
+    let features = u16::from_le_bytes([*lo, *hi]);
+    if features & 3 != 3 {
+        return Err(invalid());
+    }
+    Ok(features)
 }
 
 /// Authenticated control framing only. The caller owns operation permissions,
@@ -136,6 +141,14 @@ pub struct LocalSession {
 impl LocalSession {
     pub fn features(&self) -> Option<u16> {
         self.channel.as_ref().map(|_| self.features)
+    }
+
+    pub(super) fn refresh(&mut self, kind: u8, wire: &[u8]) -> Result<u16, DeviceSdkError> {
+        let mut channel = self.channel.take().ok_or_else(invalid)?;
+        let features = state_features(&channel.open(kind, wire)?)?;
+        self.features = features;
+        self.channel = Some(channel);
+        Ok(features)
     }
 
     pub fn seal(&mut self, kind: u8, body: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
