@@ -581,3 +581,82 @@ test('local WiFi accepts the negotiated ordinary manifest through PREPARED, tran
     } finally { await f.host.close(); }
   }
 });
+
+const { readTransferCheckpoint, handoffProof } = loadSource('transferCheckpoint.ts');
+test('only published owners can redirect confirmation and a missing WiFi prefix requires consent', () => {
+  const { useWifiForTransfer } = loadSource('transferCheckpoint.ts');
+  const wifi = { transport: 'local_wifi', published: true };
+  assert.equal(useWifiForTransfer(true, { transport: 'ble', published: true }, undefined, '330'), false);
+  assert.throws(() => useWifiForTransfer(true, { transport: 'ble', published: false }, undefined, '330'),
+    e => e.code === 'BOTA_UPLOAD_IDENTITY_CONFLICT');
+  assert.throws(() => useWifiForTransfer(false, wifi, undefined, '330'),
+    e => e.code === 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+  assert.equal(useWifiForTransfer(false, wifi, { checkpoint: { next_ciphertext_offset: '330' } }, '330'), true);
+});
+const bleKey = 'encrypted-upload-v2/test';
+const wifiKey = bleKey + '/local-wifi';
+const previousOwner = { sessionId: '01010101-0101-0101-0101-010101010101', ownerRevision: 5 };
+function fromBle(length) {
+  const initialFile = Buffer.alloc(length, 9);
+  const f = fixture({ initialFile, successor: true });
+  const checkpoint = { device: 'EVFXXW67KP', recording: Array(16).fill(2), recording_generation: 3,
+    upload_session_uuid: Array(16).fill(1), owner_revision: 5, transport_session_id: '19',
+    checkpoint_revision: 2, next_ciphertext_offset: String(length), prefix_sha256: hash(initialFile),
+    window_packets: 8, data_payload_bytes: 120 };
+  const journal = { scope: f.options.sink.scope, checkpoint };
+  f.saved.set(bleKey, journal);
+  f.options.savedTransfer = { transport: 'ble', journal, checkpoint, native: null };
+  f.options.transfer = { transport: 'local_wifi', published: false, previousOwner };
+  return f;
+}
+async function runTransfer(f) {
+  try {
+    await f.host.preflight(f.context);
+    await f.host.run(f.context, Array(32).fill(4));
+  } finally { await f.host.close(); }
+}
+for (const length of [150, 330]) test(`BLE to WiFi verifies and reuses ${length} bytes`, native, async () => {
+  const f = fromBle(length);
+  await runTransfer(f);
+  assert.deepEqual(f.file(), Buffer.alloc(330, 9));
+  assert.deepEqual(f.calls.filter(x => x.startsWith('range:')), length === 330 ? [] : ['range:150']);
+  assert.ok(f.saved.has(wifiKey) && !f.saved.has(bleKey));
+});
+for (const fault of ['prefix', 'parent', 'save']) test(`failed BLE handoff preserves data on ${fault} failure`, native, async () => {
+  const f = fromBle(150);
+  if (fault === 'prefix') f.options.savedTransfer.checkpoint.prefix_sha256.fill(0);
+  if (fault === 'parent') f.options.transfer.previousOwner = { ...previousOwner, ownerRevision: 3 };
+  if (fault === 'save') f.options.ports.persistence.save = async () => {};
+  await assert.rejects(runTransfer(f));
+  assert.ok(f.saved.has(bleKey) && !f.calls.includes('join'));
+  assert.deepEqual(f.file(), Buffer.alloc(150, 9));
+});
+test('interruption between WiFi commit and BLE retirement preserves the verified prefix on restart', native, async () => {
+  const f = fromBle(150);
+  f.options.ports.persistence.remove = async () => {};
+  await assert.rejects(runTransfer(f), e => e.code === 'checkpoint_commit_mismatch');
+  assert.ok(f.saved.has(bleKey) && f.saved.has(wifiKey));
+  const next = fixture({ initialFile: f.file(), successor: true, journal: f.saved.get(wifiKey) });
+  next.saved.set(bleKey, f.saved.get(bleKey));
+  const identity = { codec: name => name === 'encryptedUploadV2LocalIdentity' ? { journalKey: 'test' } : { ownerRevision: 5 } };
+  next.options.savedTransfer = await readTransferCheckpoint(identity, next.options.ports.persistence,
+    { scope: next.options.sink.scope }, next.context);
+  await runTransfer(next);
+  assert.ok(next.calls.includes('range:150') && !next.saved.has(bleKey));
+});
+test('a published WiFi receipt never silently joins a hotspot on BLE retry', native, async () => {
+  const f = fixture();
+  f.options.allowHotspotJoin = false;
+  await assert.rejects(runTransfer(f), e => e.code === 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+  assert.ok(!f.calls.includes('join'));
+});
+test('a BLE restart requires the owner of the actual WiFi checkpoint', native, async () => {
+  const f = fixture();
+  await runTransfer(f);
+  const checkpoint = f.saved.get(wifiKey).checkpoint;
+  const request = { ...f.options.request, local_wifi: false, upload_session_uuid: Array(16).fill(3), owner_revision: 6 };
+  const recovery = handoffProof({ previousOwner }, request);
+  const check = point => f.options.core.codec('localWifiTransfer', { op: 'ValidateBleRestart', request, checkpoint: point, recovery });
+  check(checkpoint);
+  assert.throws(() => check({ ...checkpoint, owner_revision: 4 }));
+});
