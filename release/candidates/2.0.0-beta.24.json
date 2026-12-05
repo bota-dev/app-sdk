@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "sdkFamily": "bota-app-sdk",
   "sdkVersion": "2.0.0-beta.24",
-  "sourceRevision": "9c2b1ce217656867823134de10ab34d918e35323",
+  "sourceRevision": "910abc7c95a2cc3379cfca7a9590b48559c20af9",
   "protocolFixtureDigest": "e3803e1e7774b9a7513d1c8059a7ea6ee30bf37d91a8b6662bf2f6fb06dd9639",
   "firmwareCompatibility": {
     "minimum": "1.0.17",
@@ -73,9 +73,9 @@
       "name": "bota_app_sdk-2.0.0-beta.24.tar.gz",
       "ecosystem": "pub",
       "version": "2.0.0-beta.24",
-      "checksumSha256": "db8b22244ab3724438243ead6c678f76cc3f90f043e215c590e4e8c6caf38638",
-      "sourceRevision": "9c2b1ce217656867823134de10ab34d918e35323",
-      "normalizedArchiveSha256": "6c6e0795e7f22bb05f0b311079f0fd7eb8fa545b01f9034bde32ef2c4edbbccb",
+      "checksumSha256": "c4d258f5ee1bc435cc226791e82895967855ee3cf959dc33345a0dd62fc8db0f",
+      "sourceRevision": "910abc7c95a2cc3379cfca7a9590b48559c20af9",
+      "normalizedArchiveSha256": "81cf619b2059eb9d2541b619f10a09375b3110d827f48be4a98bccebd0565d47",
       "generator": {
         "name": "pigeon",
         "version": "28.0.0"
@@ -133,8 +133,8 @@
         },
         {
           "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaAndroidMapper.kt",
-          "byteLength": 26381,
-          "sha256": "809ae3285db3b1e8fe614d7e0715bb94b018577b85e56f1d7245666b0729ad1e"
+          "byteLength": 26428,
+          "sha256": "be37d83d85215defa96e81ec3bb87c9f7aad1513eccc3af2af91d3870154feb2"
         },
         {
           "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaApi.g.kt",
@@ -243,8 +243,8 @@
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleMapper.swift",
-          "byteLength": 24129,
-          "sha256": "b26535ac12b6170b58f6cfb0bf1ef3aa2d2e62d718c2fad7708ba81dbb1c2b5d"
+          "byteLength": 24178,
+          "sha256": "0a71992904f4effe155d618c3da8c8c4335ce3a91f8f0af6e590a297b30977c5"
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaFlutterSdkPlugin.swift",
@@ -273,8 +273,8 @@
         },
         {
           "path": "lib/src/bridge_mapper.dart",
-          "byteLength": 23310,
-          "sha256": "bd5f6c522f51e8be2af958b3ba2447c66898b1e2a4fbee3e4c38870afb728ed8"
+          "byteLength": 23354,
+          "sha256": "d2be046c2af25284d506ad88cc94f56fd38bb15342d8fc8b6b84054d9e2ef494"
         },
         {
           "path": "lib/src/client.dart",
@@ -303,8 +303,8 @@
         },
         {
           "path": "lib/src/models/device.dart",
-          "byteLength": 13149,
-          "sha256": "06cf88adcc293cf2c209d1ea95090551b684511dfc215b55fca70cf4087b8b11"
+          "byteLength": 13202,
+          "sha256": "2856bf0d60b5388dd3a420f1209fce150d7c8b46c6d487af1045cd9dfb8ddfcf"
         },
         {
           "path": "lib/src/models/ota.dart",
