@@ -28,7 +28,7 @@ function core() {
     if(!result.ok)throw Object.assign(new Error(result.error.code),result.error);return result.result;},
     createEngine(){const engine=core();return {request:input=>engine.invoke(input),dispose(){}};},invoke };
 }
-function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest }={}) {
+function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest, prepareReplies }={}) {
   const peer=localWifiControlPeer();
   const rust=core(), calls=[], saved=new Map(journal ? [['encrypted-upload-v2/test/local-wifi',journal]]:[]), callbacks=new Map();
   const codec=rust.codec.bind(rust);rust.codec=(name,input)=>{if(name==='localWifiTransfer'&&input.op==='ControlFree')calls.push('control-free');const result=codec(name,input);return name==='protocolMetadata'&&closeTimeout ? {...result,operationTimeoutMs:closeTimeout} : result;};
@@ -55,7 +55,20 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
     },
     async write(address,bytes){if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_CONTROL)bytes=peer.open(bytes);calls.push(`write:${bytes[0]}`);
       if(bytes[0]===0x11){const frame=common(0x90,16);frame[15]=0x11;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
-      if(bytes[0]===0x30){request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();if(losePrepared){controller.abort();return;}emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb0));for(let offset=0;offset<manifest.length;offset+=130){const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);frame.writeUInt16LE(manifest.length,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);frame.set(hash(manifest),20);frame.set(part,52);emit('CHAR_RECORDING_TRANSFER_V2',frame);}}
+      if(bytes[0]===0x30){
+        request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();
+        if(losePrepared){controller.abort();return;}
+        const chunks=[];
+        for(let offset=0;offset<manifest.length;offset+=130){
+          const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);
+          frame.writeUInt16LE(manifest.length,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);
+          frame.set(hash(manifest),20);frame.set(part,52);chunks.push(frame);
+        }
+        const control=frame=>emit('CHAR_LOCAL_WIFI_EVENT',frame),storage=frame=>emit('CHAR_RECORDING_TRANSFER_V2',frame);
+        const prepared=evidence(0xb0);
+        if(prepareReplies)prepareReplies({control,storage,prepared,chunks,controller});
+        else {control(prepared);chunks.forEach(storage);}
+      }
       if(bytes[0]===0x10){const frame=common(0x90,131);frame[14]=2;frame[15]=0x10;frame[16]=2;frame.writeUInt16LE(36,17);frame.set([192,168,4,1],19);frame.writeUInt16LE(443,23);frame.writeUInt32LE(60,25);frame[29]=4;frame.set(Buffer.from('BOTA'),30);frame[34]=32;frame.fill(65,35,67);frame.fill(3,67,99);frame.fill(4,99,131);emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x12){const frame=common(0x90,16);frame[15]=0x12;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x31){if(loseFinish)controller.abort();else emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb1));}
@@ -91,6 +104,84 @@ test('real Rust host path joins, downloads, persists, FINISHes and restores netw
   const restored=fixture({initialFile:f.file(),journal:saved});await restored.host.preflight(restored.context);await restored.host.run(restored.context,Array(32).fill(4));
   assert.ok(!restored.calls.includes('join'));assert.ok(!restored.calls.includes('get'));assert.ok(!restored.calls.includes('truncate'));await restored.host.close();
 });
+for (const early of [1, 5]) test(`local WiFi buffers early manifest chunks (count ${early}) until authenticated PREPARED`, native, async () => {
+  const f = fixture({ prepareReplies({ control, storage, prepared, chunks }) {
+    chunks.slice(0, early).forEach(storage);
+    setImmediate(() => {
+      f.calls.push('prepared');
+      control(prepared);
+      chunks.slice(early).forEach(storage);
+    });
+  } });
+  await f.host.preflight(f.context);
+  try {
+    const result = await f.host.run(f.context, Array(32).fill(4));
+    assert.ok(f.calls.indexOf('prepared') < f.calls.indexOf('write:16'));
+    assert.deepEqual(Buffer.from(result.manifest), Buffer.alloc(580, 6));
+    assert.deepEqual(f.file(), Buffer.alloc(330, 9));
+  } finally { await f.host.close(); }
+  assert.equal(f.calls.filter(x => x === 'write:18').length, 1);
+});
+
+test('early manifest rejection survives cancellation of the pending PREPARE write', native, async () => {
+  const f = fixture({ prepareReplies({ storage, chunks }) {
+    chunks[0][4] ^= 1;
+    storage(chunks[0]);
+  } });
+  const ble = f.options.ports.ble, write = ble.write;
+  ble.write = async (address, frame, response, context) => {
+    await write(address, frame, response, context);
+    if (context.signal.aborted) throw Error('GATT write cancelled');
+  };
+  await f.host.preflight(f.context);
+  try {
+    await assert.rejects(f.host.run(f.context, Array(32).fill(4)), { code: 'invalid_input' });
+  } finally { await f.host.close(); }
+  assert.ok(!f.calls.includes('write:16'));
+});
+
+for (const [name, code, prepareReplies] of [
+  ['missing PREPARED', 'timeout', ({ storage, chunks }) => chunks.forEach(storage)],
+  ['cancelled wait', 'operation_cancelled', ({ storage, chunks, controller }) => {
+    chunks.forEach(storage);
+    setImmediate(() => controller.abort());
+  }],
+  ['shared queue overflow', 'payload_too_large', ({ storage, chunks, control, prepared }) => {
+    for (let i = 0; i < 32; i++) storage(chunks[0]);
+    setImmediate(() => control(prepared));
+  }],
+  ['duplicate PREPARED', 'unexpected_event', ({ storage, chunks, control, prepared }) => {
+    storage(chunks[0]); control(prepared); control(prepared); chunks.slice(1).forEach(storage);
+  }],
+  ['duplicate PREPARED after all chunks', 'unexpected_event', ({ storage, chunks, control, prepared }) => {
+    chunks.forEach(storage); control(prepared); control(prepared);
+  }],
+  ['stale manifest session', 'invalid_input', ({ storage, chunks, control, prepared }) => {
+    chunks[0][4] ^= 1; chunks.forEach(storage); control(prepared);
+  }],
+  ['plaintext PREPARED on storage', 'unexpected_event', ({ storage, prepared, chunks }) => {
+    storage(prepared); chunks.forEach(storage);
+  }],
+  ['out-of-order offsets', 'integrity_failed', ({ storage, chunks, control, prepared }) => {
+    storage(chunks[1]); control(prepared); storage(chunks[0]);
+  }],
+  ['changed manifest bytes', 'integrity_failed', ({ storage, chunks, control, prepared }) => {
+    chunks[0][52] ^= 1; chunks.forEach(storage); control(prepared);
+  }],
+  ['wrong PREPARED owner', 'integrity_failed', ({ storage, chunks, control, prepared }) => {
+    prepared[48] ^= 1; chunks.forEach(storage); control(prepared);
+  }],
+]) test(`local WiFi early manifest rejects ${name} before OPEN`, native, async () => {
+  const f = fixture({ prepareReplies, closeTimeout: name === 'missing PREPARED' ? 50 : 1000 });
+  await f.host.preflight(f.context);
+  try {
+    await assert.rejects(f.host.run(f.context, Array(32).fill(4)), { code });
+  } finally { await f.host.close(); }
+  assert.ok(!f.calls.includes('write:16'));
+  assert.equal(f.calls.filter(x => x === 'write:18').length, 1);
+  assert.equal(f.calls.filter(x => x === 'unsubscribe').length, 2);
+});
+
 test('bad HTTP and journal readback cannot emit FINISH; source is retained',native,async()=>{
   for(const config of [{httpStatus:206},{badReadback:true},{failJoin:true}]){
     const f=fixture(config);await f.host.preflight(f.context);await assert.rejects(f.host.run(f.context,Array(32).fill(4)));

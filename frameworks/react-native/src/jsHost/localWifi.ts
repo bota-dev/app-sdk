@@ -61,7 +61,7 @@ export class JsLocalWifiTransfer {
   private readonly request: Record<string, JsValue>;
   private readonly controller = new AbortController();
   private readonly subscriptions: JsHostSubscription[] = [];
-  private readonly queue: Uint8Array[] = [];
+  private readonly queue: { kind: JsValue; frame: Uint8Array }[] = [];
   private wake: (() => void) | undefined;
   private failure: unknown;
   private receiverId: number | undefined;
@@ -133,7 +133,7 @@ export class JsLocalWifiTransfer {
         this.rpc('Free', { id: this.receiverId }); this.receiverId = undefined;
       }
       this.retireControl();
-      for (const frame of this.queue) frame.fill(0);
+      for (const { frame } of this.queue) frame.fill(0);
       this.queue.length = 0;
       if (failure) throw failure;
     })();
@@ -149,6 +149,7 @@ export class JsLocalWifiTransfer {
     // LINK_CLOSE is acknowledged on the same monitor after the transfer signal aborts.
     const controlMonitor = new AbortController();
     const controlContext = { ...context, signal: controlMonitor.signal };
+    let preparing = false;
     const accept = (characteristic: string, value: unknown) => {
       if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.controlFinished) return;
       let frame: Uint8Array | undefined;
@@ -164,11 +165,17 @@ export class JsLocalWifiTransfer {
           if (characteristic === 'CHAR_RECORDING_TRANSFER_V2') this.options.onTransferEvent(frame);
           return;
         }
-        this.queue.push(frame.slice()); this.wake?.();
+        const kind = this.rpc('Event', { bytes: Array.from(frame), session_id: this.request.transport_session_id! });
+        const storage = characteristic === 'CHAR_RECORDING_TRANSFER_V2';
+        const prepareReply = kind === 'prepared' || kind === 'manifest';
+        if ((kind === 'manifest') !== storage || prepareReply !== preparing) {
+          throw new BotaJsHostError('unexpected_event', context.operation);
+        }
+        this.queue.push({ kind, frame: frame.slice() }); this.wake?.();
       } catch (error) { this.failure ??= error; this.cancel(); }
       finally { frame?.fill(0); }
     };
-    const onError = (error: unknown) => { this.failure = error; this.cancel(); };
+    const onError = (error: unknown) => { this.failure ??= error; this.cancel(); };
     const abortSetup = () => controlMonitor.abort();
     context.signal.addEventListener('abort', abortSetup, { once: true });
     try {
@@ -202,9 +209,12 @@ export class JsLocalWifiTransfer {
       if (result.state !== 0) throw new BotaJsHostError('protocol_rejected', context.operation);
     } finally { keyProof.fill(0); }
     this.controlAttempted = true;
-    await this.write(bytes(created.frame), context);
+    await this.write(bytes(created.frame), context, () => { preparing = true; });
     this.rpc('Prepared', { id: this.receiverId, bytes: Array.from(await this.next('prepared', context)) });
     while (this.rpc('Manifest', { id: this.receiverId, bytes: Array.from(await this.next('manifest', context)) }) !== true) { /* bounded by Rust */ }
+    preparing = false;
+    // A second PREPARED or extra chunk can already be behind the entire manifest.
+    if (this.queue.length) throw new BotaJsHostError('unexpected_event', context.operation);
     const journal = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
     const saved = journal === null ? null : obj(journal);
     if (saved && (saved.scope !== this.options.sink.scope || saved.sinkId !== this.options.sink.id)) {
@@ -359,14 +369,15 @@ export class JsLocalWifiTransfer {
   private async next(kind: string, context: JsHostContext, deadline = Date.now() + number(this.metadata.operationTimeoutMs)): Promise<Uint8Array> {
     for (;;) {
       this.check(context);
-      const frame = this.queue.shift();
-      if (frame) {
-        try {
-          if (this.rpc('Event', { bytes: Array.from(frame), session_id: this.request.transport_session_id! }) !== kind) {
-            throw new BotaJsHostError('unexpected_event', context.operation);
-          }
-          return frame;
-        } catch (error) { frame.fill(0); throw error; }
+      // The storage and control monitors can deliver the same PREPARE's replies
+      // in either order. Leave manifest chunks in the bounded FIFO until Rust
+      // accepts PREPARED. Never skip another control event or extend the deadline.
+      const index = kind === 'prepared' ? this.queue.findIndex(entry => entry.kind !== 'manifest') : 0;
+      const entry = this.queue[index];
+      if (entry) {
+        if (entry.kind !== kind) throw new BotaJsHostError('unexpected_event', context.operation);
+        this.queue.splice(index, 1);
+        return entry.frame;
       }
       if (Date.now() >= deadline) throw new BotaJsHostError('timeout', context.operation);
       await new Promise<void>(resolve => {
@@ -379,10 +390,18 @@ export class JsLocalWifiTransfer {
     const service = characteristic === 'CHAR_RECORDING_TRANSFER_V2' ? 'SERVICE_BOTA_STORAGE' : 'SERVICE_BOTA_LOCAL_WIFI';
     return { peripheralId: this.options.peripheralId, serviceUuid: String(this.metadata[service]), characteristicUuid: String(this.metadata[characteristic]) };
   }
-  private async write(frame: Uint8Array, context: JsHostContext): Promise<void> {
+  private async write(frame: Uint8Array, context: JsHostContext, onSubmit?: () => void): Promise<void> {
     let wire: Uint8Array | undefined;
-    try { wire = this.seal(frame); await this.step(context, () => this.options.gatt(context, () => this.options.ports.ble.write(this.address('CHAR_LOCAL_WIFI_CONTROL'), wire!, true, context))); }
-    finally { frame.fill(0); wire?.fill(0); }
+    try {
+      wire = this.seal(frame);
+      await this.step(context, () => this.options.gatt(context, () => {
+        onSubmit?.();
+        return this.options.ports.ble.write(this.address('CHAR_LOCAL_WIFI_CONTROL'), wire!, true, context);
+      }));
+    } catch (error) {
+      // Rejecting a notification can cancel the still-pending GATT write.
+      throw this.failure ?? error;
+    } finally { frame.fill(0); wire?.fill(0); }
   }
   private seal(frame: Uint8Array): Uint8Array {
     if (this.controlId === undefined) throw new BotaJsHostError('unsupported_capability', 'TransferRecording');
