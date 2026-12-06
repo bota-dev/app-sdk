@@ -537,7 +537,9 @@ export class BotaJsHostExecutor {
               detail === 'device rejected firmware upload or failed storage write' ? 'start_rejected' : 'other',
           }, original);
           const error = record(this.core.codec('normalizeWorkflowError', { error: original }));
-          owner.failure = new BotaJsHostError(string(error.code), string(error.operation), error.retryable === true,
+          const code = owner.operation === 'TransferRecording' && error.code === 'feature_unavailable' && detail === 'local_wifi_disabled'
+            ? 'local_wifi_disabled' : string(error.code);
+          owner.failure = new BotaJsHostError(code, string(error.operation), error.retryable === true,
             typeof error.protocolStatus === 'number' ? error.protocolStatus : undefined,
             restartRequired ? 'firmware_restart_required' :
               confirmationTimeout ? 'firmware_version_confirmation_timeout' : typeof error.reason === 'string' ? error.reason : undefined,

@@ -529,6 +529,12 @@ The JS host accepts manifest chunks that arrive on the storage monitor before
 the matching PREPARED control notification. It still requires authenticated
 PREPARED and a verified manifest before opening the hotspot.
 
+When an Android transfer needs the hotspot and phone Wi-Fi is off, the
+rebuilt native module and JS host report `local_wifi_disabled`. Prompt the
+user to enable Wi-Fi and retry the same recording. The SDK leaves the switch
+under user control. Receipt recovery can still use a verified complete file
+without joining the hotspot.
+
 Android hosts that stop transfers on a background event should track
 `onSystemNetworkChooserChange(pending)` in the options passed to
 `createNativeLocalWifiPort`. While a join is pending, the system Wi-Fi dialog

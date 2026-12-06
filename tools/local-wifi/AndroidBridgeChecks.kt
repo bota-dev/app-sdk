@@ -1,5 +1,7 @@
 package dev.bota.sdk.reactnative.localwifi
 
+import android.net.wifi.WifiManager
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -8,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.withLock
 
 fun main() {
+    checkPhoneWifiAdmission()
     // Exercise both orderings of Android's Wi-Fi availability and Activity-resume callbacks.
     for (resumeBeforeNetwork in listOf(true, false)) {
         val entry = pendingJoin()
@@ -50,6 +53,28 @@ fun main() {
     val preJoin = BotaLocalWifiTransportModule.Entry("pre-join")
     check(preJoin.retire(keepPendingJoin = true))
     println("Android picker pause, resume, stop, and expired-join checks passed")
+}
+
+private fun checkPhoneWifiAdmission() {
+    for (state in listOf(WifiManager.WIFI_STATE_DISABLED, WifiManager.WIFI_STATE_DISABLING)) {
+        check(runCatching { checkPhoneWifi(state) }.exceptionOrNull() is PhoneWifiDisabled)
+    }
+    val unavailable = CompletableFuture<Unit>().apply { completeExceptionally(IllegalStateException()) }
+    for (state in listOf(WifiManager.WIFI_STATE_ENABLED, WifiManager.WIFI_STATE_ENABLING,
+        WifiManager.WIFI_STATE_UNKNOWN, null)) {
+        checkPhoneWifi(state)
+        check(runCatching { awaitWifiNetwork(unavailable, 1) { state } }.exceptionOrNull() is ExecutionException)
+    }
+
+    // An unavailable callback alone is ambiguous. Only a fresh reading can confirm a toggle during join.
+    checkPhoneWifi(WifiManager.WIFI_STATE_ENABLED)
+    check(runCatching {
+        awaitWifiNetwork(unavailable, 1) { WifiManager.WIFI_STATE_DISABLED }
+    }.exceptionOrNull() is PhoneWifiDisabled)
+    val cancelled = CompletableFuture<Unit>().apply { cancel(false) }
+    check(runCatching { awaitWifiNetwork(cancelled, 1) { error("cancelled") } }.exceptionOrNull() is CancellationException)
+    awaitWifiNetwork(CompletableFuture.completedFuture(Unit), 1) { error("joined") }
+    println("Android phone Wi-Fi preflight, unavailable, cancellation and retry checks passed")
 }
 
 private fun pendingJoin() = BotaLocalWifiTransportModule.Entry("pending").apply {

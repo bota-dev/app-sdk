@@ -336,21 +336,51 @@ test('CLOSE timeout cancels and joins a submitted BLE write while the phone leas
   }
 });
 
-for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`existing ${publicEntry === 'ble-handoff' ? 'public SDK switching from BLE' : publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
+for (const [entry, label] of [
+  [false, 'Rust workflow'], [true, 'public SDK entry'],
+  ['native-bridge', 'public SDK with native OS bridge'], ['ble-handoff', 'public SDK switching from BLE'],
+]) {
+  test(`existing ${label} keeps cloud reconciliation and receipt as the only CONFIRM gate`, native, () => exerciseUpload(entry));
+}
+
+for (const [stage, expected] of [
+  ['admission', 'rejects before cloud preparation and permits manual retry'],
+  ['prepare', 'reports a switch turned off after admission'],
+  ['join', 'preserves the switch error through CLOSE and native cleanup'],
+  ['complete', 'finishes a cached WiFi transfer with the radio off'],
+  ['complete-via-ble', 'delivers a published WiFi receipt on BLE retry with the radio off'],
+]) {
+  test(`public SDK ${expected}`, native, () => exerciseUpload('native-bridge', stage));
+}
+
+async function exerciseUpload(publicEntry, disabledAt) {
   const switching = publicEntry === 'ble-handoff';
-  const f=switching ? fromBle(150) : fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
+  const viaBle = disabledAt === 'complete-via-ble';
+  const complete = disabledAt === 'complete' || viaBle;
+  const f = switching ? fromBle(150) : fixture({ initialFile: complete ? Buffer.alloc(330,9) : undefined });
+  const {request,core:rust,sink,ports} = f.options;
+  const disabled = () => { throw Object.assign(new Error('private native detail'), {code:'local_wifi_disabled'}); };
+  let preflights = 0;
   if (publicEntry === 'native-bridge') {
     const { createNativeLocalWifiPort } = loadSource('nativeLocalWifi.ts');
     const source = ports.localWifi;
     let lease, reader;
     ports.localWifi = createNativeLocalWifiPort({
-      async preflight() {}, async createLease() { f.calls.push('native-create'); return 'native-lease'; },
-      async join(id,json) { assert.equal(id,'native-lease'); const input=JSON.parse(json); lease=await source.join({password:Buffer.from(input.password)},f.context); },
+      async preflight() {
+        preflights++;
+        if (complete || (disabledAt === 'admission' && preflights === 1) || (disabledAt === 'prepare' && preflights === 2)) disabled();
+      },
+      async createLease() { f.calls.push('native-create'); return 'native-lease'; },
+      async join(id,json) {
+        if (disabledAt === 'join') disabled();
+        assert.equal(id,'native-lease');
+        lease=await source.join({password:Buffer.from(JSON.parse(json).password)},f.context);
+      },
       async open(id,json) { assert.equal(id,'native-lease'); reader=await lease.open(JSON.parse(json),f.context); const r=reader.response;
         return JSON.stringify({status:r.status,headers:{'content-length':r.content_length,etag:r.etag,...(r.content_range?{'content-range':r.content_range}:{})}}); },
       async read(id,max) { assert.equal(id,'native-lease'); const bytes=await reader.read(max,f.context); return bytes===null?null:Buffer.from(bytes).toString('base64'); },
       async closeReader(id) { assert.equal(id,'native-lease'); await reader?.close(); },
-      async closeLease(id) { assert.equal(id,'native-lease'); await lease?.close(); },
+      async closeLease(id) { assert.equal(id,'native-lease'); f.calls.push('native-close'); await lease?.close(); },
     }, { assertOwner: () => source.preflight() });
   }
   const metadata=rust.codec('protocolMetadata',{}), listeners=new Map(), realWrite=ports.ble.write, realRead=ports.ble.read, realSubscribe=ports.ble.subscribe;
@@ -438,6 +468,7 @@ for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`e
     assert.equal(admitted,false);
     assert.deepEqual(f.saved.get(key),invalid);
     f.saved.delete(key);
+    preflights = 0;
     if (switching) {
       const checkpoint = f.options.savedTransfer.checkpoint;
       f.saved.delete(bleKey);
@@ -446,12 +477,37 @@ for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`e
     }
     retainedBleKey=key+'-different-recording';
     f.saved.set(retainedBleKey,{sentinel:'BLE checkpoint must remain untouched'});
-    await sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
-      assert.equal(context.capability.localWifiRawValueHex,'020210001f0000000300b900b600b600');
+    if (complete) {
+      const first = fixture();
+      await runTransfer(first);
+      f.saved.set(key+'/local-wifi', { ...first.saved.get(wifiKey), sinkId:identity.sinkId });
+      material.transfer = {transport:'local_wifi', published:true};
+    }
+    let profiles = 0;
+    const sync = () => sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
+      profiles++;
+      assert.equal(context.capability.localWifiRawValueHex,viaBle ? undefined : '020210001f0000000300b900b600b600');
       assert.equal(context.checkpoint,undefined);
       return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:request.owner_revision,securityPolicy:'v2_preferred',
         materialRegistrationId:adapter.registerMaterial(context.operationId,material)};
-    },undefined,{transport:'local_wifi'});
+    },undefined,{transport:viaBle ? 'ble' : 'local_wifi'});
+    if (disabledAt && !complete) {
+      await assert.rejects(sync(), error => error.code === 'local_wifi_disabled' && error.retryable === false &&
+        !error.message.includes('private native detail'));
+      assert.equal(profiles, disabledAt === 'admission' ? 0 : 1);
+      assert.equal(f.calls.includes('write:16'), disabledAt === 'join');
+      assert.equal(f.calls.includes('write:18'), disabledAt === 'join');
+      assert.equal(f.calls.includes('native-close'), disabledAt === 'join');
+      assert.ok(!f.calls.includes('confirm') && !f.calls.includes('get'));
+      if (disabledAt !== 'admission') {
+        assert.equal(listeners.size,0);
+        await adapter.destroy();
+        return;
+      }
+      // The phone radio is now on. Retry the same recording on the same SDK.
+    }
+    await sync();
+    if (complete) assert.ok(preflights > 0 && !f.calls.includes('write:16') && !f.calls.includes('native-create'));
     if (switching) assert.ok(f.calls.includes('range:150'));
     destroy=()=>adapter.destroy();
   } else {
@@ -469,7 +525,7 @@ for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`e
   if (retainedBleKey) assert.deepEqual(f.saved.get(retainedBleKey),{sentinel:'BLE checkpoint must remain untouched'});
   assert.equal([...f.saved.keys()].filter(key=>key.startsWith('encrypted-upload-v2/') && key!==retainedBleKey).length,0);
   assert.equal(listeners.size,0);await destroy();
-});
+}
 
 test('partial download resumes its exact Range and lost FINISH retries without a second GET',native,async()=>{
   for (const config of [{badReadback:true},{loseFinish:true}]) {
