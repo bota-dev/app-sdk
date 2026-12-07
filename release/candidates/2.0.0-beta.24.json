@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "sdkFamily": "bota-app-sdk",
   "sdkVersion": "2.0.0-beta.24",
-  "sourceRevision": "910abc7c95a2cc3379cfca7a9590b48559c20af9",
+  "sourceRevision": "f978ce16c6ec20424aa7c2019d72dede8e4f53a2",
   "protocolFixtureDigest": "e3803e1e7774b9a7513d1c8059a7ea6ee30bf37d91a8b6662bf2f6fb06dd9639",
   "firmwareCompatibility": {
     "minimum": "1.0.17",
@@ -16,7 +16,7 @@
       "name": "BotaDeviceSDKCore.xcframework.zip",
       "ecosystem": "swiftpm",
       "version": "2.0.0-beta.24",
-      "checksumSha256": "a5795433475e300fc0b450e5d1e40d6237860f99959deb888fe1d28b9d5aaa0a",
+      "checksumSha256": "c0f42dc8679eea75de244fd71dbdf68fe2629a0ef13b429da3fcddd5734a4a42",
       "capabilities": [
         "connection_settings",
         "device_logs",
@@ -40,7 +40,7 @@
       "name": "bota-app-sdk-2.0.0-beta.24.aar",
       "ecosystem": "maven",
       "version": "2.0.0-beta.24",
-      "checksumSha256": "4d93125a8f978bbad0260b73f62c98d458e6b51b8fe08afdac329b12eb7c214d",
+      "checksumSha256": "7626246457aed75896e4c7c24a00358d308db8138711d9964544265821ad51d4",
       "capabilities": [
         "android_device_sdk"
       ]
@@ -54,7 +54,7 @@
       "version": "2.0.0-beta.24",
       "packageIdentifier": "@bota.dev/react-native-app-sdk",
       "name": "bota.dev-react-native-app-sdk-2.0.0-beta.24.tgz",
-      "checksumSha256": "0b6033b678da790fbd73cd08fa7a73e6f74e857f35307cc4e066e43c1ad6ee30"
+      "checksumSha256": "dfa4e023ece8fbac4ee089db15b87c9f7db62b48bd5034e75684d4c1fe1db846"
     },
     {
       "platform": "web",
@@ -65,7 +65,7 @@
       "version": "2.0.0-beta.24",
       "packageIdentifier": "@bota.dev/web-app-sdk",
       "name": "bota.dev-web-app-sdk-2.0.0-beta.24.tgz",
-      "checksumSha256": "f0f18f7734b415eab5a6f276430b7ac1c24ad002ebc706b25a75ab6d565c3fa3"
+      "checksumSha256": "76fdbb297d723907297f938d66a128efaee57a68d0e9a90fc6acfccf06643083"
     },
     {
       "platform": "flutter",
@@ -74,7 +74,7 @@
       "ecosystem": "pub",
       "version": "2.0.0-beta.24",
       "checksumSha256": "c4d258f5ee1bc435cc226791e82895967855ee3cf959dc33345a0dd62fc8db0f",
-      "sourceRevision": "910abc7c95a2cc3379cfca7a9590b48559c20af9",
+      "sourceRevision": "f978ce16c6ec20424aa7c2019d72dede8e4f53a2",
       "normalizedArchiveSha256": "81cf619b2059eb9d2541b619f10a09375b3110d827f48be4a98bccebd0565d47",
       "generator": {
         "name": "pigeon",
