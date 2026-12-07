@@ -1,3 +1,4 @@
+import type { BleMonitor } from './bleDiagnostics';
 import type {
   BotaJsHostPorts, CoreCapability, GattAddress, JsEffectContext, JsEffectHandler,
   JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, JsWorkflowResult,
@@ -130,7 +131,7 @@ export class BotaJsHostExecutor {
     }
   };
 
-  constructor(core: RawJsCoreFactory, ports: BotaJsHostPorts) {
+  constructor(core: RawJsCoreFactory, ports: BotaJsHostPorts, private readonly diagnostics?: BleMonitor) {
     if (!ports.persistence.namespace.trim()) throw new BotaJsHostError('invalid_scope', 'Configure');
     this.core = core;
     this.ports = ports;
@@ -275,11 +276,16 @@ export class BotaJsHostExecutor {
   /** All active GATT effects and direct controls use this same ordered queue. */
   async gatt<T>(context: JsHostContext, body: () => Promise<T>): Promise<T> {
     this.check(context);
+    const ticket = this.diagnostics?.enqueue(context);
     const pending = this.gattTail.then(async () => {
+      if (ticket) this.diagnostics!.enter(ticket, context);
       this.check(context);
       return body();
     });
-    this.gattTail = pending.then(() => undefined, () => undefined);
+    this.gattTail = ticket ? pending.then(
+      value => this.diagnostics!.settle(ticket, context, value),
+      error => this.diagnostics!.failed(ticket, context, error),
+    ) : pending.then(() => undefined, () => undefined);
     try { return await pending; }
     catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'cleanup_incomplete') {
@@ -1008,6 +1014,7 @@ export class BotaJsHostExecutor {
     owner.bleSubscriptions.clear();
     owner.removeExternalAbort?.();
     owner.finished = true;
+    this.diagnostics?.finish(owner.generation);
     // Ownership is retained after uncertain cleanup; only final destruction may proceed.
     if (!owner.cleanupFailure && this.active === owner) this.active = undefined;
     const result = { notifications: owner.notifications };

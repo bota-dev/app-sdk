@@ -1,4 +1,5 @@
 import type { RecordingActivity } from '../recordingActivity';
+import type { RecordingTiming } from './recordingTiming';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { BotaDeviceSDKClient, BotaDeviceSDKControlClient } from '../client';
 import type { ConnectedDevice } from '../models/Device';
@@ -8,17 +9,17 @@ export type TransitionReceipt = { success: boolean; error?: string; rejectedGran
 
 export interface OwnedCommandControls {
   nonce(check?: () => void): Promise<string | null>;
-  record(action: 'start' | 'stop', grant: string): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
+  record(action: 'start' | 'stop', grant: string, timing?: RecordingTiming): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
   // Only available while holding the generated runtime's exclusive GATT lease.
   transitions?: {
     activity(): Promise<RecordingActivity | null>;
-    send(action: 'pause' | 'resume', grant: string, check: () => void): Promise<TransitionReceipt>;
+    send(action: 'pause' | 'resume', grant: string, check: () => void, timing?: RecordingTiming): Promise<TransitionReceipt>;
   };
   relay(envelope: CloudCommandEnvelope): Promise<void>;
 }
 
 export type GrantControlLease = <T>(device: ConnectedDevice, attempt: AuthorizationAttempt,
-  work: (controls: OwnedCommandControls) => Promise<T>) => Promise<T>;
+  work: (controls: OwnedCommandControls) => Promise<T>, recordingTraceId?: string) => Promise<T>;
 
 // Only the generated JS host can reserve the complete low-level GATT lease.
 export const grantControlLeases = new WeakMap<BotaDeviceSDKClient, GrantControlLease>();

@@ -1,4 +1,5 @@
 import type { RecordingActivity, RecordingActivityListener } from '../recordingActivity';
+import { timed, type RecordingTiming } from '../managers/recordingTiming';
 import type { NativeConnectedDevice } from '../specs/NativeBotaDeviceSDK';
 import { normalizeConnectedDeviceType } from '../deviceModel';
 import { JsUploadContextExchange } from './encryptedUploadV2';
@@ -101,7 +102,7 @@ export class JsDeviceControls {
   }
 
   /** Run within the executor's direct lease so workflows share the same owner. */
-  execute(operation: string, args: readonly unknown[], context: JsHostContext): Promise<unknown> {
+  execute(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming): Promise<unknown> {
     if (this.ownershipUncertain) return Promise.reject(this.poisonedError);
     if (this.closed) return Promise.reject(controlError('cancelled', operation));
     const controller = new AbortController();
@@ -113,7 +114,7 @@ export class JsDeviceControls {
     const task = this.tail.catch(() => undefined).then(async () => {
       if (this.ownershipUncertain) throw this.poisonedError;
       throwIfAborted(local);
-      return this.perform(operation, args, local);
+      return this.perform(operation, args, local, timing);
     });
     this.tail = task;
     return task.finally(() => {
@@ -169,7 +170,7 @@ export class JsDeviceControls {
     return this.closePromise;
   }
 
-  private async perform(operation: string, args: readonly unknown[], context: JsHostContext): Promise<unknown> {
+  private async perform(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming): Promise<unknown> {
     if (['readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration'].includes(operation)) {
       throw controlError('unsupported_capability', operation);
     }
@@ -286,10 +287,10 @@ export class JsDeviceControls {
       case 'requestPauseRecording':
       case 'requestResumeRecording':
         return this.recordingControl(operation === 'requestPauseRecording' ? 'pause' : 'resume', args[1], connection, context,
-          args[2] as (() => void) | undefined);
+          timing, args[2] as (() => void) | undefined);
       case 'requestStartRecording':
       case 'requestStopRecording':
-        return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context);
+        return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context, timing);
       case 'configureSecureWiFi':
       case 'configureWiFi':
         return this.configureWiFi(json(args[1]), json(args[2]), json(args[3]), connection, context);
@@ -382,11 +383,12 @@ export class JsDeviceControls {
   }
 
   private async writeBytes(value: Uint8Array, service: string, characteristic: string,
-    connection: JsControlConnection, context: JsHostContext, beforeWrite?: () => void): Promise<void> {
+    connection: JsControlConnection, context: JsHostContext, beforeWrite?: () => void, timing?: RecordingTiming): Promise<void> {
     try {
       await this.step(connection, context, () => {
         beforeWrite?.();
-        return this.options.ports.ble.write(this.address(service, characteristic, connection), value, true, context);
+        const write = () => this.options.ports.ble.write(this.address(service, characteristic, connection), value, true, context);
+        return timed(timing, characteristic === 'CHAR_RECORDING_CONTROL' ? 'opcode_write' : 'grant_write', write);
       });
     } finally { value.fill(0); }
   }
@@ -444,7 +446,7 @@ export class JsDeviceControls {
   }
 
   private async recordingControl(action: 'start' | 'stop' | 'pause' | 'resume', grant: unknown,
-    connection: JsControlConnection, context: JsHostContext, check?: () => void): Promise<JsValue> {
+    connection: JsControlConnection, context: JsHostContext, timing?: RecordingTiming, check?: () => void): Promise<JsValue> {
     const encodedGrant = bytes(this.codec('encodeGrant', { grantBlob: json(grant), capacity: this.capacity(connection) }));
     const command = bytes(this.codec('encodeRecordingControlCommand', { action }));
     const transition = action === 'pause' || action === 'resume';
@@ -460,15 +462,17 @@ export class JsDeviceControls {
           }
           return result;
         },
-        async beginResults => {
-          await this.writeBytes(encodedGrant, 'SERVICE_BOTA_CONTROL', 'CHAR_DEVICE_COMMAND', connection, context, check);
-          if (action === 'stop') await this.delay(this.numberMetadata('recordingStopDelayMs'), context);
+        async (beginResults, dispatched) => {
+          await this.writeBytes(encodedGrant, 'SERVICE_BOTA_CONTROL', 'CHAR_DEVICE_COMMAND', connection, context, check, timing);
+          if (action === 'stop') await timed(timing, 'stop_delay', () => this.delay(this.numberMetadata('recordingStopDelayMs'), context));
           // Keep the existing Start/Stop admission point. For transitions, accept
           // receipts only once the binding check passes inside the actual GATT turn.
           if (!transition) beginResults();
-          await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context,
-            transition ? () => { check?.(); beginResults(); } : undefined);
-        });
+          await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context, () => {
+            if (transition) { check?.(); beginResults(); }
+            dispatched();
+          }, timing);
+        }, undefined, timing);
     } finally { encodedGrant.fill(0); command.fill(0); }
   }
 
@@ -568,30 +572,44 @@ export class JsDeviceControls {
   }
 
   private async withResult(service: string, characteristic: string, connection: JsControlConnection,
-    context: JsHostContext, decode: (value: JsGattValue) => JsValue | null, command: (beginResults: () => void) => Promise<void>, timeoutMs = this.numberMetadata('operationTimeoutMs')): Promise<JsValue> {
+    context: JsHostContext, decode: (value: JsGattValue) => JsValue | null,
+    command: (beginResults: () => void, dispatched: () => void) => Promise<void>,
+    timeoutMs = this.numberMetadata('operationTimeoutMs'), timing?: RecordingTiming): Promise<JsValue> {
     let accepting = false;
+    const receipt = timing?.receipt();
     let resolve!: (value: JsValue) => void;
     let reject!: (error: unknown) => void;
-    const result = new Promise<JsValue>((yes, no) => { resolve = yes; reject = no; });
+    const result = new Promise<JsValue>((yes, no) => {
+      resolve = yes;
+      reject = receipt ? error => { receipt.failed(error); no(error); } : no;
+    });
     // A synchronous callback may fail before a submitted command has settled.
     void result.catch(() => undefined);
     // Subscribe may synchronously deliver a stale snapshot. Ignore until command starts.
     this.requireOwner(connection, context);
-    const subscription = await this.options.gatt(context, () => this.subscribeControl(service, characteristic, connection, value => {
+    const onValue = (value: JsGattValue) => {
       if (!accepting) return;
       try {
         this.requireOwner(connection, context);
         const decoded = decode(value);
-        if (decoded !== null) resolve(decoded);
+        if (decoded !== null) {
+          receipt?.received(decoded);
+          resolve(decoded);
+        }
       } catch (error) { reject(error); }
-    }, context, reject));
+    };
+    const subscription = await timed(timing, 'subscribe', () => this.options.gatt(context, () =>
+      this.subscribeControl(service, characteristic, connection, onValue, context, reject)));
     try {
       this.requireOwner(connection, context);
-      await command(() => { accepting = true; });
-      return await waitResult(result, timeoutMs, context);
+      await command(() => { accepting = true; }, () => receipt?.dispatched());
+      return await timed(timing, 'receipt_wait', () => waitResult(result, timeoutMs, context));
+    } catch (error) {
+      receipt?.failed(error);
+      throw error;
     } finally {
       accepting = false;
-      await this.removeSubscription(subscription, context);
+      await timed(timing, 'unsubscribe', () => this.removeSubscription(subscription, context));
     }
   }
 
