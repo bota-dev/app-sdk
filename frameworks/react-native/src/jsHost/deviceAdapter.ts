@@ -1,4 +1,4 @@
-import type { RecordingActivitySubscription } from '../recordingActivity';
+import type { RecordingActivity, RecordingActivitySubscription } from '../recordingActivity';
 import type { GrantControlLease, OwnedCommandControls } from '../managers/connectionAuthorization';
 import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
@@ -445,6 +445,11 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
             nonce: () => owner.execute('readAuthNonce', [physical], context) as Promise<string | null>,
             record: (action, grant) => owner.execute(action === 'start' ? 'requestStartRecording' : 'requestStopRecording',
               [physical, grant], context) as ReturnType<OwnedCommandControls['record']>,
+            transitions: {
+              activity: () => owner.execute('readRecordingActivity', [physical], context) as Promise<RecordingActivity | null>,
+              send: (action, grant) => owner.execute(action === 'pause' ? 'requestPauseRecording' : 'requestResumeRecording',
+                [physical, grant], context) as ReturnType<OwnedCommandControls['record']>,
+            },
             relay: async envelope => { await owner.execute('deliverCloudCommandEnvelope', [physical, envelope], context); },
           });
         } finally { context.signal.removeEventListener('abort', attempt.cancel); }

@@ -281,6 +281,10 @@ export class JsDeviceControls {
             }, this.numberMetadata('findAckTimeoutMs'));
         } finally { command.fill(0); grant.fill(0); }
       }
+      // Reached only through the manager's compound authorization lease.
+      case 'requestPauseRecording':
+      case 'requestResumeRecording':
+        return this.recordingControl(operation === 'requestPauseRecording' ? 'pause' : 'resume', args[1], connection, context);
       case 'requestStartRecording':
       case 'requestStopRecording':
         return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context);
@@ -431,7 +435,7 @@ export class JsDeviceControls {
     }
   }
 
-  private async recordingControl(action: 'start' | 'stop', grant: unknown,
+  private async recordingControl(action: 'start' | 'stop' | 'pause' | 'resume', grant: unknown,
     connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
     const encodedGrant = bytes(this.codec('encodeGrant', { grantBlob: json(grant), capacity: this.capacity(connection) }));
     const command = bytes(this.codec('encodeRecordingControlCommand', { action }));
@@ -570,7 +574,7 @@ export class JsDeviceControls {
     }
   }
 
-  // Start/Stop, legacy observers and activity observers all use the same CCC.
+  // Recording commands, legacy observers and activity observers all use the same CCC.
   // Give the physical monitor its own lifetime until the last listener leaves.
   private async subscribeControl(service: string, characteristic: string, connection: JsControlConnection,
     value: RecordingListener['value'], context: JsHostContext, error: RecordingListener['error']): Promise<JsHostSubscription> {

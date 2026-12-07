@@ -2317,6 +2317,144 @@ async function activityFixture(t, mtu = 247) {
   return { ...f, manager, connect, device: await connect(), report, watches };
 }
 
+const liveUuid = '0102030405060708090a0b0c0d0e0f10';
+const rawGrant = Buffer.alloc(171, 0xa5);
+const grant64 = rawGrant.toString('base64');
+const okReceipt = Buffer.from([1, 0, 0, 0, 0, 0]);
+
+async function transitionFixture(t, mtu) {
+  const f = await activityFixture(t, mtu);
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 7));
+  const report = (state, duration, size) => {
+    const value = f.report(state, duration, size);
+    f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0x81;
+    return value;
+  };
+  report(1);
+  const write = f.ports.ble.write;
+  const onControl = notify => {
+    f.ports.ble.write = async (address, ...args) => {
+      await write(address, ...args);
+      const watch = f.watches.at(-1);
+      if (address.characteristicUuid === f.metadata.CHAR_DEVICE_COMMAND) {
+        // Even a well-formed stale failure before the control write is unrelated.
+        watch.notify(Buffer.from([1, 0, 0, 0, 0, 5]));
+      }
+      if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) notify(watch.notify);
+    };
+  };
+  return { ...f, report, onControl,
+    pause: (fetch = async () => grant64) => f.manager.requestPauseRecording(f.device, liveUuid, fetch),
+    resume: (fetch = async () => grant64) => f.manager.requestResumeRecording(f.device, liveUuid, fetch) };
+}
+
+test('manual Pause and Resume use fresh grants, exact one-byte writes and verified activity on the shared monitor', async t => {
+  const f = await transitionFixture(t);
+  const events = [];
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  assert.equal(events.at(-1).pauseSupported, true);
+  for (const [send, opcode, state, duration, expected] of [
+    [f.pause, 0x12, 8, 1600, 'paused'], [f.resume, 0x13, 1, 1601, 'recording'],
+  ]) {
+    f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, opcode));
+    f.onControl(notify => {
+      const snapshot = f.report(state, duration);
+      notify(okReceipt);
+      notify(snapshot);
+    });
+    const result = await send(async (nonce, signal) => {
+      assert.equal(nonce, Buffer.alloc(16, opcode).toString('hex'));
+      assert.equal(signal.aborted, false);
+      return grant64;
+    });
+    assert.deepEqual(result, { success: true, activity: {
+      state: expected, recordingUuid: liveUuid, mediaDurationMs: duration, pauseSupported: true,
+    } });
+    assert.deepEqual(writesBeyondTimeSync(f).slice(-2).map(([, address, bytes]) => [address.characteristicUuid, bytes]), [
+      [f.metadata.CHAR_DEVICE_COMMAND, [...rawGrant]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+    ]);
+    assert.equal(f.watches.length, 1);
+    assert.equal(f.watches[0].removed, 0);
+  }
+  assert.equal(writesBeyondTimeSync(f).length, 4);
+  await watch.remove();
+});
+
+test('manual transitions refuse missing capability, short snapshots, wrong source, stale handles and absent nonce', async t => {
+  const f = await transitionFixture(t);
+  let fetched = 0;
+  const grant = async () => { fetched++; return grant64; };
+  f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0x7f;
+  assert.equal((await f.pause(grant)).error, 'unsupported_capability');
+  f.report(1, 0, 18);
+  assert.equal((await f.pause(grant)).error, 'unsupported_capability');
+  f.report(1);
+  assert.equal((await f.resume(grant)).error, 'invalid_state');
+  assert.equal((await f.manager.requestPauseRecording(f.device, 'ff'.repeat(16), grant)).success, false);
+  assert.equal((await f.manager.requestPauseRecording(f.device, '00'.repeat(16), grant)).success, false);
+  await assert.rejects(f.manager.requestPauseRecording({ ...f.device }, liveUuid, grant));
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16));
+  assert.equal((await f.pause(grant)).error, 'invalid_nonce');
+  assert.equal(fetched, 0);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual transitions recheck the session, capability and paused clock after fetching the grant', async t => {
+  const f = await transitionFixture(t);
+  for (const change of [
+    () => { f.report(1)[17] ^= 1; },
+    () => f.report(8),
+    () => { f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0; },
+  ]) {
+    f.report(1);
+    assert.equal((await f.pause(async () => { change(); return grant64; })).success, false);
+  }
+  f.report(8);
+  assert.equal((await f.resume(async () => { f.report(8, 1900); return grant64; })).success, false);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual transitions ignore snapshot hints and malformed receipts and preserve explicit device rejection', async t => {
+  const f = await transitionFixture(t);
+  f.onControl(notify => {
+    const paused = f.report(8);
+    for (const value of [paused, paused.slice(0, 18), [1], [1, 1, 0, 0, 0, 0]]) notify(Buffer.from(value));
+    notify(Buffer.from([1, 0, 0, 0, 0, 4]));
+    notify(okReceipt);
+  });
+  assert.deepEqual(await f.pause(), { success: false, error: 'invalid_grant' });
+});
+
+test('manual transition success requires the requested state, UUID, capability and monotone duration after the receipt', async t => {
+  const f = await transitionFixture(t);
+  for (const change of [
+    () => f.report(1), () => { f.report(8)[17] ^= 1; }, () => f.report(8, 1200),
+    () => f.report(8, 0, 18), () => { f.report(8); f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0; },
+  ]) {
+    f.report(1);
+    f.onControl(notify => { change(); notify(okReceipt); });
+    assert.deepEqual(await f.pause(), { success: false, error: 'unconfirmed_transition' });
+  }
+});
+
+test('manual transitions never infer success or retry on a missing result, even after a matching notification', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.onControl(notify => notify(f.report(8)));
+  const pending = assert.rejects(f.pause());
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30001);
+  await pending;
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+  assert.equal(f.watches[0].removed, 1);
+});
+
+test('manual transitions fail before writing when the ordinary grant exceeds negotiated capacity', async t => {
+  const f = await transitionFixture(t, 23);
+  await assert.rejects(f.pause());
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
 test('recording activity accepts legacy snapshots and rejects mixed sessions and regressing time', async t => {
   const f = await activityFixture(t);
   const read = () => f.manager.getRecordingActivity(f.device);

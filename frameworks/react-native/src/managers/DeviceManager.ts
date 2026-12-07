@@ -3,7 +3,7 @@ import type { AuthorizationAttempt, OwnedCommandControls } from './connectionAut
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from '../countryConfiguration';
-import type { RecordingActivity, RecordingActivityListener } from '../recordingActivity';
+import type { RecordingActivity, RecordingActivityListener, RecordingTransitionResult } from '../recordingActivity';
 import type { FindBindingProvider } from '../findDevice';
 import type { FindDeviceCapabilities, FindDeviceStatus } from '../findDevice';
 import EventEmitter from 'eventemitter3';
@@ -645,6 +645,18 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.recordingWithGrant(device, grantOrFetcher, 'stop');
   }
 
+  async requestPauseRecording(
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher
+  ): Promise<RecordingTransitionResult> {
+    return this.transitionRecording(device, recordingUuid, fetchGrant, 'pause');
+  }
+
+  async requestResumeRecording(
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher
+  ): Promise<RecordingTransitionResult> {
+    return this.transitionRecording(device, recordingUuid, fetchGrant, 'resume');
+  }
+
   /** Uses fresh reads of both characteristics. A mismatch never falls back to the recording cache. */
   async getRecordingActivity(device: ConnectedDevice): Promise<RecordingActivity | null> {
     if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
@@ -1135,6 +1147,47 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         relay: envelope => controls.deliverCloudCommandEnvelope(connected, envelope),
       });
     }, signal);
+  }
+
+  private async transitionRecording(
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, action: 'pause' | 'resume'
+  ): Promise<RecordingTransitionResult> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    if (!/^[0-9a-f]{32}$/.test(recordingUuid) || /^0+$/.test(recordingUuid)) {
+      return { success: false, error: 'invalid_recording_uuid' };
+    }
+    const source = action === 'pause' ? 'recording' : 'paused';
+    const target = action === 'pause' ? 'paused' : 'recording';
+    const matches = (activity: RecordingActivity | null, state: RecordingActivity['state']):
+      activity is RecordingActivity & { mediaDurationMs: number } =>
+      !!activity?.pauseSupported && activity.mediaDurationMs !== null &&
+      activity.recordingUuid === recordingUuid && activity.state === state;
+    return this.withCommandGrant<RecordingTransitionResult>(device, async (attempt, controls) => {
+      const transitions = controls.transitions;
+      if (!transitions) return { success: false, error: 'unsupported_capability' };
+      const before = await transitions.activity();
+      if (!before?.pauseSupported) return { success: false, error: 'unsupported_capability' };
+      if (!matches(before, source)) return { success: false, error: 'invalid_state' };
+      const nonce = await controls.nonce();
+      if (!nonce || !/^[0-9a-f]{32}$/i.test(nonce) || /^0+$/.test(nonce)) {
+        return { success: false, error: 'invalid_nonce' };
+      }
+      const grant = await attempt.fetch(() => fetchGrant(nonce, attempt.signal));
+      // A physical button may have ended or replaced the session during HTTP.
+      // Firmware must also invalidate its nonce/grant on a session change.
+      const authorized = await transitions.activity();
+      if (!matches(authorized, source) || authorized.mediaDurationMs < before.mediaDurationMs ||
+          (action === 'resume' && authorized.mediaDurationMs !== before.mediaDurationMs)) {
+        return { success: false, error: 'invalid_state' };
+      }
+      const result = await attempt.submit(() => transitions.send(action, grant));
+      if (!result.success) return { success: false, error: result.error ?? 'unknown_error' };
+      const activity = await transitions.activity();
+      if (!matches(activity, target) || activity.mediaDurationMs < authorized.mediaDurationMs) {
+        return { success: false, error: 'unconfirmed_transition' };
+      }
+      return { success: true, activity };
+    });
   }
 
   private recordingWithGrant(

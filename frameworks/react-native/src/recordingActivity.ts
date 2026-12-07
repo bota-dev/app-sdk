@@ -1,12 +1,18 @@
 import type { NativeConnectedDevice } from './specs/NativeBotaDeviceSDK';
 
-/** A fresh, session-matched report. Pause reporting grants no control authority. */
+/** A fresh, session-matched report. Each control still requires its own recording grant. */
 export type RecordingActivity = {
   state: 'idle' | 'recording' | 'paused';
   recordingUuid: string | null;
   /** Null on 18-byte snapshots. Zero is a valid measured duration. */
   mediaDurationMs: number | null;
+  /** Explicit firmware capability on a coherent 22-byte snapshot. */
+  pauseSupported: boolean;
 };
+
+export type RecordingTransitionResult =
+  | { success: true; activity: RecordingActivity; error?: never }
+  | { success: false; error: string; activity?: never };
 
 export type RecordingActivityListener = (activity: RecordingActivity | null) => void;
 export type RecordingActivitySubscription = { remove(): Promise<void> };

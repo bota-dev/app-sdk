@@ -1,3 +1,4 @@
+import type { RecordingActivity } from '../recordingActivity';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { BotaDeviceSDKClient, BotaDeviceSDKControlClient } from '../client';
 import type { ConnectedDevice } from '../models/Device';
@@ -6,6 +7,11 @@ import { DeviceError } from '../utils/errors';
 export interface OwnedCommandControls {
   nonce(): Promise<string | null>;
   record(action: 'start' | 'stop', grant: string): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
+  // Only available while holding the generated runtime's exclusive GATT lease.
+  transitions?: {
+    activity(): Promise<RecordingActivity | null>;
+    send(action: 'pause' | 'resume', grant: string): ReturnType<OwnedCommandControls['record']>;
+  };
   relay(envelope: CloudCommandEnvelope): Promise<void>;
 }
 

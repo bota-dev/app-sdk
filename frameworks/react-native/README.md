@@ -11,10 +11,12 @@ Device acceptance and application delivery remain separate.
 
 The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 from the existing status characteristics. Pass the exact connected handle
-returned by the manager. A result contains only `state` (idle, recording or
-paused), `recordingUuid` (32 lowercase hex digits, null when idle) and
-`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read).
-Keep Stop available while paused. No BLE Pause or Resume command is added.
+returned by the manager. A result contains `state` (idle, recording or
+paused), `recordingUuid` (32 lowercase hex digits, null when idle),
+`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read) and
+`pauseSupported`. Only offer Pause or Resume when the matching active
+session advertises support and has a full 22-byte snapshot. Keep Stop
+available while paused, including on devices that only report pause.
 
 ```ts
 const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
@@ -38,6 +40,28 @@ device status available when duration is unknown. Adapters without these
 optional methods return null. Native platform and Flutter enum updates require
 matching rebuilt native libraries. This combined read API is currently
 implemented by the generated RN runtime.
+
+### Manual Pause and Resume
+
+Pass the same recording grant fetcher as Start or Stop. It receives the
+fresh device nonce and an optional abort signal and returns the ordinary
+Base64 grant. The SDK holds the BLE authorization turn during the callback.
+Keep other BLE operations outside it. Use the UUID the user saw when tapping.
+
+```ts
+if (latest?.pauseSupported && latest.recordingUuid && latest.state === 'recording') {
+  const result = await devices.requestPauseRecording(device, latest.recordingUuid, fetchRecordingGrant)
+  if (result.success) onActivity(result.activity)
+}
+// From the paused state, use requestResumeRecording with the same arguments.
+```
+
+The SDK checks the session before and after grant issuance. A successful
+result includes a fresh matching read after the six-byte device reply.
+Handle `success: false` and its `error`, as well as rejected promises
+for transport, grant or timeout failures. Refresh on the current link to
+reconcile an uncertain outcome. Never automatically resend. Older adapters
+without the compound BLE lease cannot perform these transitions.
 
 ## Generated JavaScript runtime and app OTA updates
 

@@ -251,7 +251,12 @@ test('recording activity brackets paused status with the same live session', () 
   const decode = (before, after = before) => core.codec('matchRecordingActivity', { before, status, after });
   assert.equal(core.codec('decodeDeviceStatus', { bytes: status }).state, 'paused');
   assert.deepEqual(decode(frame), { state: 'paused',
-    recordingUuid: '0102030405060708090a0b0c0d0e0f10', mediaDurationMs: 4660 });
+    recordingUuid: '0102030405060708090a0b0c0d0e0f10', mediaDurationMs: 4660, pauseSupported: false });
+  status[8] = 0x7f;
+  assert.equal(decode(frame).pauseSupported, false);
+  status[8] |= 0x80;
+  assert.equal(decode(frame).pauseSupported, true);
+  assert.equal(decode(frame.slice(0, 18)).pauseSupported, false);
   assert.equal(decode(frame.slice(0, 18)).mediaDurationMs, null);
   assert.equal(decode(frame, [1, 0, 99, ...frame.slice(3)]), null);
   assert.equal(decode(frame, frame.slice(0, 6)), null);
