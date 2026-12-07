@@ -626,6 +626,41 @@ read ID. The shared report decoder ignores ACK/capability frames instead of
 treating them as report completion. See the [complete detail and ABI contract](docs/parity/diagnostics-codec.md)
 and [native integration](docs/parity/native-diagnostics.md).
 
+### Nonfatal fault reasons (unreleased)
+
+[DES-003](https://app.notion.com/p/DES-003-Heartbeat-3defb1290ea080f692e8ca5f307b9ab9)
+uses the existing type and u16LE reason fields. This additive mapping keeps
+META, SIGNATURE and the 176-byte V1 DETAIL layout unchanged:
+
+| Reason | Code | Event type |
+| --- | --- | --- |
+| `storage_read_failed` | 13 | storage |
+| `storage_write_failed` | 14 | storage |
+| `radio_init_failed` | 15 | radio |
+| `security_check_failed` | 16 | security |
+| `abnormal_reset` | 17 | reset |
+| `unknown_storage_fault` | 18 | storage |
+| `unknown_power_fault` | 19 | power |
+| `unknown_radio_fault` | 20 | radio |
+| `unknown_security_fault` | 21 | security |
+
+Codes 1–12 and 255 retain their previous meanings. A supported reason does not
+establish that a particular board collects it. Nonfatal events omit the crash
+report. Runtime mask bit 1 admits `task_stack_remaining_bytes` only when measured
+for the named task; allocated stack size is not a remaining-space measurement.
+`fault_address`, `access_type` and breadcrumb `arg1` have no V1 wire position.
+
+Firmware may retain an acknowledged event locally. Legacy LIST still returns
+only pending events, and ACK still requires exact durable backend acceptance.
+Reading or exporting local history must never generate ACK.
+
+[DES-005](https://app.notion.com/p/DES-005-42ffb1290ea081d8b6a4f3375c425a2c)
+is a separate active-diagnostics review draft. Its proposed transport and
+sessions do not allocate production UUIDs or grant authority to existing
+recording, Find or reset credentials. New GATT registration, proof format,
+DSNP mapping, self-test adapters and an App report flow remain integration work.
+See the [firmware completion checklist](https://github.com/bota-dev/firmware/blob/feat/device-active-diagnostics/docs/device-active-diagnostics.md).
+
 ## Firmware Upload
 
 BLE firmware upload uses legacy STORAGE control `0004/0004`, transfer

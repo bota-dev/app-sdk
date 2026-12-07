@@ -199,3 +199,13 @@ constants freshness, owned-file formatting, and the checked-in header digest.
 The first workspace run caught a forbidden token in a header comment; the
 comment was corrected without changing declarations, and the full suite rerun
 passed. Native facade packaging and hardware validation are separate gates.
+
+## Nonfatal reasons
+
+The shared Rust decoder recognizes DES-003 codes 13–21 in the existing reason
+field. The [firmware interface](../../FIRMWARE_PROTOCOL.md#nonfatal-fault-reasons-unreleased)
+is the authoritative mapping. Legacy frames and report omission remain
+unchanged. Older package versions can label these new codes
+`unknown_cpu_exception`; regenerate the shared JavaScript core and qualify a
+successor package before using this mapping in an App. Active diagnostics and
+local report export are separate from this pending-fault decoder.
