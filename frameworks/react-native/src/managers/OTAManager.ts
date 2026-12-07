@@ -123,19 +123,35 @@ export class OTAManager extends EventEmitter<OTAManagerEvents> {
     });
   }
 
-  async performUpdate(
+  async performUpdate(device: ConnectedDevice, firmware: FirmwareInfo, grantBlob?: string): Promise<void> {
+    return this.performUpdateWithRecovery(device, firmware, grantBlob);
+  }
+
+  async performUpdateWithRecovery(
     device: ConnectedDevice,
     firmware: FirmwareInfo,
-    grantBlob?: string
+    grantBlob?: string | (() => Promise<string>),
+    restartRequested = false
   ): Promise<void> {
     this.assertAlive();
     try {
-      if (grantBlob) await this.deviceManager.writeGrant(device, grantBlob);
+      if (!Number.isSafeInteger(firmware.size) || firmware.size < 1 || firmware.size > 0xffffffff) {
+        throw new Error('Invalid firmware release size');
+      }
+      if (typeof firmware.checksum !== 'string' || !/^[0-9a-f]{64}$/i.test(firmware.checksum)) {
+        throw new Error('Invalid firmware release SHA-256');
+      }
+      if (grantBlob && !this.client.ota.grantsOnTransfer) {
+        await this.deviceManager.writeGrant(device, typeof grantBlob === 'function' ? await grantBlob() : grantBlob);
+      }
       await this.client.ota.updateFirmware(
         device,
         {
           version: firmware.version,
           sizeBytes: firmware.size,
+          sha256: firmware.checksum.toLowerCase(),
+          ...(grantBlob && this.client.ota.grantsOnTransfer ? { grantBlob } : {}),
+          ...(restartRequested ? { restartRequested } : {}),
           crc32: 0,
           url: firmware.url,
         },

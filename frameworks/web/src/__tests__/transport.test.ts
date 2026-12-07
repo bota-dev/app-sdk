@@ -10,6 +10,7 @@ import {
   DEVICE_INFORMATION_SERVICE,
   DEVICE_STATUS_CHARACTERISTIC,
   FOREGROUND_GATT_SERVICES,
+  BOTA_UPLOAD_EXTENSIONS_SERVICE, BOTA_STORAGE_SERVICE, readUploadCapability,
 } from '../gatt.ts'
 import {
   BrowserTransportError,
@@ -993,3 +994,22 @@ function restoreProperty(
     Reflect.deleteProperty(target, property)
   }
 }
+
+test('only discovery absence selects the legacy upload capability', async () => {
+  const reads: string[] = []
+  const legacy = new Uint8Array([1])
+  assert.equal(await readUploadCapability(async service => {
+    reads.push(service)
+    if (service === BOTA_UPLOAD_EXTENSIONS_SERVICE) throw new BrowserTransportError('characteristic_not_found')
+    return legacy
+  }), legacy)
+  assert.deepEqual(reads, [BOTA_UPLOAD_EXTENSIONS_SERVICE, BOTA_STORAGE_SERVICE])
+  for (const code of ['disconnected', 'permission_denied', 'unavailable'] as const) {
+    reads.length = 0
+    await assert.rejects(readUploadCapability(async service => {
+      reads.push(service)
+      throw new BrowserTransportError(code)
+    }))
+    assert.deepEqual(reads, [BOTA_UPLOAD_EXTENSIONS_SERVICE])
+  }
+})

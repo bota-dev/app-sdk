@@ -33,9 +33,9 @@ destination data host-owned
 behind opaque IDs and permits Bluetooth fallback only after a fresh device
 status proves direct-upload ownership is inactive. Firmware update downloads
 into an opaque host blob, streams 500-byte chunks
-with the firmware's eight-packet flow-control window, treats reboot disconnect
-as expected, reuses connection recovery, and verifies the target version after
-reconnect. A transfer retry reuses the host blob but restarts device delivery at
+with the firmware's eight-packet flow-control window, then waits up to five minutes after device verification for a fresh
+serial and target-version readback. It polls a usable link and reconnects on link
+loss or read failure within the same deadline. A transfer retry downloads into the current host blob and restarts device delivery at
 offset zero because current firmware recreates its staging file on every start.
 The host must establish any firmware-required OTA authorization before starting
 this workflow. Device-log streaming subscribes before start, permits

@@ -313,6 +313,26 @@ That legacy path does not substitute for the generated path's OS-port contract.
 
 ## Installed OS ports, API version 1
 
+Hosts may provide optional `ports.onFirmwareDiagnostic(event)` without changing
+the version-1 IO contract. The callback receives bounded firmware evidence before
+exceptions are reduced to numeric core events: original allowlisted error/cause
+types and codes, effect family/kind, checkpoint presence/phase, and the first
+blob's size, offset, requested and returned lengths. Workflow failure categories
+distinguish invalid chunks, blob reads, checkpoint IO and device START rejection;
+protocol status remains numeric, without assigning device-specific meanings.
+
+`attemptId` combines the owner generation and cancellation identity; `requestId`
+identifies the effect. Registration runs under a separate direct owner, so join
+registration/read evidence through `downloadId` and, where the host uses a
+64-character hexadecimal file identity, `fileId`. No file contents, paths,
+scope identities, signed material, URLs, raw messages or stacks are emitted.
+Unknown error names/codes become `unknown`; observer throws and rejected promises
+are isolated. Successful saves are sampled once per phase and successful blob
+metadata/reads at offset zero; failures retain their exact effect boundary.
+No additional IO, retries, checkpoint reset, download or cleanup is authorized
+by diagnostics. This is unpublished SDK source and requires normal consumer
+adoption; it does not establish an installed APK or physical OTA result.
+
 ```ts
 import {
   createBlePlxPort,
@@ -407,13 +427,18 @@ and observes the current exact connection for up to ten attempts, 200 ms apart,
 using Rust-declared bounds. Stale disconnects and MTU observations cannot mutate
 a replacement connection.
 
-October 14 Android acceptance found that BLE PLX `devices()` reads its scan
-cache, where MTU can be null even after a successful 512-byte negotiation.
-The corrected OS adapter obtains capacity through the connected
-`requestMTUForDevice` result with a captured, cancellable transaction. Identity,
-physical-generation and Rust retry bounds remain enforced. The regression
-reproduces beta.17's `invalid_mtu` failure before this source correction; package
-publication and the resumed physical test remain separate gates.
+Android BLE PLX completes the requested MTU exchange before returning from
+`connectToDevice`. During the first MTU observation the secure Android port
+reuses this result if service discovery returned the same peripheral and MTU
+on that physical link. The value must be an integer above the default and at
+most 517. A disconnect or replacement discards it, even for the same OS ID.
+This removes one redundant native request on a matching link. Both serial
+checks, Android bonding and the protected security read still run.
+
+Unconfirmed values, later observations, iOS and the generic port use the
+connected `requestMTUForDevice` transaction with the existing cancellation,
+identity, physical-generation and retry checks. Never infer capacity from the
+Android `devices()` scan cache, which can omit the negotiated MTU.
 
 Optional `readBluetoothState` and `observeBluetoothState` ports expose the OS
 radio and permission state. Generated Rust normalizes those observations for

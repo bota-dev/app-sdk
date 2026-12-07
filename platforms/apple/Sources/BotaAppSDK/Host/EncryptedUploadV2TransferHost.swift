@@ -87,6 +87,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
     private var pumpTask: Task<Void, Never>?
     private var generation: UInt64 = 0
     private var markersRequired = false
+    private var preparedManifestLength = 580
     private var preparedMaterialID: String?
     private var preparedAuthorizationSHA256: Data?
     private var preparedMaterialLease: EncryptedUploadV2MaterialLease?
@@ -410,6 +411,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
         try validateGeneration(operationGeneration)
         preparedMaterialID = materialID
         markersRequired = prepared.authorization.count == 864
+        preparedManifestLength = prepared.manifestLength
         preparedAuthorizationSHA256 = prepared.authorizationSHA256
         preparedMaterialLease = prepared.lease
         let contextProvider = try await services.materialRegistry.contextProvider(id: materialID, lease: prepared.lease)
@@ -687,7 +689,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
             maximumMissingSequences: context.maximumMissingSequences,
             checkpoint: checkpoint,
             mapper: mapper,
-            markersRequired: markersRequired
+            markersRequired: markersRequired, manifestLength: preparedManifestLength
         )
         generation &+= 1
         let startGeneration = generation

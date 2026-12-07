@@ -15,6 +15,33 @@ import org.junit.Test
 
 class EncryptedUploadV2TransferReceiverTest {
     @Test
+    fun receiverRequiresTheAuthorizedLengthOnEveryChunk() {
+        val audio = byteArrayOf(1, 2, 3, 4)
+        for (length in listOf(613, 645, 692)) {
+            val manifest = ByteArray(length) { it.toByte() }
+            fun chunk(total: Int, offset: Int, end: Int) = EncryptedUploadV2TransferPayload.ManifestChunk(
+                EncryptedUploadV2ManifestChunkValue(9u, total.toUShort(), offset.toUShort(), sha(manifest), manifest.copyOfRange(offset, end)),
+            )
+            fun start() = resumedReceiver(audio, 4, manifestLength = length).apply {
+                prepare()
+                resumeAccepted()
+                receive(chunk(length, 0, 300))
+            }
+            val receiver = start()
+            receiver.receive(chunk(length, 300, length))
+            val result = receiver.receive(EncryptedUploadV2TransferPayload.Eof(
+                EncryptedUploadV2EofValue(9u, 0u, 1u, 4u, sha(audio), sha(manifest)),
+            )) as EncryptedUploadV2TransferReceiverEvent.Completed
+            assertEquals(length, result.value.evidence.manifestLength.toInt())
+            assertTrue(manifest.contentEquals(result.value.manifest))
+            val conflicting = start()
+            assertThrows(EncryptedUploadV2TransferReceiverException::class.java) {
+                conflicting.receive(chunk(580, 300, 400))
+            }
+        }
+    }
+
+    @Test
     fun markedTransfersRequireCompleteOrderedAndUntamperedDocuments() {
         val audio = byteArrayOf(1, 2, 3, 4)
         val manifest = ByteArray(580) { 7 }
@@ -125,13 +152,13 @@ class EncryptedUploadV2TransferReceiverTest {
         assertThrows(EncryptedUploadV2TransferReceiverException::class.java) { fresh.resumeAccepted() }
     }
 
-    private fun resumedReceiver(ciphertext: ByteArray, offset: Int, marked: Boolean = false): EncryptedUploadV2TransferReceiver {
+    private fun resumedReceiver(ciphertext: ByteArray, offset: Int, marked: Boolean = false, manifestLength: Int = 580): EncryptedUploadV2TransferReceiver {
         val root = Files.createTempDirectory("bota-v2-resume-sequence")
         val sink = UUID.randomUUID().toString()
         Files.write(root.resolve("$sink.encrypted-upload-v2"), ciphertext)
         return EncryptedUploadV2TransferReceiver(
             root, sink, 9u, ciphertext.size.toULong(), sha(ciphertext), 4u, 2u, 2u,
-            EncryptedUploadV2CheckpointValue(34u, offset.toULong(), sha(ciphertext.copyOf(offset)), 339u), marked,
+            EncryptedUploadV2CheckpointValue(34u, offset.toULong(), sha(ciphertext.copyOf(offset)), 339u), marked, manifestLength,
         )
     }
 

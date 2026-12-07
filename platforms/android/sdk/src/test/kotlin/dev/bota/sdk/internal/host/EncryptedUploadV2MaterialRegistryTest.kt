@@ -18,6 +18,28 @@ import org.junit.Test
 
 internal class EncryptedUploadV2MaterialRegistryTest {
     @Test
+    fun extendedGrantBindsFullDigestAndValidatedManifest() = runTest {
+        val auth = ByteArray(441) { 2 }
+        val manifest = ByteArray(613) { 3 }
+        val registry = EncryptedUploadV2MaterialRegistry { grant, document ->
+            require(grant.contentEquals(auth) && (document == null || document.all { it == 3.toByte() }))
+            613
+        }
+        registry.register("extended", material(authorization = auth))
+        val prepared = registry.preparedMaterial("extended")
+        assertArrayEquals(sha256(auth), prepared.authorizationSha256)
+        assertEquals(613, prepared.manifestLength)
+        registry.submitManifest("extended", prepared.lease, manifest, evidence(manifest))
+        manifest[228]++
+        assertFailsSuspend<EncryptedUploadV2MaterialRegistryException> {
+            registry.shouldUploadCiphertext("extended", prepared.lease, evidence(manifest), manifest)
+        }
+        assertFailsSuspend<EncryptedUploadV2MaterialRegistryException> {
+            registry.stagingRequest("extended", prepared.lease, evidence(ByteArray(580)))
+        }
+    }
+
+    @Test
     fun markedMaterialRequiresDualReceiptAndUsesAudioDigestsForTransferIdentity() = runTest {
         val registry = EncryptedUploadV2MaterialRegistry()
         val auth = ByteArray(864) { 1 }
@@ -180,7 +202,7 @@ internal class EncryptedUploadV2MaterialRegistryTest {
     private fun evidence(manifest: ByteArray) = EncryptedUploadV2TransferEvidence(
         ciphertextLength = 128u,
         ciphertextSha256 = ByteArray(32) { 3 },
-        manifestLength = 580u,
+        manifestLength = manifest.size.toUShort(),
         manifestSha256 = sha256(manifest),
         blockCount = 1u,
     )

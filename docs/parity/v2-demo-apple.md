@@ -230,9 +230,9 @@ No XCFramework build, CI dispatch, publication, or physical-device operation
 was performed by this Apple workstream. Physical and release gates remain open.
 
 
-Unified-upload follow-up (2026-11-22): generic-target support assigns bit `0x400`,
-so the unknown-capability vector now injects `0x800`. Current canonical JSON,
-generated Rust digest, Apple/Android resources and native test pins use SHA-256
-`58e9d78cccc1f82ef8ce63f93ab473dbb006e715e5aa288d7a7fd3a11005bdf7`.
-The earlier validation above remains historical. Generator/resource checks pass;
-updated native XCTest/instrumentation execution is verified separately by PR CI.
+The current capability contract assigns bit `0x400` to generic targets and
+bit `0x800` to extended recipient profiles. The unknown-flag fixture therefore
+uses `0x1000`. The canonical JSON, generated Rust digest, Apple and Android
+resources, and native test pins share SHA-256
+`352b1b042406b5d67f61fd99fdb876f54501aa80ee370dcc15ac756bbfb2583a`.
+Earlier verification results above refer to the historical fixtures.

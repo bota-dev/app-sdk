@@ -49,10 +49,14 @@ export type { JsEncryptedUploadV2Material } from './jsHost/encryptedUploadV2';
 export type { JsRecordingUploadTarget } from './jsHost/recordingUploads';
 export type { JsLocalWifiPort, JsLocalWifiMaterial, JsLocalWifiLease, JsLocalWifiReader } from './jsHost/localWifi';
 export { BOTA_JS_HOST_PORT_API_VERSION };
+export { diagnosticFirmwareErrorCode } from './jsHost/firmwareDiagnostics';
+export type { JsFirmwareDiagnostic } from './jsHost/firmwareDiagnostics';
 export type { BotaJsHostPorts, JsBlePort, JsFilePort, JsHostContext, JsPersistencePort,
   JsNetworkPort, JsLifecyclePort, OpaqueHostHandle } from './jsHost/contracts';
 
 export { BOTA_RUNTIME_API_VERSION, BotaRuntimeCompatibilityError } from './runtimeAdapter';
+export { MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
+export type { EncryptedUploadV2RecoveryState, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 export type { BotaDeviceAdapter, BotaNativeOperation, BotaUploadBackendAdapter } from './runtimeAdapter';
 export type { BotaReconnectPolicy } from './reconnectPolicy';
 export type { BotaFirmwareRecoveryPolicy } from './firmwareRecovery';
@@ -93,6 +97,7 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readEncryptedUploadV2AuthNonce(operationId: string): Promise<string>;
   registerEncryptedUploadV2Material(operationId: string, material: JsEncryptedUploadV2Material): string;
   releaseEncryptedUploadV2Material(registrationId: string): Promise<void>;
@@ -192,6 +197,7 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      readInstalledFirmwareVersion: serialNumber => device.readInstalledFirmwareVersion(serialNumber),
       readEncryptedUploadV2AuthNonce: operationId => device.readNonce(operationId),
       registerEncryptedUploadV2Material: (operationId, material) => device.registerMaterial(operationId, material),
       releaseEncryptedUploadV2Material: registrationId => device.releaseEncryptedUploadV2Material!(registrationId),
@@ -238,3 +244,5 @@ export type { NativeLocalWifiTransport, NativeLocalWifiOptions } from './jsHost/
 export const LOCAL_WIFI_CONTROL_PROFILE = 2;
 export { createRecordingEditClient } from './recordingEdits';
 export type { RecordingEditFile, RecordingEditSource, RecordingEditRequest, RecordingEditStatus, RecordingEditJournal, RecordingEditHost } from './recordingEdits';
+
+export type { RecordingActivity, RecordingActivityListener, RecordingActivitySubscription } from './recordingActivity';

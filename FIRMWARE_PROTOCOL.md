@@ -264,13 +264,21 @@ See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 | 2 | Device state | u8 |
 | 3 | Pending recordings | u8 |
 | 4..7 | Last time sync | Unix seconds u32LE |
-| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active: bits0..5 |
+| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active in bits0..5. Bit6 carries WiFi no-Internet evidence only with bit3 set and connected WiFi status at byte14. |
 | 9..10 | Total storage | u16LE MB |
 | 11..12 | Used storage | u16LE MB |
 | 13 | LTE signal quality | u8; 99/255 mean unknown |
 | 14 | WiFi status | Optional u8 |
 | 15..16 | Battery voltage | Optional u16LE mV; zero means unavailable |
 | 17.. | Modem information | Optional UTF-8 `KEY=value` lines |
+
+Byte 2 uses `00` idle, `01` recording, `02` syncing, `03` uploading, `04`
+charging, `05` low battery, `06` storage full, `07` error and the new `08`
+paused. Preserve concurrent flags in byte 8. For example, a paused device
+that is charging reports `08` with bit 0 set. Keep Find on `B07A0009/0003`.
+A device with only Find active can still report `00`. Check Find activity,
+upload ownership and operation admission independently of this byte.
+No new legacy codes are allocated for Find, OTA or sleep.
 
 `STORAGE_INFO` (`0004/0001`) is at least 12 bytes: total KiB u32LE, used KiB
 u32LE, total recordings u16LE, pending-sync count u16LE. Storage-info KiB and
@@ -365,8 +373,10 @@ unchanged through the SDK. It is independent of legacy plaintext and P10 relay.
    correlate ENTRY/END/errors to the transport session. Validate full UUID,
    generation, count and catalog digest before selecting a recording.
 5. Admit the exact authorization, owner revision, recording identity and file
-   evidence before START/RESUME. Ordinary `BOTAAUT2` is 408 bytes with document
-   version2, transport profile3 and storage format3. SDK structural validation
+   evidence before START/RESUME. Ordinary `BOTAAUT2` uses document version 2,
+   transport profile 3 and storage format 3. X25519 uses 408 bytes. See
+   [BYO Customer Storage](#byo-customer-storage) for extended ordinary lengths.
+   SDK structural validation
    does not replace firmware signature/time checks. Marked extensions below
    have their own lengths and proof requirements.
 6. Persist the exact received prefix before WINDOW_ACK. Validate the full
@@ -495,22 +505,47 @@ close/quarantine ordering. Marked recordings retain their separate dual proofs.
 ## BYO Customer Storage
 
 Storage selection is cloud-owned. Both destinations use ordinary encrypted-v2
-sessions, BOTAENC2, the 408-byte authorization, 580-byte manifest and 336-byte
-receipt. No customer JSON, BOTABYO1 footer or independent BLE v3 RPC is emitted.
+sessions, BOTAENC2 and the 336-byte receipt. The recipient profile determines
+the ordinary batch authorization and manifest lengths. No customer JSON, BOTABYO1 footer or independent BLE v3 RPC is emitted.
 The unpublished BYO RPC and native/public SDK workflow are retired; their
 allocated ABI identifiers stay reserved.
 
 `CAPABILITIES_V2.flags & 0x0400` advertises `generic_target_v1`. Only those
 clients may receive authorization flag `0x0010`, whose staging digest binds a
-provider-independent immutable target. Manifest HPKE info/AAD and wire size stay
-unchanged. Receipt result `2` confirms durable target ciphertext verification and
-material delivery; it is not Bota plaintext/audio verification (old result `1`).
+provider-independent immutable target. Receipt result `2` confirms durable
+target ciphertext verification and material delivery. Result `1` records Bota
+verification of the decrypted recording.
+
+| Ordinary batch recipient | BOTAAUT2 bytes | BOTAMNF2 bytes |
+| --- | ---: | ---: |
+| X25519 | 408 | 580 |
+| P-256 | 441 | 613 |
+| P-384 | 473 | 645 |
+| RSA-2048 OAEP-SHA256 | 670 | 692 |
+
+Keep the original storage characteristic unchanged. Advertise all three extra
+profiles together using `0x0800` alongside `0x0400` on the optional extended
+24-byte capability read (`B07A000D-0001`). Fall back to the old read only on
+explicit absence. Both maximum_signed_blob_bytes and maximum_manifest_bytes
+(LE16 at offsets 8 and 10) must fit the selected pair. These profiles apply to
+ordinary external batch authorizations only. Marked and streaming formats keep
+their own contracts.
+
+For BLE and local Wi-Fi, validate each MANIFEST_CHUNK total against the admitted
+profile and the device maximum before buffering. Reject changes of total, session
+or digest, conflicting bytes, incomplete coverage and an invalid final digest.
+Validate the document's own total, suite and authorization binding. Preserve
+all bytes through submission. The public key begins at offset 152 in BOTAAUT2.
+Its length shifts the five trailing digests. The signature covers everything
+before the final 64 bytes. BOTAMNF2 carries the envelope at offset 404 followed
+by the final 32-byte HMAC. See the [profile table and verification examples](protocol/vectors/byo-recipient-envelopes/README.md).
+
 Result `2` requires the accepted generic authorization and the completion digest
 SHA256(`bota/enc-v2/target-completion/v1` || target_digest[32] ||
 manifest_sha256[32] || ciphertext_sha256[32]). A downgrade to result `1` for that
 owner is rejected. Persist and reread the signed receipt before cleanup.
 
-The target grant supports bounded HTTPS PUT and provider headers, including
+The target grant supports bounded HTTPS PUT or raw-body POST and provider headers, including
 its own Authorization token. Do not forward the Bota control token to the
 target. Whole-file PUT retry does not establish target range-resume support.
 See [ordinary integration](docs/parity/v2-managed-backend.md#generic-target-extension-unreleased)
@@ -644,18 +679,70 @@ Device dispatch goes through `ble_recording_control → orchestrator → recorde
 enabled protected mode enters the direct worker after admission. Protected
 ownership is established before recording=true is notified.
 
-RECORDING_STATUS has two distinct packet shapes:
+RECORDING_STATUS uses these exact packet lengths.
 
 | Length | Bytes | Meaning |
 | --- | --- | --- |
 | 18 | active u8@0; initiated_by u8@1; UUID[16]@2 | Activity/recording identity. Current firmware writes initiated_by=0, so do not use it to infer actual button versus App origin. |
-| 6 | active u8@0; zero bytes@1..4; result u8@5 | Command result. Never interpret byte 5 of an 18-byte snapshot as a result. |
+| 22 | Same 18-byte prefix followed by media_duration_ms u32LE@18 | Extended activity snapshot. |
+| 6 | active u8@0, zero bytes@1..4, result u8@5 | Command result. Byte 5 of either snapshot belongs to its UUID. |
 
 Result values: `00` success, `01` error, `02` already recording, `03` not
 recording, `04` invalid grant, `05` grant expired, `06` invalid state. These are
 recording-control results, not marker persistence or upload completion proofs. A
 successful control ATT write alone is not confirmation that capture
 started/stopped.
+
+### Recording activity and pause (unreleased)
+
+Use the existing control service and its two characteristics. No new handle,
+version negotiation, wire generation or revision is required. Preserve all
+existing commands. This update adds no BLE Pause or Resume operation.
+
+| Condition | DEVICE_STATUS byte 2 | RECORDING_STATUS active | UUID | Extended duration |
+| --- | --- | --- | --- | --- |
+| No recording session | Applicable non-recording state | 0 | All zero | 0 |
+| Capturing | 01 | 1 | Current session | Accumulating |
+| Paused | 08 | 1 | Same session | Frozen |
+| Resumed | 01 | 1 | Same session | Continues |
+
+Keep the capture session and Stop available throughout a pause. A pause never
+seals the file, starts a second session or makes the device available for a
+second Start. Count captured media milliseconds only, excluding every pause.
+Use unsigned little-endian bytes 18..21. Legacy 18-byte reads have unknown
+duration. Do not infer zero from absence. Only Stop ends the session.
+
+Commit both readable snapshots before notifying on Start, Pause, Resume and
+Stop. Send a command's unchanged **six-byte result first**, including failures.
+Older clients may complete a pending command on the first notification. The
+updated SDK ignores 22-byte frames for command completion. It still accepts an
+18-byte legacy acknowledgment matching the requested active direction. Avoid
+interleaving unrelated snapshots ahead of a result. A command result never
+supplies a session UUID or elapsed time.
+
+Extended firmware always exposes a coherent 22-byte read, including ATT Read
+Blob at nonzero offsets. Latch one snapshot for the sequence. At negotiated
+ATT MTU 25 or higher, notify the full 22 bytes. At MTU 23 or 24, notify the
+18-byte prefix and let the host read the full value. Never send 19–21 bytes.
+The six-byte result fits every supported link. Notify both characteristics
+on pause and resume, even when the prefix and rounded duration are unchanged.
+
+The generated RN runtime uses notifications as refresh hints. It brackets
+a fresh DEVICE_STATUS read with two RECORDING_STATUS reads. Both snapshots
+must agree on active, initiator and UUID, with a nonzero UUID for an active
+session. Paused duration must stay fixed across that read. Reject regressions
+within a session and contradictions between the two characteristics. No
+sequence number exists on the wire, so a read cannot prove that no intermediate
+transition occurred. Refresh after reconnect, missed notifications or a
+conflict. Scope callbacks to the physical link and the selected account,
+project and binding. A fresh read supersedes delayed notification payloads.
+
+Verify old firmware with the updated client and older clients with the planned
+firmware, including the handling of unknown device state 08 and 22-byte
+notifications. Some older clients display unknown states as idle or inspect
+UUID bytes as command outcomes. Qualify each supported client before enabling
+pause on boards. The SDK changes alone do not establish firmware support.
+See the [React Native API](frameworks/react-native/README.md#optional-recording-activity).
 
 ### Signed cloud commands over BLE (command-grant-v1)
 
@@ -865,7 +952,7 @@ proof/key is part of the new JS status interface.
 
 Verify: marked LIST negotiation; 864-byte admission; interrupted/replayed `0x4A`
 and missing EOF documents; exact 632-byte receipts; wrong-owner rejection;
-durable-terminal-before-delete; ordinary unmarked compatibility; 6/18-byte
+durable-terminal-before-delete; ordinary unmarked compatibility; 6/18/22-byte
 recording status distinction; protected direct versus legacy BLE ownership;
 pending versus final playback; account/project/binding changes cancelling stale
 results.

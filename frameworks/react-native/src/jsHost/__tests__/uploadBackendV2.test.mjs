@@ -63,7 +63,7 @@ function baseHandler(url, request) {
 }
 
 test('generated managed backend sends root and prefixed routes to the exact configured origin', async () => {
-  for (const prefix of ['', '/v1', '/dashboard/projects/proj_a']) {
+  for (const prefix of ['', '/v1', '/proxy/projects/proj_a']) {
     const f = fixture(baseHandler);
     try {
       const value = input(); value.scope.apiBasePath = prefix;
@@ -74,6 +74,17 @@ test('generated managed backend sends root and prefixed routes to the exact conf
       ]);
     } finally { await f.backend.dispose(); f.core.dispose?.(); }
   }
+});
+
+test('a mismatched Dashboard project cannot silently use legacy proxy writes', async () => {
+  const f = fixture(baseHandler);
+  try {
+    const value = input();
+    value.scope.apiBasePath = '/dashboard/projects/other';
+    await assert.rejects(async () => f.backend.prepare(JSON.stringify(value)), { code: 'BOTA_UPLOAD_INVALID_INPUT' });
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.journal.size, 0);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
 });
 
 test('generated managed policy performs strict create, manifest reconciliation, staging and receipt-gated journal removal', async () => {
@@ -112,6 +123,161 @@ test('generated managed policy performs strict create, manifest reconciliation, 
     assert.equal(f.journal.size, 0); assert.equal(f.materials.size, 0);
     assert.equal(f.cleanup.removals, 1); assert.equal(f.cleanup.unregisters, 1);
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+function stagingFixture(renew, overrides = {}) {
+  const waits = [];
+  const f = fixture((url, request) => {
+    if (url.endsWith('/manifest')) return response(url, 409, { error: { code: 'encrypted_upload_v2_staging_missing' } });
+    if (url.endsWith('/staging-url')) return renew(url, request);
+    if (url.endsWith('/sessions')) return response(url, 201, session({ channel: 'local_wifi' }));
+    if (url.endsWith(SESSION)) return response(url, 200, session({ channel: 'local_wifi' }));
+    return baseHandler(url, request);
+  }, { wait: async ms => { waits.push(ms); }, ...overrides });
+  return { ...f, waits, async stage(id = 'upload-1', signal) {
+    const value = input(id);
+    value.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+    await f.backend.prepare(JSON.stringify(value));
+    const material = f.materials.get(id);
+    const context = f.context(id, signal);
+    assert.equal(await material.reconcileStaging(manifest, evidence, context), true);
+    await material.stageCiphertext(f.sink, evidence, context);
+  } };
+}
+
+const renewedTarget = { url: 'https://storage.example.com/file', method: 'PUT', headers: {} };
+
+test('staging renewal retries a non-JSON 502 and network failure on the same session before one PUT', async () => {
+  let attempts = 0;
+  const f = stagingFixture(url => {
+    attempts++;
+    if (attempts === 1) return response(url, 502, '<html>Bad Gateway</html>');
+    if (attempts === 2) throw new TypeError('Network request failed');
+    return response(url, 200, renewedTarget);
+  });
+  try {
+    await f.stage();
+    assert.deepEqual(f.waits, [2000, 8000]);
+    assert.deepEqual(f.calls.map(c => c.url.split('/').at(-1)),
+      ['recordings', 'sessions', 'manifest', 'staging-url', 'staging-url', 'staging-url']);
+    for (const { url, request } of f.calls.slice(3)) {
+      assert.ok(url.endsWith('/sessions/' + SESSION + '/staging-url'));
+      assert.deepEqual(JSON.parse(request.body), { owner_revision: 2 });
+    }
+    assert.equal(f.uploads.length, 1);
+    assert.equal(f.uploads[0][1], f.sink);
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+test('exhausted renewal keeps the error and journal for manual recovery without another create', async () => {
+  let available = false;
+  const f = stagingFixture(url => available ? response(url, 200, renewedTarget) : response(url, 504, 'Gateway timeout'));
+  try {
+    await assert.rejects(f.stage(), { message: 'BOTA_UPLOAD_HTTP_504', status: 504 });
+    assert.deepEqual(f.waits, [2000, 8000, 20000, 30000]);
+    assert.equal(f.uploads.length, 0);
+    await f.backend.cancel('upload-1');
+    assert.equal(f.journal.size, 1);
+    available = true;
+    await f.stage('upload-2');
+    assert.equal(f.calls.filter(c => c.url.endsWith('/recordings') || c.url.endsWith('/sessions')).length, 2);
+    assert.equal(f.uploads.length, 1);
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+test('renewal stops when cancelled or expired during backoff, without sending another request', async () => {
+  for (const cancel of [true, false]) {
+    const controller = new AbortController();
+    let now = 1704067200000;
+    const f = stagingFixture(url => response(url, 503, ''), {
+      now: () => now,
+      wait: async () => { if (cancel) controller.abort(); else now = Date.parse('2030-01-01T00:00:00Z'); },
+    });
+    try {
+      await assert.rejects(f.stage('upload-1', controller.signal), { code: cancel ? 'BOTA_UPLOAD_CANCELLED' : 'BOTA_UPLOAD_EXPIRED' });
+      assert.equal(f.calls.filter(c => c.url.endsWith('/staging-url')).length, 1);
+      assert.equal(f.uploads.length, 0);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
+test('Stop interrupts the real renewal timer and leaves the original journal available', async () => {
+  const started = deferred();
+  const f = stagingFixture(url => {
+    started.resolve();
+    return response(url, 502, '');
+  }, { wait: undefined });
+  try {
+    const stopped = assert.rejects(f.stage(), { code: 'BOTA_UPLOAD_CANCELLED' });
+    await started.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    await f.backend.cancel('upload-1');
+    await stopped;
+    assert.equal(f.calls.filter(c => c.url.endsWith('/staging-url')).length, 1);
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+test('renewal never retries ownership conflicts or replays an uncertain file upload', async () => {
+  for (const conflict of [true, false]) {
+    let puts = 0;
+    const f = stagingFixture(url => conflict
+      ? response(url, 409, {}, { async text() { throw new Error('truncated response'); } })
+      : response(url, 200, renewedTarget), {
+      uploadFile: async () => { puts++; throw new Error('uncertain PUT'); },
+    });
+    try {
+      await assert.rejects(f.stage(), conflict ? /BOTA_UPLOAD_HTTP_409/ : /uncertain PUT/);
+      assert.deepEqual(f.waits, []);
+      assert.equal(puts, conflict ? 0 : 1);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
+test('expiry during credential refresh or file verification prevents the next network write', async () => {
+  for (const during of ['credentials', 'file']) {
+    let now = 1704067200000;
+    const expire = () => { now = Date.parse('2030-01-01T00:00:00Z'); };
+    let renewing = false;
+    const f = stagingFixture(url => response(url, 200, renewedTarget), {
+      now: () => now,
+      requestCredentials: async () => {
+        if (renewing && during === 'credentials') expire();
+        return 'token';
+      },
+      files: {
+        async metadata() { return { durableUnits: '900' }; },
+        async read() { expire(); return Uint8Array.from(ciphertext); },
+      },
+    });
+    try {
+      const value = input();
+      value.capability.localWifiRawValueHex = '020210001f0000000300b900b600b600';
+      await f.backend.prepare(JSON.stringify(value));
+      renewing = true;
+      await assert.rejects(f.materials.get('upload-1').stageCiphertext(f.sink, evidence, f.context()),
+        { code: 'BOTA_UPLOAD_EXPIRED' });
+      assert.equal(f.calls.filter(c => c.url.endsWith('/staging-url')).length, during === 'credentials' ? 0 : 1);
+      assert.equal(f.uploads.length, 0);
+      assert.deepEqual(f.waits, []);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
+});
+
+test('permanent native transport failures stop immediately and expose only bounded diagnostics', async () => {
+  for (const reason of ['tls', 'policy', 'file_read', 'private provider text']) {
+    const f = stagingFixture(() => {
+      throw Object.assign(new Error('private provider text'), { code: 'http_transport_failed', retryable: false, reason });
+    });
+    try {
+      await assert.rejects(f.stage(), error => error.code === 'http_transport_failed' && !error.retryable
+        && error.reason === (reason.startsWith('private') ? 'unknown' : reason) && !error.message.includes('private'));
+      assert.deepEqual(f.waits, []);
+      assert.equal(f.uploads.length, 0);
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  }
 });
 
 test('external staging sends the complete file with the renewed method before the manifest', async () => {
@@ -226,7 +392,12 @@ for (const { name, rotated, offset, successor } of [
 ]) test('restoring an interrupted BLE session: ' + name, async () => {
   const f = fixture((url, request) => {
     if (url.endsWith('/recover')) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
-    if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
+    if (url.endsWith(SUCCESSOR)) {
+      const renewed = Buffer.from(authorization);
+      renewed.fill(2, 136, 152);
+      return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3,
+        authorization_base64: renewed.toString('base64'), authorization_sha256: hex(renewed) }));
+    }
     if (url.endsWith(SESSION)) return response(url, 200, session());
     return baseHandler(url, request);
   });
@@ -505,128 +676,6 @@ function dashboardInput(id) {
   value.scope.apiBasePath = '/dashboard/projects/' + value.scope.projectId;
   return value;
 }
-function reconciliationPointer(sessionId, ownerRevision) {
-  return { profile: 'encrypted_upload_v2', recording_id: 'rec_1', session_id: sessionId, owner_revision: ownerRevision };
-}
-
-test('dashboard restore separates confirmed deletion from an unavailable recording and retains the device evidence', async () => {
-  let confirmed = false;
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) {
-      assert.equal(request.method, 'POST');
-      assert.deepEqual(JSON.parse(request.body), { binding_generation: 2, recording_uuid: UUID, recording_generation: 3,
-        storage_format: 'bota_enc_v2', channel: 'ble', capabilities_base64: Buffer.alloc(24).toString('base64'),
-        ciphertext_length: 900, ciphertext_sha256: ciphertextHash });
-      return confirmed ? response(url, 410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }) : response(url, 200, null);
-    }
-    return baseHandler(url, request);
-  });
-  try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first')));
-    await f.backend.cancel('first');
-    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('absent'))), { code: 'BOTA_UPLOAD_RECORDING_UNAVAILABLE' });
-    assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
-    confirmed = true;
-    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('deleted'))), { code: 'BOTA_UPLOAD_RECORDING_DELETED' });
-    assert.equal(f.calls.filter(c => c.url.endsWith(SESSION)).length, 1);
-    const calls = f.calls.length;
-    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), { code: 'BOTA_UPLOAD_RECORDING_DELETED' });
-    assert.equal(f.calls.length, calls);
-    assert.equal(f.cleanup.removals, 0);
-    assert.equal(f.uploads.length, 0);
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
-});
-
-test('dashboard restore creates only a session for the same confirmed pending recording using a fresh nonce', async () => {
-  let created = 0;
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) return response(url, 200, reconciliationPointer(null, null));
-    if (url.endsWith('/sessions') && ++created > 1) {
-      assert.equal(JSON.parse(request.body).auth_nonce_base64, Buffer.alloc(16, 4).toString('base64'));
-      return response(url, 201, session({ session_id: SUCCESSOR, owner_revision: 1 }));
-    }
-    return baseHandler(url, request);
-  });
-  try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    f.nonceState.value = '04'.repeat(16);
-    const selected = JSON.parse(await f.backend.prepare(JSON.stringify(dashboardInput('resume'))));
-    assert.equal(selected.uploadSessionId, SUCCESSOR);
-    assert.equal(f.calls.filter(c => c.url.endsWith('/recordings')).length, 1);
-    assert.equal([...f.journal.values()][0].authorizationNonceSha256, hex(Buffer.alloc(16, 4)));
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
-});
-
-test('dashboard restore validates the authoritative successor and resumes using its own authorization nonce', async () => {
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) return response(url, 200, reconciliationPointer(SUCCESSOR, 3));
-    if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3 }));
-    return baseHandler(url, request);
-  });
-  try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    f.nonceState.value = '07'.repeat(16);
-    assert.equal(JSON.parse(await f.backend.prepare(JSON.stringify(dashboardInput('resume')))).uploadSessionId, SUCCESSOR);
-    assert.equal([...f.journal.values()][0].authorizationNonceSha256, hex(Buffer.alloc(16, 7)));
-    assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 1);
-    assert.equal(f.calls.filter(c => c.url.endsWith(SUCCESSOR)).length, 1);
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
-});
-
-test('restore rejects unverifiable responses without replacing a prior owner', async () => {
-  for (const [status, value, code] of [
-    [410, { error: { code: 'another_error' } }, 'BOTA_UPLOAD_HTTP_410'],
-    [403, {}, 'BOTA_UPLOAD_HTTP_403'],
-    [404, {}, 'BOTA_UPLOAD_HTTP_404'],
-    [200, { profile: 'encrypted_upload_v2', recording_id: 'rec_1' }, 'BOTA_UPLOAD_INVALID_DOCUMENT'],
-    [200, { ...reconciliationPointer(null, null), recording_id: 'rec_other' }, 'BOTA_UPLOAD_IDENTITY_CONFLICT'],
-    [200, reconciliationPointer(SUCCESSOR, 2), 'BOTA_UPLOAD_IDENTITY_CONFLICT'],
-  ]) {
-    const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
-      url.endsWith('/reconcile?include_deleted=true') ? response(url, status, value) : baseHandler(url, request));
-    try {
-      await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-      const before = [...f.journal.values()][0];
-      await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), err => (err.code || err.message) === code);
-      assert.deepEqual([...f.journal.values()][0], before);
-      assert.equal(f.calls.length, 4);
-    } finally { await f.backend.dispose(); f.core.dispose?.(); }
-  }
-});
-
-test('a dangling Dashboard pointer cannot restart cloud creation or repeat the stale initial GET', async () => {
-  const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
-    url.endsWith('/reconcile?include_deleted=true') ? response(url, 200, reconciliationPointer(SESSION, 2)) : baseHandler(url, request));
-  try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    for (const attempt of ['second', 'third']) {
-      await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput(attempt))), { code: 'BOTA_UPLOAD_RECORDING_UNAVAILABLE' });
-    }
-    assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 1);
-    assert.equal(f.calls.filter(c => c.url.endsWith(SESSION)).length, 3);
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
-});
-
-test('dashboard cannot move a BLE checkpoint to another owner or a sessionless recording', async () => {
-  for (const pointer of [reconciliationPointer(null, null), reconciliationPointer(SUCCESSOR, 3)]) {
-    const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) :
-      url.endsWith('/reconcile?include_deleted=true') ? response(url, 200, pointer) : baseHandler(url, request));
-    try {
-      await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-      const value = dashboardInput('again');
-      value.checkpoint = { version: 1, uploadSessionId: SESSION, ownerRevision: 2, revision: 1,
-        nextCiphertextOffset: '100', prefixSha256: 'aa'.repeat(32), highestContiguousSequence: 1,
-        transportSessionId: '1', sinkRegistrationId: 'sink', windowPackets: 16, dataPayloadBytes: 100 };
-      await assert.rejects(f.backend.prepare(JSON.stringify(value)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
-      assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
-      assert.equal(f.calls.length, 4);
-    } finally { await f.backend.dispose(); f.core.dispose?.(); }
-  }
-});
-
 test('unscoped customer proxies do not acquire the Dashboard reconciliation contract', async () => {
   const f = fixture((url, request) => url.endsWith(SESSION) ? response(url, 404, {}) : baseHandler(url, request));
   try {
@@ -637,53 +686,348 @@ test('unscoped customer proxies do not acquire the Dashboard reconciliation cont
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
-test('a reconciled successor with mismatched capture bytes cannot change the journal', async () => {
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) return response(url, 200, reconciliationPointer(SUCCESSOR, 3));
-    if (url.endsWith(SUCCESSOR)) return response(url, 200, session({ session_id: SUCCESSOR, owner_revision: 3, ciphertext_length: 901 }));
-    return baseHandler(url, request);
-  });
-  try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    const saved = [...f.journal.values()][0];
-    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('again'))), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
-    assert.deepEqual([...f.journal.values()][0], saved);
-    assert.equal(f.calls.filter(c => c.url.endsWith('/sessions')).length, 1);
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+test('managed relay preserves each extended grant, capabilities and manifest and refuses undersized devices', async () => {
+  for (const [authLength, manifestLength, ...suite] of [
+    [441, 613, 16, 1, 3, 2], [473, 645, 17, 2, 3, 2], [670, 692, 0, 0, 0, 3],
+  ]) {
+    const raw = Buffer.from('010218007f0f000000040004640004000800000004000000', 'hex');
+    raw.writeUInt16LE(authLength, 8);
+    raw.writeUInt16LE(manifestLength, 10);
+    const grant = Buffer.alloc(authLength);
+    grant.write('BOTAAUT2'); grant[8] = 2; grant.writeUInt16LE(authLength, 10); grant[30] = 17;
+    const document = Buffer.alloc(manifestLength);
+    document.write('BOTAMNF2'); document[8] = 2; document.writeUInt16LE(manifestLength, 10);
+    [20, 22, 24, 28].forEach((offset, i) => {
+      grant.writeUInt16LE(suite[i], offset); document.writeUInt16LE(suite[i], offset - 2);
+    });
+    hash(grant).copy(document, 228);
+    const proof = { ...evidence, manifest_length: manifestLength, manifest_sha256: [...hash(document)] };
+    const handler = (url, request) => {
+      if (url.endsWith('/sessions')) {
+        assert.equal(JSON.parse(request.body).capabilities_base64, raw.toString('base64'));
+        return response(url, 201, session({ authorization_base64: grant.toString('base64'), authorization_sha256: hex(grant) }));
+      }
+      if (url.endsWith('/manifest')) {
+        assert.equal(JSON.parse(request.body).manifest_base64, document.toString('base64'));
+        return response(url, 202, {});
+      }
+      return baseHandler(url, request);
+    };
+    const prepare = f => f.backend.prepare(JSON.stringify(input('upload-1', {
+      capability: { rawValueHex: raw.toString('hex'), flags: 0xf7f },
+    })));
+    const f = fixture(handler);
+    try {
+      await prepare(f);
+      const material = f.materials.get('upload-1');
+      assert.deepEqual(Buffer.from(await material.authorization(f.context())), grant);
+      f.core.codec('validateEncryptedUploadV2Manifest', { authorization: [...grant], manifest: [...document] });
+      const altered = Buffer.from(document); altered[228] ^= 1;
+      assert.throws(() => f.core.codec('validateEncryptedUploadV2Manifest', { authorization: [...grant], manifest: [...altered] }));
+      await material.submitManifest(document, proof, f.context());
+      assert.ok(f.calls.some(call => call.url.endsWith('/manifest')));
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+    raw.writeUInt16LE(manifestLength - 1, 10);
+    const limited = fixture(handler);
+    try {
+      await assert.rejects(prepare(limited));
+      assert.equal(limited.materials.size, 0);
+    } finally { await limited.backend.dispose(); limited.core.dispose?.(); }
+  }
 });
 
-test('cancellation before deletion confirmation cannot mark the journal deleted', async () => {
-  const started = deferred(), held = deferred();
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 404, {});
-    if (url.endsWith('/reconcile?include_deleted=true')) { started.resolve(url); return held.promise; }
-    return baseHandler(url, request);
+const preparePath = '/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/prepare';
+const challenge = { needs_nonce: true };
+const conflict = { error: { code: 'encrypted_upload_v2_session_conflict' } };
+const published = { state: 'published', plaintext_length: 608,
+  completion_receipt_base64: receipt.toString('base64'), completion_receipt_sha256: hex(receipt) };
+const original = { recordingId: 'rec_1', sessionId: SESSION, ownerRevision: 2 };
+const wifiCaps = '020210001f0000000300b900b600b600';
+const requestFor = (id, channel = 'ble', priorJournalEntry) => {
+  const value = dashboardInput(id);
+  if (channel === 'local_wifi') value.capability.localWifiRawValueHex = wifiCaps;
+  if (priorJournalEntry) value.priorJournalEntry = priorJournalEntry;
+  return JSON.stringify(value);
+};
+const prepared = (extra = {}, nonce = 7) => {
+  const auth = Buffer.from(authorization).fill(nonce, 136, 152);
+  return { recording_id: 'rec_1', ...session({ authorization_base64: auth.toString('base64'), authorization_sha256: hex(auth), ...extra }) };
+};
+const owner = f => [...f.journal].find(([key]) => key.startsWith('managed-encrypted-v2/'))?.[1];
+const inspect = (f, id = 'inspect') => {
+  const { scope, recording } = dashboardInput(id);
+  return f.backend.inspectManagedRecovery(JSON.stringify({ scope, recording }), new AbortController().signal);
+};
+
+for (const lost of [false, true]) test('Dashboard prepares one recording by capture and re-enters after restart, lost reply: ' + lost, async () => {
+  let created = false;
+  const f = fixture((url, req) => {
+    const body = JSON.parse(req.body);
+    if (created) return response(url, 200, prepared());
+    if (!body.auth_nonce_base64) return response(url, 200, challenge);
+    created = true;
+    if (lost) throw new TypeError('response lost');
+    return response(url, 201, prepared());
   });
   try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    const saved = [...f.journal.values()][0];
-    const attempt = f.backend.prepare(JSON.stringify(dashboardInput('again')));
-    const rejected = assert.rejects(attempt, { code: 'BOTA_UPLOAD_CANCELLED' });
-    const url = await started.promise;
-    const cancelled = f.backend.cancel('again');
-    held.resolve(response(url, 410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }));
-    await cancelled; await rejected;
-    assert.deepEqual([...f.journal.values()][0], saved);
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+    f.nonceState.value = '07'.repeat(16);
+    const first = f.backend.prepare(requestFor('first'));
+    if (lost) {
+      await assert.rejects(first, { code: 'BOTA_UPLOAD_TRANSPORT' });
+      assert.equal(owner(f).phase, 'recording_create_unknown');
+      assert.equal(await inspect(f), undefined);
+    } else {
+      assert.equal(JSON.parse(await first).recordingId, 'rec_1');
+      await f.backend.cancel('first');
+    }
+    await f.backend.dispose();
+    f.backend = createJsEncryptedUploadV2Backend(f.options);
+    assert.equal(JSON.parse(await f.backend.prepare(requestFor('again'))).uploadSessionId, SESSION);
+    assert.equal(f.calls.length, 3);
+    assert.ok(f.calls.every(call => call.url.endsWith(preparePath)));
+    const [lookup, issued, resumed] = f.calls.map(call => JSON.parse(call.request.body));
+    assert.deepEqual(lookup, { binding_generation: 2, recording_uuid: UUID, recording_generation: 3,
+      storage_format: 'bota_enc_v2', channel: 'ble', capabilities_base64: Buffer.alloc(24).toString('base64'),
+      ciphertext_length: 900, ciphertext_sha256: ciphertextHash, end_user_id: 'eu_1', allow_create: true,
+      metadata: { started_at: '2024-01-01T00:00:00.123Z', ended_at: '2024-01-01T00:00:01.123Z' } });
+    assert.deepEqual(issued, { ...lookup, auth_nonce_base64: Buffer.alloc(16, 7).toString('base64') });
+    assert.equal(resumed.allow_create, lost);
+    assert.equal(resumed.expected_recording_id, lost ? undefined : 'rec_1');
+    assert.deepEqual(await inspect(f), { transport: 'ble' });
+    assert.deepEqual(owner(f).entry, original);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
 });
 
-test('a 404 from nonce recovery never triggers the missing-status fallback', async () => {
-  const f = fixture((url, request) => {
-    if (url.endsWith(SESSION)) return response(url, 200, session());
-    if (url.endsWith('/recover')) return response(url, 404, {});
-    return baseHandler(url, request);
+test('a legacy recording-only pointer constrains creation to that ID and accepts a concurrent winner', async () => {
+  const f = fixture((url, req) => response(url, 200, JSON.parse(req.body).auth_nonce_base64 ? prepared() : challenge));
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const result = await f.backend.prepareWithRecovery(requestFor('legacy', 'ble', { recordingId: 'rec_1' }), 'session_create_unknown');
+    assert.equal(JSON.parse(result).uploadSessionId, SESSION);
+    assert.equal(f.calls.length, 2);
+    for (const call of f.calls) assert.equal(JSON.parse(call.request.body).expected_recording_id, 'rec_1');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const [status, body, expected] of [
+  [404, {}, /BOTA_UPLOAD_HTTP_404/], [409, { error: { code: 'another_conflict' } }, /BOTA_UPLOAD_HTTP_409/],
+  [409, conflict, { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' }], [200, null, { code: 'BOTA_UPLOAD_INVALID_DOCUMENT' }],
+  [200, prepared({ recording_id: 'rec_other' }), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' }],
+  [200, prepared({ ciphertext_length: 901 }), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' }],
+  [200, prepared({ session_id: SUCCESSOR }), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' }],
+  [200, prepared({ channel: 'wifi' }), { code: 'BOTA_UPLOAD_DIRECT_OWNER' }],
+  [200, challenge, { code: 'BOTA_UPLOAD_INVALID_DOCUMENT' }],
+  [201, prepared(), { code: 'BOTA_UPLOAD_INVALID_DOCUMENT' }],
+]) test('unsafe or unsupported prepare never falls back to a second write: ' + status + ' ' + (body?.channel ?? body?.error?.code ?? body?.recording_id ?? 'empty'), async () => {
+  const f = fixture(url => response(url, status, body));
+  try {
+    await assert.rejects(f.backend.prepare(requestFor('closed', 'ble', original)), expected);
+    assert.equal(f.calls.length, 1);
+    assert.equal(JSON.parse(f.calls[0].request.body).allow_create, false);
+    assert.equal(f.nonceState.reads, 0);
+    assert.deepEqual(owner(f).entry, original);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('app publication evidence forbids creation even with no local pointer', async () => {
+  const f = fixture(url => response(url, 200, challenge));
+  try {
+    await assert.rejects(f.backend.prepareWithRecovery(requestFor('closed'), undefined, undefined, { allowCreate: false }),
+      { code: 'BOTA_UPLOAD_INVALID_DOCUMENT' });
+    assert.equal(JSON.parse(f.calls[0].request.body).allow_create, false);
+    assert.equal(f.nonceState.reads, 0);
+    assert.equal(f.journal.size, 0);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('an exact tombstone persists without a pointer and stops later attempts', async () => {
+  const f = fixture(url => response(url, 410, { error: { code: 'encrypted_upload_v2_recording_deleted' } }));
+  try {
+    for (const id of ['first', 'again']) await assert.rejects(f.backend.prepare(requestFor(id)), { code: 'BOTA_UPLOAD_RECORDING_DELETED' });
+    assert.equal(f.calls.length, 1);
+    assert.equal(owner(f).phase, 'recording_deleted');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const target of ['ble', 'local_wifi']) test('signed handoff and restart retain the exact prior owner when switching to ' + target, async () => {
+  const source = target === 'ble' ? 'local_wifi' : 'ble';
+  const old = prepared({ channel: source });
+  const child = prepared({ channel: target, session_id: SUCCESSOR, owner_revision: 3 });
+  let moved = false, wrongNonce = true;
+  const f = fixture((url, req) => {
+    if (url.endsWith(preparePath)) return response(url, 200, moved ? child : old);
+    if (url.endsWith(SESSION)) return response(url, 200, { ...old, state: 'expired' });
+    if (url.endsWith('/recover')) { moved = true; return response(url, 200, child); }
+    if (url.endsWith(SUCCESSOR)) return response(url, 200, wrongNonce ?
+      prepared({ channel: target, session_id: SUCCESSOR, owner_revision: 3 }, 3) : child);
+    throw new Error('unexpected request');
   });
   try {
-    await f.backend.prepare(JSON.stringify(dashboardInput('first'))); await f.backend.cancel('first');
-    f.nonceState.value = '02'.repeat(16);
-    await assert.rejects(f.backend.prepare(JSON.stringify(dashboardInput('retry'))), /BOTA_UPLOAD_HTTP_404/);
-    assert.equal(f.calls.filter(c => c.url.includes('/reconcile')).length, 0);
-    assert.equal([...f.journal.values()][0].entry.sessionId, SESSION);
-  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+    f.nonceState.value = '07'.repeat(16);
+    await assert.rejects(f.backend.prepare(requestFor('lost', target)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    assert.deepEqual(owner(f).entry, original);
+    assert.equal(owner(f).recoveryRoute.channel, target);
+    assert.equal(owner(f).localRecoveryParents, undefined);
+    wrongNonce = false;
+    await f.backend.dispose();
+    f.backend = createJsEncryptedUploadV2Backend(f.options);
+    const imported = { priorAuthorizationNonceSha256: hex(Buffer.alloc(16, 7)), priorRecoveryNonceBase64: Buffer.alloc(16, 9).toString('base64') };
+    for (const id of ['retry', 'restart']) {
+      const result = JSON.parse(await f.backend.prepareWithRecovery(requestFor(id, target, original), undefined, undefined, imported));
+      assert.equal(result.uploadSessionId, SUCCESSOR);
+      assert.deepEqual(f.materials.get(id).transfer, { transport: target, published: false, previousOwner: { sessionId: SESSION, ownerRevision: 2 } });
+      await f.backend.cancel(id);
+    }
+    const writes = f.calls.filter(call => call.url.endsWith('/recover'));
+    assert.equal(writes.length, 2);
+    assert.deepEqual(JSON.parse(writes[0].request.body), JSON.parse(writes[1].request.body));
+    const body = JSON.parse(writes[0].request.body);
+    assert.equal(body.reason, 'channel_changed');
+    assert.equal(body.channel, target);
+    assert.equal(body.owner_revision, 2);
+    assert.equal(body.local_wifi_capabilities_base64, target === 'local_wifi' ? Buffer.from(wifiCaps, 'hex').toString('base64') : undefined);
+    assert.equal(owner(f).recoveryNonceBase64, undefined);
+    assert.equal(owner(f).recoveryRoute, undefined);
+    assert.deepEqual(owner(f).localRecoveryParents, [original]);
+    assert.deepEqual(await inspect(f), { transport: target });
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const source of ['ble', 'local_wifi']) test('published ' + source + ' uses the original confirmation route and receipt, no cloud replay', async () => {
+  let corrupt = true;
+  const f = fixture(url => response(url, 200, prepared({ channel: source, ...published,
+    ...(corrupt ? { completion_receipt_sha256: '00'.repeat(32) } : {}) })));
+  try {
+    const states = [];
+    const request = id => requestFor(id, source === 'ble' ? 'local_wifi' : 'ble');
+    await f.backend.prepareWithRecovery(request('bad'), undefined, async state => states.push(state));
+    assert.deepEqual(states, ['reconciling', 'awaiting_device_confirmation']);
+    await assert.rejects(f.materials.get('bad').finalize(evidence, f.context('bad')), { code: 'BOTA_UPLOAD_INVALID_DOCUMENT' });
+    await f.backend.cancel('bad');
+    assert.equal(f.journal.size, 1);
+    corrupt = false;
+    await f.backend.prepare(request('good'));
+    const m = f.materials.get('good'), ctx = f.context('good');
+    assert.deepEqual(m.transfer, { transport: source, published: true });
+    assert.equal(await m.reconcileStaging(manifest, evidence, ctx), false);
+    await m.stageCiphertext(f.sink, evidence, ctx);
+    await m.submitManifest(manifest, evidence, ctx);
+    await m.finalize(evidence, ctx);
+    assert.deepEqual(Buffer.from(await m.completionReceipt(evidence, ctx)), receipt);
+    await assert.rejects(f.backend.complete('good'), { code: 'BOTA_UPLOAD_STATE' });
+    await m.confirmed(ctx);
+    await f.backend.complete('good');
+    assert.equal(f.journal.size, 0);
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.nonceState.reads, 0);
+    assert.equal(f.calls.length, 2);
+    assert.ok(f.calls.every(call => call.url.endsWith(preparePath)));
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('processing waits for publication under the same owner before any device or upload work', async () => {
+  const f = fixture((url, request, calls) => response(url, 200, prepared({ channel: 'local_wifi',
+    ...(calls.length < 3 ? { state: calls.length === 1 ? 'ready' : 'processing' } : published) })));
+  try {
+    await f.backend.prepare(requestFor('wait'));
+    assert.deepEqual(f.calls.map(c => c.request.method), ['POST', 'GET', 'GET']);
+    assert.equal(f.nonceState.reads, 0);
+    assert.deepEqual(f.materials.get('wait').transfer, { transport: 'local_wifi', published: true });
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const [status, second, expected] of [
+  [200, challenge, 'BOTA_UPLOAD_INVALID_DOCUMENT'],
+  [201, prepared({}, 8), 'BOTA_UPLOAD_IDENTITY_CONFLICT'],
+]) test('new creation cannot loop or adopt a grant for another nonce (' + status + ')', async () => {
+  const f = fixture((url, req) => JSON.parse(req.body).auth_nonce_base64
+    ? response(url, status, second) : response(url, 200, challenge));
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    await assert.rejects(f.backend.prepare(requestFor('issue')), { code: expected });
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.materials.size, 0);
+    assert.equal(owner(f).phase, 'recording_create_unknown');
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('import native recovery evidence once, including a lost same-channel response', async () => {
+  const child = prepared({ session_id: SUCCESSOR, owner_revision: 3 }, 9);
+  const f = fixture(url => {
+    if (url.endsWith(preparePath) || url.endsWith(SUCCESSOR) || url.endsWith('/recover')) return response(url, 200, child);
+    if (url.endsWith(SESSION)) return response(url, 200, prepared({ state: 'expired' }));
+    throw new Error('unexpected request');
+  });
+  try {
+    f.nonceState.value = '09'.repeat(16);
+    const imported = { priorAuthorizationNonceSha256: hex(Buffer.alloc(16, 7)),
+      priorRecoveryNonceBase64: Buffer.alloc(16, 9).toString('base64') };
+    for (const id of ['import', 'again']) {
+      await f.backend.prepareWithRecovery(requestFor(id, 'ble', original), undefined, undefined, imported);
+      assert.equal(owner(f).entry.sessionId, SUCCESSOR);
+      assert.equal(owner(f).recoveryNonceBase64, undefined);
+      await f.backend.cancel(id);
+    }
+    const replays = f.calls.filter(call => call.url.endsWith('/recover'));
+    assert.equal(replays.length, 1);
+    assert.equal(JSON.parse(replays[0].request.body).auth_nonce_base64, imported.priorRecoveryNonceBase64);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('a failed app publication write stops before device material handoff and retains the owner', async () => {
+  const f = fixture(url => response(url, 200, prepared(published)));
+  try {
+    await assert.rejects(f.backend.prepareWithRecovery(requestFor('stopped'), undefined, async state => {
+      if (state === 'awaiting_device_confirmation') throw new Error('cannot save app state');
+    }), /cannot save app state/);
+    assert.deepEqual(owner(f).entry, original);
+    assert.equal(f.materials.size, 0);
+    await f.backend.prepare(requestFor('again'));
+    assert.equal(f.materials.get('again').transfer.published, true);
+    assert.equal(f.calls.length, 2);
+    assert.equal(JSON.parse(f.calls[1].request.body).allow_create, false);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+function retainWifiCheckpoint(f) {
+  const value = dashboardInput('checkpoint'), scope = f.options.persistence.namespace;
+  const identity = f.core.codec('encryptedUploadV2LocalIdentity', { scope, serialNumber: value.scope.serialNumber, recording: value.recording });
+  const checkpoint = { version: 1, upload_session_uuid: [...Buffer.from(SESSION.replaceAll('-', ''), 'hex')],
+    recording_uuid: [...Buffer.from(UUID.replaceAll('-', ''), 'hex')], recording_generation: 3, owner_revision: 2,
+    ciphertext_length: '900', ciphertext_sha256: [...hash(ciphertext)], manifest_sha256: [...hash(manifest)],
+    next_ciphertext_offset: '900', prefix_sha256: [...hash(ciphertext)] };
+  const key = 'encrypted-upload-v2/' + identity.journalKey + '/local-wifi';
+  f.journal.set(key, { scope, sinkId: 'opaque-file', checkpoint });
+  return { key, checkpoint };
+}
+
+test('a stranded Wi-Fi checkpoint cannot authorize another rotation without a proven parent', async () => {
+  const child = prepared({ channel: 'local_wifi', session_id: SUCCESSOR, owner_revision: 3 });
+  const f = fixture(url => response(url, 200, child));
+  const { key, checkpoint } = retainWifiCheckpoint(f);
+  try {
+    for (const id of ['missing', 'restart']) {
+      await assert.rejects(f.backend.prepare(requestFor(id)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+      assert.deepEqual(f.journal.get(key).checkpoint, checkpoint);
+    }
+    assert.equal(f.calls.length, 2);
+    assert.ok(f.calls.every(c => c.url.endsWith(preparePath) && !JSON.parse(c.request.body).allow_create));
+    assert.equal(f.nonceState.reads, 0);
+    assert.equal(f.materials.size, 0);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('an imported recovery nonce can prove a retained Wi-Fi parent after a lost reply', async () => {
+  const child = prepared({ channel: 'local_wifi', session_id: SUCCESSOR, owner_revision: 3 }, 9);
+  const f = fixture(url => response(url, 200, url.endsWith(SESSION) ? prepared({ channel: 'local_wifi', state: 'expired' }) : child));
+  const { checkpoint } = retainWifiCheckpoint(f);
+  try {
+    f.nonceState.value = '09'.repeat(16);
+    await f.backend.prepareWithRecovery(requestFor('resume', 'local_wifi', original), undefined, undefined, {
+      priorAuthorizationNonceSha256: hex(Buffer.alloc(16, 7)), priorRecoveryNonceBase64: Buffer.alloc(16, 9).toString('base64') });
+    const recovery = await f.materials.get('resume').localWifiRecovery(checkpoint, f.context('resume'));
+    assert.equal(recovery.previous_owner_revision, 2);
+    assert.equal(recovery.owner_revision, 3);
+    assert.equal(f.calls.filter(c => c.url.endsWith('/recover')).length, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
 });

@@ -228,6 +228,7 @@ struct CatalogError {
 }
 #[derive(Deserialize)]
 struct ReceiverConfig {
+    manifest_length: Option<usize>,
     config: EncryptedUploadV2ReceiverConfig,
 }
 #[derive(Deserialize)]
@@ -319,6 +320,7 @@ impl CodecState {
             | "encodeRecordingControlCommand"
             | "decodeRecordingControlResult"
             | "decodeRecordingControlNotification"
+            | "matchRecordingActivity"
             | "decodeRecordingState"
             | "encodeWiFiGrant"
             | "encodeWiFiCredentials"
@@ -468,6 +470,10 @@ impl CodecState {
                 if !matches!(request.action.as_str(), "start" | "stop") {
                     return Err(invalid("invalid recording control action"));
                 }
+                // Only legacy 18-byte state reports can acknowledge a matching action.
+                if request.bytes.len() == 22 {
+                    return output(&Option::<dto::WebResult>::None);
+                }
                 if request.bytes.len() == 18 {
                     let state = parse_recording_state(&request.bytes)?;
                     if request.bytes[0] <= 1 && state.active != (request.action == "start") {
@@ -475,6 +481,20 @@ impl CodecState {
                     }
                 }
                 output(&dto::decode_recording_control_result_dto(&request.bytes)?)
+            }
+            "matchRecordingActivity" => {
+                #[derive(Deserialize)]
+                struct Snapshots {
+                    before: Vec<u8>,
+                    status: Vec<u8>,
+                    after: Vec<u8>,
+                }
+                let frames = input::<Snapshots>(value)?;
+                output(&match_recording_activity(
+                    &frames.before,
+                    &frames.status,
+                    &frames.after,
+                )?)
             }
             "decodeRecordingState" => {
                 let state = parse_recording_state(&input::<Bytes>(value)?.bytes)?;
@@ -779,7 +799,13 @@ impl CodecState {
                     .next_receiver_id
                     .checked_add(1)
                     .ok_or_else(|| invalid("v2 receiver IDs exhausted"))?;
-                let value = EncryptedUploadV2Receiver::new(input::<ReceiverConfig>(value)?.config)?;
+                let input = input::<ReceiverConfig>(value)?;
+                let value = EncryptedUploadV2Receiver::new_with_manifest_length(
+                    input.config,
+                    input
+                        .manifest_length
+                        .unwrap_or(wire::UPLOAD_MANIFEST_V2_FIXED_LENGTH),
+                )?;
                 self.next_receiver_id = id;
                 self.receivers.insert(id, value);
                 public_output(object!({"receiverId":id}))
@@ -1060,6 +1086,7 @@ fn native_status(status: DeviceStatus) -> Value {
     let state = match status.state {
         DeviceState::Idle => "idle",
         DeviceState::Recording => "recording",
+        DeviceState::Paused => "paused",
         DeviceState::Syncing => "syncing",
         DeviceState::Uploading => "uploading",
         DeviceState::Charging => "charging",
@@ -1083,6 +1110,9 @@ fn native_status(status: DeviceStatus) -> Value {
     .copied()
     .unwrap_or("off");
     let mut result = object!({"batteryLevel":status.battery_percent,"storageTotalMb":status.storage_total_mb,"storageUsedMb":status.storage_used_mb,"state":state,"pendingRecordings":status.pending_recordings,"signalStrength":0,"flags":{"charging":status.flags.charging,"lowBattery":status.flags.low_battery,"storageFull":status.flags.storage_full,"wifiConnected":status.flags.wifi_connected,"lteConnected":status.flags.lte_connected,"syncActive":status.flags.sync_active},"timestamp":status.last_time_sync_timestamp,"lteStatus":lte});
+    if status.flags.wifi_no_internet {
+        result["flags"]["wifiNoInternet"] = object!(true);
+    }
     if let Some(value) = status.battery_mv {
         result["batteryMv"] = object!(value);
     }

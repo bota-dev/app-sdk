@@ -3,6 +3,7 @@ import type { AuthorizationAttempt, OwnedCommandControls } from './connectionAut
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from '../countryConfiguration';
+import type { RecordingActivity, RecordingActivityListener } from '../recordingActivity';
 import type { FindBindingProvider } from '../findDevice';
 import type { FindDeviceCapabilities, FindDeviceStatus } from '../findDevice';
 import EventEmitter from 'eventemitter3';
@@ -642,6 +643,26 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     _options?: StopRecordingOptions
   ): Promise<{ success: boolean; error?: string }> {
     return this.recordingWithGrant(device, grantOrFetcher, 'stop');
+  }
+
+  /** Uses fresh reads of both characteristics. A mismatch never falls back to the recording cache. */
+  async getRecordingActivity(device: ConnectedDevice): Promise<RecordingActivity | null> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    const value = await this.client.controls.readRecordingActivity?.(device);
+    return this.connectedDevices.get(device.id) === device ? value ?? null : null;
+  }
+
+  /** One observer per link. A null handle means this adapter has no activity subscription. */
+  async subscribeToRecordingActivity(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean):
+    Promise<BotaAsyncEventSubscription | null> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    const subscription = await this.client.controls.subscribeToRecordingActivity?.(device, activity => {
+      if (this.connectedDevices.get(device.id) === device) listener(activity);
+    }, shouldRefresh);
+    if (!subscription) return null;
+    if (this.connectedDevices.get(device.id) === device) return subscription;
+    await subscription.remove();
+    return null;
   }
 
   async getRecordingState(device: ConnectedDevice): Promise<RecordingState> {

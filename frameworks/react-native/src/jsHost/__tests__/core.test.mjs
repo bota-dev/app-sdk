@@ -230,3 +230,37 @@ test('generated workflow diagnostics retain fixed reasons and reject arbitrary n
     assert(!JSON.stringify(value).includes('private'));
   }
 });
+
+test('generated DEVICE_STATUS retains explicit no-Internet evidence only on connected Wi-Fi', () => {
+  const status = Array(17).fill(0);
+  const decode = () => core.codec('decodeDeviceStatus', { bytes: status });
+  status[14] = 3;
+  status[8] = 0x08;
+  assert.equal(decode().flags.wifiNoInternet, undefined);
+  status[8] = 0x48;
+  assert.equal(decode().flags.wifiNoInternet, true);
+  assert.equal(decode().flags.wifiConnected, true);
+  status[14] = 0;
+  assert.equal(decode().flags.wifiNoInternet, undefined);
+});
+
+test('recording activity brackets paused status with the same live session', () => {
+  const id = Array.from({ length: 16 }, (_, i) => i + 1);
+  const status = [80, 0, 8, ...Array(11).fill(0)];
+  const frame = [1, 0, ...id, 0x34, 0x12, 0, 0];
+  const decode = (before, after = before) => core.codec('matchRecordingActivity', { before, status, after });
+  assert.equal(core.codec('decodeDeviceStatus', { bytes: status }).state, 'paused');
+  assert.deepEqual(decode(frame), { state: 'paused',
+    recordingUuid: '0102030405060708090a0b0c0d0e0f10', mediaDurationMs: 4660 });
+  assert.equal(decode(frame.slice(0, 18)).mediaDurationMs, null);
+  assert.equal(decode(frame, [1, 0, 99, ...frame.slice(3)]), null);
+  assert.equal(decode(frame, frame.slice(0, 6)), null);
+  assert.equal(decode(frame.slice(0, 21)), null);
+  assert.equal(core.codec('decodeRecordingState', { bytes: frame }).active, true);
+  for (const bytes of [frame, frame.slice(0, 18)]) {
+    assert.equal(core.codec('decodeRecordingControlNotification', { bytes, action: 'stop' }), null);
+    const start = core.codec('decodeRecordingControlNotification', { bytes, action: 'start' });
+    if (bytes.length === 22) assert.equal(start, null);
+    else assert.equal(start.success, true);
+  }
+});

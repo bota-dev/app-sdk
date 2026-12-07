@@ -360,7 +360,7 @@ fn callback_matches(effect: &Effect, event: &HostEventKind) -> bool {
         (Effect::Persistence(_), HostEventKind::PersistenceFailed { .. }) => true,
         (
             Effect::Persistence(PersistenceEffect::LoadCheckpoint),
-            HostEventKind::CheckpointLoaded { .. },
+            HostEventKind::CheckpointLoaded { .. } | HostEventKind::FirmwareCheckpointLoaded { .. },
         )
         | (
             Effect::Persistence(PersistenceEffect::SaveCheckpoint { .. }),
@@ -723,6 +723,10 @@ fn validate_event(event: &HostEvent) -> Result<(), DeviceSdkError> {
         HostEventKind::Ble(BleEvent::ScanResult { candidate }) => candidate_bounds(candidate)?,
         HostEventKind::CheckpointLoaded {
             checkpoint: Some(checkpoint),
+        }
+        | HostEventKind::FirmwareCheckpointLoaded {
+            checkpoint: Some(checkpoint),
+            ..
         } => serial(&checkpoint.device)?,
         HostEventKind::EncryptedUploadV2(
             EncryptedUploadV2HostEvent::CheckpointLoaded(Some(checkpoint))

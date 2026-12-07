@@ -8,7 +8,10 @@ use super::{
 use crate::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol as p,
-    workflow::EncryptedUploadV2TransferEvidence,
+    workflow::{
+        EncryptedUploadV2BatchRequest, EncryptedUploadV2Checkpoint,
+        EncryptedUploadV2TransferEvidence,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -43,6 +46,46 @@ pub struct LocalWifiRecovery {
     pub previous_owner_revision: u32,
     pub upload_session_uuid: [u8; 16],
     pub owner_revision: u32,
+}
+
+impl LocalWifiRecovery {
+    fn advances(&self, old: [u8; 16], revision: u32, new: [u8; 16], next: u32) -> bool {
+        old == self.previous_upload_session_uuid
+            && revision == self.previous_owner_revision
+            && new == self.upload_session_uuid
+            && next == self.owner_revision
+            && old != new
+            && revision != 0
+            && revision < next
+    }
+}
+
+impl LocalWifiCheckpoint {
+    /// A WiFi prefix has no device-acknowledged BLE window revision. Only an
+    /// authenticated successor for the same sealed source may restart BLE.
+    pub fn validate_ble_restart(
+        &self,
+        target: &EncryptedUploadV2BatchRequest,
+        recovery: &LocalWifiRecovery,
+    ) -> Result<(), DeviceSdkError> {
+        if target.local_wifi
+            || self.version != 1
+            || self.recording_uuid != *target.recording.as_bytes()
+            || self.recording_generation != target.recording_generation
+            || self.ciphertext_length != target.ciphertext_length
+            || self.ciphertext_sha256 != target.ciphertext_sha256
+            || self.next_ciphertext_offset > self.ciphertext_length
+            || !recovery.advances(
+                self.upload_session_uuid,
+                self.owner_revision,
+                target.upload_session_uuid,
+                target.owner_revision,
+            )
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LocalWifiFileProof {
@@ -85,6 +128,7 @@ enum Phase {
 pub struct LocalWifiTransferReceiver {
     config: LocalWifiTransferConfig,
     evidence: Option<LocalWifiEvidence>,
+    recipient: super::OrdinaryRecipientProfile,
     manifest: Vec<u8>,
     phase: Phase,
     offset: u64,
@@ -100,6 +144,14 @@ fn invalid() -> DeviceSdkError {
 }
 impl LocalWifiTransferReceiver {
     pub fn new(config: LocalWifiTransferConfig) -> Result<Self, DeviceSdkError> {
+        Self::new_with_manifest_length(config, p::UPLOAD_MANIFEST_V2_FIXED_LENGTH)
+    }
+    pub fn new_with_manifest_length(
+        config: LocalWifiTransferConfig,
+        length: usize,
+    ) -> Result<Self, DeviceSdkError> {
+        let recipient =
+            super::OrdinaryRecipientProfile::for_manifest_length(length).ok_or_else(invalid)?;
         super::encode_local_wifi_prepare(&config.prepare)?;
         if config.ciphertext_length
             < (p::ENCRYPTED_UPLOAD_V2_STORAGE_HEADER_FIXED_LENGTH
@@ -110,6 +162,7 @@ impl LocalWifiTransferReceiver {
         Ok(Self {
             config,
             evidence: None,
+            recipient,
             manifest: Vec::new(),
             phase: Phase::Prepared,
             offset: 0,
@@ -149,17 +202,18 @@ impl LocalWifiTransferReceiver {
         };
         let e = self.evidence.as_ref().ok_or_else(invalid)?;
         if c.common.transport_session_id != e.common.transport_session_id
-            || usize::from(c.total_manifest_length) != p::UPLOAD_MANIFEST_V2_FIXED_LENGTH
+            || usize::from(c.total_manifest_length) != self.recipient.manifest_length
             || usize::from(c.chunk_offset) != self.manifest.len()
             || c.manifest_sha256 != e.manifest_sha256
             || c.chunk.is_empty()
-            || self.manifest.len() + c.chunk.len() > p::UPLOAD_MANIFEST_V2_FIXED_LENGTH
+            || self.manifest.len() + c.chunk.len() > self.recipient.manifest_length
         {
             return Err(invalid());
         }
         self.manifest.extend_from_slice(c.chunk);
-        let done = self.manifest.len() == p::UPLOAD_MANIFEST_V2_FIXED_LENGTH;
+        let done = self.manifest.len() == self.recipient.manifest_length;
         if done {
+            self.recipient.validate_manifest(&self.manifest)?;
             if <[u8; 32]>::from(Sha256::digest(&self.manifest)) != e.manifest_sha256 {
                 return Err(invalid());
             }
@@ -167,6 +221,31 @@ impl LocalWifiTransferReceiver {
         }
         Ok(done)
     }
+    /// The host has checked the scoped BLE journal and sink. Bind only the
+    /// ciphertext prefix to the newly received manifest. resume() still
+    /// requires a fresh hash of the actual bytes before download or FINISH.
+    pub fn import_ble_prefix(
+        &self,
+        checkpoint: &EncryptedUploadV2Checkpoint,
+        recovery: &LocalWifiRecovery,
+    ) -> Result<LocalWifiCheckpoint, DeviceSdkError> {
+        let current = &self.config.prepare;
+        if self.phase != Phase::Resume
+            || *checkpoint.recording.as_bytes() != current.recording_uuid
+            || checkpoint.recording_generation != current.recording_generation
+            || checkpoint.next_ciphertext_offset > self.config.ciphertext_length
+            || !recovery.advances(
+                checkpoint.upload_session_uuid,
+                checkpoint.owner_revision,
+                current.upload_session_uuid,
+                current.owner_revision,
+            )
+        {
+            return Err(invalid());
+        }
+        self.checkpoint(checkpoint.next_ciphertext_offset, checkpoint.prefix_sha256)
+    }
+
     pub fn rebase_checkpoint(
         &self,
         checkpoint: &LocalWifiCheckpoint,
@@ -174,12 +253,12 @@ impl LocalWifiTransferReceiver {
     ) -> Result<LocalWifiCheckpoint, DeviceSdkError> {
         let current = &self.config.prepare;
         if self.phase != Phase::Resume
-            || checkpoint.upload_session_uuid != recovery.previous_upload_session_uuid
-            || checkpoint.owner_revision != recovery.previous_owner_revision
-            || current.upload_session_uuid != recovery.upload_session_uuid
-            || current.owner_revision != recovery.owner_revision
-            || recovery.previous_upload_session_uuid == recovery.upload_session_uuid
-            || recovery.previous_owner_revision >= recovery.owner_revision
+            || !recovery.advances(
+                checkpoint.upload_session_uuid,
+                checkpoint.owner_revision,
+                current.upload_session_uuid,
+                current.owner_revision,
+            )
             || checkpoint.next_ciphertext_offset > self.config.ciphertext_length
         {
             return Err(invalid());
@@ -365,7 +444,7 @@ impl LocalWifiTransferReceiver {
         Ok(EncryptedUploadV2TransferEvidence {
             ciphertext_length: e.ciphertext_length,
             ciphertext_sha256: e.ciphertext_sha256,
-            manifest_length: p::UPLOAD_MANIFEST_V2_FIXED_LENGTH as u16,
+            manifest_length: self.recipient.manifest_length as u16,
             manifest_sha256: e.manifest_sha256,
             block_count: e.block_count,
         })

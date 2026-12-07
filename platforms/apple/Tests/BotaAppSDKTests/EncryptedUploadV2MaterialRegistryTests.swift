@@ -4,6 +4,54 @@ import XCTest
 @testable import BotaAppSDK
 
 final class EncryptedUploadV2MaterialRegistryTests: XCTestCase {
+    func testExtendedGrantBindsFullDigestManifestAndDeviceLimits() async throws {
+        // Relay framing fixture only. Device and customer authenticate the opaque payload.
+        var auth = Data(repeating: 0, count: 441)
+        auth.replaceSubrange(0..<12, with: Array("BOTAAUT2".utf8) + [2, 0, 185, 1])
+        let suite: [UInt8] = [16, 0, 1, 0, 3, 0, 1, 0, 2, 0]
+        auth.replaceSubrange(20..<30, with: suite)
+        auth.replaceSubrange(13..<17, with: [3, 3, 2, 1])
+        auth[30] = 17
+        for offset in [32, 40, 72, 80] { auth[offset] = 1 }
+        var manifest = Data(repeating: 0, count: 613)
+        manifest.replaceSubrange(0..<12, with: Array("BOTAMNF2".utf8) + [2, 0, 101, 2])
+        manifest.replaceSubrange(18..<28, with: suite)
+        manifest.replaceSubrange(228..<260, with: sha256(auth))
+        let registry = EncryptedUploadV2MaterialRegistry()
+        try await registry.register(id: "extended", provider: makeProvider(authorization: auth))
+        let prepared = try await registry.preparedMaterial(id: "extended")
+        XCTAssertEqual(prepared.authorizationSHA256, sha256(auth))
+        XCTAssertEqual(prepared.manifestLength, 613)
+        try await registry.submitManifest(id: "extended", lease: prepared.lease,
+            manifest: manifest, evidence: makeEvidence(manifest: manifest))
+        manifest[228] ^= 1
+        await XCTAssertThrowsErrorAsync(try await registry.shouldUploadCiphertext(id: "extended",
+            lease: prepared.lease, evidence: makeEvidence(manifest: manifest), manifest: manifest))
+        await XCTAssertThrowsErrorAsync(try await registry.stagingRequest(id: "extended",
+            lease: prepared.lease, evidence: makeEvidence(manifest: Data(count: 580))))
+        let mapper = try CoreModelMapper()
+        func decode(_ maximum: UInt16) throws -> Int {
+            try mapper.encryptedUploadV2ManifestLength(auth, capabilities: .init(
+                flags: 0xc00, maximumSignedBlobBytes: 441, maximumManifestBytes: maximum,
+                maximumDataPayloadBytes: 157, maximumWindowPackets: 18,
+                durableCheckpointIntervalBlocks: 4, maximumMissingSequences: 18
+            ))
+        }
+        XCTAssertEqual(try decode(613), 613)
+        XCTAssertThrowsError(try decode(612))
+
+        let raw = Data([1, 2, 24, 0, 127, 13, 0, 0, 185, 1, 101, 2, 157, 0, 18, 0, 4, 0, 0, 0, 18, 0, 0, 0])
+        let snapshot = EncryptedUploadV2CapabilitySnapshot(rawValue: raw, sha256: sha256(raw),
+            capabilities: .init(value: try mapper.decodeEncryptedUploadV2Capabilities(raw)))
+        let id = "00000000-0000-0000-0000-000000000000"
+        let recording = EncryptedUploadV2Recording(uuid: id, generation: 1, ciphertextLength: 1, ciphertextSHA256: Data(count: 32))
+        let material = EncryptedUploadV2Material(materialID: "extended", recordingID: "rec_test",
+            uploadSessionID: UUID(uuidString: id)!, ownerRevision: 1, policy: .v2Required, authorization: auth,
+            stagingRequest: { _ in throw ProviderFailure.cancelFailed }, submitManifest: { _, _ in },
+            finalize: { _ in }, completionReceipt: { _ in Data() })
+        try mapper.validateEncryptedUploadV2Selection(material: material, recording: recording, capability: snapshot, checkpoint: nil)
+    }
+
     func testRegistryKeepsArtifactsNativeAndReturnsOnlyDigestsToCore() async throws {
         let authorization = Data(repeating: 0xa1, count: 408)
         let receipt = Data(repeating: 0xb2, count: 336)

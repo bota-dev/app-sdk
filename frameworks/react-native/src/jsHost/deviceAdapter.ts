@@ -1,3 +1,4 @@
+import type { RecordingActivitySubscription } from '../recordingActivity';
 import type { GrantControlLease, OwnedCommandControls } from '../managers/connectionAuthorization';
 import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
@@ -14,6 +15,7 @@ import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceContr
 import { JsFileEffects } from './fileEffects';
 import { JsEncryptedUploadV2Catalog, JsEncryptedUploadV2Host, JsUploadContextExchange } from './encryptedUploadV2';
 import type { JsEncryptedUploadV2Material } from './encryptedUploadV2';
+import { readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
 import { JsMaterialEffects } from './materialEffects';
 import { JsStreamingEffects } from './streamingEffects';
 import { validateJsHostPorts } from './ports';
@@ -39,6 +41,7 @@ export interface JsDeviceAdapterOptions {
 export type JsDeviceAdapter = BotaDeviceAdapter & {
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
+  readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
   context(operationId: string, signal?: AbortSignal): JsHostContext;
@@ -79,7 +82,7 @@ const controls = [
   'readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration',
   'readStatus', 'isProvisioned', 'readPublicKey', 'readAuthNonce', 'setApiEndpoint',
   'deliverCertificate', 'deliverBackendPublicKey', 'writeGrant', 'syncTime',
-  'requestStartRecording', 'requestStopRecording', 'readRecordingState',
+  'requestStartRecording', 'requestStopRecording', 'readRecordingState', 'readRecordingActivity',
   'readFindChallenge', 'readFindBindingChallenge', 'confirmFindBinding', 'readFindCapabilities', 'readFindStatus', 'requestFindDevice',
   'startRecordingStateUpdates', 'stopRecordingStateUpdates', 'configureSecureWiFi', 'configureWiFi', 'disconnectWiFi',
   'readConnectionSettings', 'writeConnectionSettings', 'readWiFiStatus', 'readWiFiProvisioningVersion', 'scanWiFiNetworks',
@@ -135,7 +138,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     emit, gatt: (context, body) => executor.gatt(context, body),
     onCleanupFailure: error => executor.markCleanupFailed(error) });
   const fileEffects = ports.files ? new JsFileEffects(ports.files, ports.persistence.namespace,
-    handle => recordingUploads?.acquireWritable(handle) ?? (() => {})) : undefined;
+    handle => recordingUploads?.acquireWritable(handle) ?? (() => {}), ports.onFirmwareDiagnostic) : undefined;
   const checkLease = (lease: OperationLease, operation: string) => {
     if (connection?.generation !== lease.physicalGeneration || connection.device.id !== lease.device.id ||
         connection.device.serialNumber !== lease.device.serialNumber || ports.persistence.namespace !== lease.scope ||
@@ -446,6 +449,39 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           });
         } finally { context.signal.removeEventListener('abort', attempt.cancel); }
       }, attempt.signal) as T;
+    },
+    async subscribeToRecordingActivity(device, listener, shouldRefresh = () => true) {
+      const physical = { ...captured(device) };
+      const owner = deviceControls;
+      const allowed = () => owner === deviceControls && shouldRefresh();
+      const refresh = async (current: () => boolean) => {
+        if (!current() || !allowed()) return null;
+        return queueControl('readRecordingActivity', [physical], async context =>
+          current() && allowed() ? owner.execute('readRecordingActivity', [physical, () => current() && allowed()], context) : null);
+      };
+      return await queueControl('subscribeToRecordingActivity', [physical], context =>
+        allowed() ? owner.execute('subscribeToRecordingActivity', [physical, listener, refresh, allowed], context) : Promise.resolve(null)
+      ) as RecordingActivitySubscription | null;
+    },
+    async readInstalledFirmwareVersion(serialNumber) {
+      const device = captured();
+      if (device.serialNumber !== serialNumber) throw new BotaJsHostError('identity_mismatch', 'readIdentity');
+      return await queueControl('readIdentity', [device], async context => {
+        const identity = await deviceControls.execute('readIdentity', [device], context) as Partial<NativeConnectedDevice>;
+        if (identity.serialNumber !== serialNumber || !identity.firmwareVersion) {
+          throw new BotaJsHostError('identity_mismatch', 'readIdentity');
+        }
+        const saved = await ports.persistence.load('workflow/firmware', context);
+        if (saved) {
+          const checkpoint = object(saved);
+          if (checkpoint.workflow === 'FirmwareUpdate' && checkpoint.operation === 'UpdateFirmware' &&
+              checkpoint.phase === 'Reconnecting' && checkpoint.device === serialNumber &&
+              checkpoint.firmware_version === identity.firmwareVersion) {
+            await ports.persistence.remove('workflow/firmware', context);
+          }
+        }
+        return identity.firmwareVersion;
+      }) as string;
     },
     async readNonce(operationId) {
       const context = adapter.context(operationId);
@@ -780,15 +816,16 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               checkLease(lease, context.operation);
               await deviceControls.execute('readIdentity', [device], context);
               checkLease(lease, context.operation);
-              const localIdentity = object(core.codec('encryptedUploadV2LocalIdentity', {
+              const capture = {
                 scope: lease.scope, serialNumber: device.serialNumber, recording: recording as unknown as JsValue,
-              }));
+              };
+              const localIdentity = object(core.codec('encryptedUploadV2LocalIdentity', capture));
               journalKey = text(localIdentity.journalKey);
               const capability = await uploadCapabilities(device, context);
               if (!(capability instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
               const nativeCapability = { ...object(core.codec('nativeEncryptedUploadV2Capability', { bytes: Array.from(capability) })) };
               let localCapability: Uint8Array | undefined;
-              if (localWifi) {
+              const readWifi = async () => {
                 if (!ports.localWifi || recording.markersRequired || device.mtu < 185) {
                   throw new BotaJsHostError('unsupported_capability', context.operation);
                 }
@@ -801,27 +838,31 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 localCapability = value;
                 core.codec('localWifiTransfer', { op: 'Capabilities', bytes: Array.from(localCapability), att_mtu: device.mtu });
                 nativeCapability.localWifiRawValueHex = Array.from(localCapability, value => value.toString(16).padStart(2, '0')).join('');
-              }
-              const journal = localWifi ? null : await ports.persistence.load(`encrypted-upload-v2/${journalKey}`, context);
-              const checkpoint = localWifi ? null : core.codec('nativeEncryptedUploadV2Checkpoint', {
-                journal, scope: lease.scope,
-                serialNumber: device.serialNumber, recording: recording as unknown as JsValue,
-              });
-              const decision = await requestProfile(operationId, lease, recording, nativeCapability, checkpoint, context);
+              };
+              if (localWifi) await readWifi();
+              const saved = await readTransferCheckpoint(core, ports.persistence, capture, context);
+              checkLease(lease, context.operation);
+              const decision = await requestProfile(operationId, lease, recording, nativeCapability, localWifi ? null : saved?.native ?? null, context);
               if (lease.cancelled) throw new BotaJsHostError('operation_cancelled', context.operation);
               const selected = materials.get(decision.materialRegistrationId);
               if (!selected || selected.operationId !== operationId) throw new BotaJsHostError('material_identity_mismatch', context.operation);
+              // A published receipt is bound to the already admitted owner. The
+              // caller need not remember that owner's transport to finish it.
+              const useWifi = useWifiForTransfer(localWifi, selected.material.transfer, saved, recording.ciphertextLength);
+              if (useWifi && !localCapability) await readWifi();
+              const checkpoint = useWifi ? null : saved?.native ?? null;
               const request = core.codec('planEncryptedUploadV2Request', { serialNumber: device.serialNumber,
                 recording: recording as unknown as JsValue, capabilityBytes: Array.from(capability),
                 decision: decision as unknown as JsValue, transportSessionId: (++registration).toString(),
                 sinkId: text(localIdentity.sinkId), maximumWriteBytes: device.mtu - 3, checkpoint,
-                ...(localWifi ? { localWifi: true, localWifiCapabilityBytes: Array.from(localCapability!) } : {}),
+                ...(useWifi ? { localWifi: true, localWifiCapabilityBytes: Array.from(localCapability!) } : {}),
               });
               const sink = await ports.files!.open(text(object(request).sink_id), 'file', context);
               checkLease(lease, context.operation);
               host = new JsEncryptedUploadV2Host({ core, ports, request, journalKey, sink,
                 peripheralId: device.id, maximumWriteBytes: device.mtu - 3, material: selected.material,
-                priorCheckpoint: journal === null ? null : object(journal).checkpoint!,
+                priorCheckpoint: checkpoint === null ? null : saved!.checkpoint,
+                savedTransfer: saved, allowHotspotJoin: localWifi,
                 expectedMarkersRequired: recording.markersRequired === true,
                 checkOwner: owner => checkWorkflowOwner(owner, device.serialNumber),
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),
@@ -960,6 +1001,8 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         let registrationAttempted = false;
         let cleanupPromise: Promise<void> | undefined;
         let recoveryDeadline: number | undefined;
+        let discardOldConfirmation = false;
+        let verifiedAtMs: number | undefined;
         let deadlineExpired = false;
         let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
         let completedProgress: { phase: string; completedUnits: number; totalUnits: number } | undefined;
@@ -976,10 +1019,17 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           } catch (error) { executor.markCleanupFailed(error); throw error; }
         })();
         try {
-          await executor.direct('RegisterFirmware', async context => {
+          const { destination, installedVersion } = await executor.direct('RegisterFirmware', async context => {
             registrationContext = context;
             try {
-              await deviceControls.execute('readIdentity', [device], context);
+              const identity = await deviceControls.execute('readIdentity', [device], context).catch(error => {
+                executor.check(context);
+                if (error instanceof BotaJsHostError && error.code === 'identity_mismatch') throw error;
+                throw new BotaJsHostError('connection_failed', 'RegisterFirmware', true, undefined, 'firmware_version_unavailable');
+              }) as Partial<NativeConnectedDevice>;
+              if (identity.serialNumber !== device.serialNumber || !identity.firmwareVersion) {
+                throw new BotaJsHostError('identity_mismatch', 'RegisterFirmware');
+              }
               const handle = await ports.files!.open(`firmware/${downloadId}`, 'firmware', context);
               fileEffects.registerFirmware(downloadId, handle);
               fileRegistered = true;
@@ -987,6 +1037,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               registrationAttempted = true;
               await ports.network!.registerDownload!(downloadId, image.url, handle, context);
               executor.check(context);
+              return { destination: handle, installedVersion: identity.firmwareVersion };
             } catch (error) { await cleanupRegistration(context); throw error; }
           }, { signal: operation.controller.signal });
           await executor.run({ UpdateFirmware: { device: device.serialNumber,
@@ -994,6 +1045,45 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
             reconnect_hint: { stored_peripheral_id: device.id, advertised_address: null, stored_name: null,
               scan_timeout_ms: '5000', connection_timeout_ms: '10000' } } }, {
             operation: 'UpdateFirmware', operationId: 'firmware', signal: operation.controller.signal,
+            firmwareConfirmation: {
+              installedVersion,
+              restartRequested: image.restartRequested === true,
+              verifiedAt: () => verifiedAtMs ??= Date.now(),
+              async beforeTransfer(context) {
+                const grant = typeof image.grantBlob === 'function' ? await image.grantBlob() : image.grantBlob;
+                executor.check(context);
+                if (image.grantBlob !== undefined) {
+                  if (!grant) throw new BotaJsHostError('authorization_required', 'UpdateFirmware');
+                  await deviceControls.execute('writeGrant', [device, grant], context);
+                }
+                if (discardOldConfirmation) await ports.persistence.remove('workflow/firmware', context);
+              },
+              restoreBudget(checkpoint) {
+                if (!checkpoint) return 0;
+                const saved = object(checkpoint);
+                const started = saved.verified_at_ms;
+                if (saved.workflow !== 'FirmwareUpdate' || saved.operation !== 'UpdateFirmware' ||
+                    saved.device !== device.serialNumber || saved.firmware_version !== image.version ||
+                    saved.phase !== 'Reconnecting') return 0;
+                discardOldConfirmation = image.restartRequested === true;
+                if (!image.sha256 || !/^[0-9a-f]{64}$/i.test(image.sha256) || typeof saved.package_sha256 !== 'string' ||
+                    saved.package_sha256.toLowerCase() !== image.sha256.toLowerCase() ||
+                    typeof saved.verification_attempt !== 'string' || !/^[a-f0-9]{32}$/i.test(saved.verification_attempt) ||
+                    typeof started !== 'number' || !Number.isSafeInteger(started)) return 0;
+                const elapsed = Date.now() - started;
+                if (elapsed < 0 || elapsed >= budget) return 0;
+                verifiedAtMs = started;
+                recoveryDeadline = performance.now() + budget - elapsed;
+                return budget - elapsed;
+              },
+            },
+            firmwareRemainingMs: () => recoveryDeadline === undefined ? undefined :
+              Math.max(0, Math.ceil(recoveryDeadline - performance.now())),
+            firmwareVerify: { peripheralId: device.id, serial: device.serialNumber, serialCharacteristic: text(metadata.CHAR_SERIAL_NUMBER),
+              identityService: text(metadata.SERVICE_DEVICE_INFO), versionCharacteristic: text(metadata.CHAR_FIRMWARE_REVISION),
+              version: image.version, service: text(metadata.SERVICE_BOTA_STORAGE),
+              control: text(metadata.CHAR_TRANSFER_CONTROL), status: text(metadata.CHAR_TRANSFER_STATUS) },
+            firmwareDownload: { id: downloadId, handle: destination, size: image.sizeUnits, sha256: image.sha256 },
             onNotification(value) {
               const notification = object(value).FirmwareProgress;
               if (!notification) return;
@@ -1007,11 +1097,12 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 connectionGeneration++;
                 emit('onDeviceDisconnected', {});
               }
-              if (recoveryDeadline === undefined && (phase === 'rebooting' || phase === 'reconnecting')) {
+              if (!recoveryTimer && (phase === 'rebooting' || phase === 'reconnecting')) {
                 // Generated core notifications are consumed in this executor: the
                 // first verified phase starts one budget shared with readback.
                 // Download and transfer time must not consume recovery time.
-                recoveryDeadline = performance.now() + budget;
+                verifiedAtMs ??= Date.now();
+                recoveryDeadline ??= performance.now() + budget;
                 recoveryTimer = setTimeout(() => { deadlineExpired = true; operation.controller.abort(); },
                   Math.max(0, recoveryDeadline - performance.now()));
               }
@@ -1020,17 +1111,22 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               else emit('onFirmwareUpdateProgress', event);
             },
           }, cleanupRegistration);
+          if (installedVersion === image.version && completedProgress) {
+            captured(device);
+            emit('onFirmwareUpdateProgress', completedProgress);
+            return;
+          }
           const peripheralId = executor.connectedPeripheralId;
           if (!peripheralId || recoveryDeadline === undefined) throw new BotaJsHostError('connection_not_verified', 'UpdateFirmware');
           const remaining = recoveryDeadline - performance.now();
-          if (remaining <= 0) throw new BotaJsHostError('timeout', 'UpdateFirmware', true);
+          if (remaining <= 0) throw new BotaJsHostError('timeout', 'UpdateFirmware', true, undefined, 'firmware_version_confirmation_timeout');
           await adoptConnection({ ...device, id: peripheralId, firmwareVersion: '', connectionState: 'connected' },
             'VerifyFirmwareConnection', image.version, operation.controller.signal);
           if (completedProgress) emit('onFirmwareUpdateProgress', completedProgress);
         } catch (error) {
           if (deadlineExpired && error instanceof BotaJsHostError &&
               ['operation_cancelled', 'stale_host_owner'].includes(error.code)) {
-            throw new BotaJsHostError('timeout', 'UpdateFirmware', true);
+            throw new BotaJsHostError('timeout', 'UpdateFirmware', true, undefined, 'firmware_version_confirmation_timeout');
           }
           throw error;
         } finally {

@@ -25,8 +25,8 @@ const maintenance = JSON.parse(readFileSync(resolve(workspaceRoot,
 
 test('preserves all 80 frozen exports plus exact maintenance and completion-recovery additions', () => {
   assert.equal(maintenance.frozenSurfaceDigest, baseline.surfaceDigest);
-  // Keep the historical source inventory immutable; these optional fields belong
-  // to the current facade's completion-only retry contract.
+  // Keep the historical source inventory immutable; enumerate the current
+  // facade's supported additions separately.
   const additions = structuredClone(maintenance.additions);
   additions.members.DeviceManager.push({ name: 'pauseAutoReconnect', optional: false,
     readonly: false, declarationKinds: ['MethodDeclaration'], type: '() => Promise<void>' });
@@ -43,13 +43,23 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['applyRegulatoryConfiguration', '(device: ConnectedDevice, document: RegulatoryDelivery) => Promise<RegulatoryReceipt>'],
     ['getFindCapabilities', '(device: ConnectedDevice) => Promise<FindDeviceCapabilities>'],
     ['getFindStatus', '(device: ConnectedDevice) => Promise<FindDeviceStatus>'],
+    ['getRecordingActivity', '(device: ConnectedDevice) => Promise<RecordingActivity | null>'],
+    ['subscribeToRecordingActivity', '(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean) => Promise<BotaAsyncEventSubscription | null>'],
     ['requestFindDevice', '(device: ConnectedDevice, requestId: string, fetchGrant: (nonce: string) => Promise<string>, durationSeconds?: number, binding?: FindBindingProvider) => Promise<FindDeviceStatus>'],
     ['requestStopFindDevice', '(device: ConnectedDevice, requestId: string, fetchGrant: (nonce: string) => Promise<string>, binding?: FindBindingProvider) => Promise<FindDeviceStatus>'],
   ]) additions.members.DeviceManager.push({name, type, optional: false, readonly: false, declarationKinds: ['MethodDeclaration']});
+  additions.members.OTAManager = [...(additions.members.OTAManager ?? []), {
+    name: 'performUpdateWithRecovery', optional: false, readonly: false, declarationKinds: ['MethodDeclaration'],
+    type: '(device: ConnectedDevice, firmware: FirmwareInfo, grantBlob?: string | (() => Promise<string>), restartRequested?: boolean) => Promise<void>',
+  }];
   const optionalBoolean = name => ({ name, optional: true, readonly: false,
     declarationKinds: ['PropertySignature'], type: 'boolean | undefined' });
+  additions.members.DeviceFlags = [
+    ...(additions.members.DeviceFlags ?? []),
+    optionalBoolean('wifiNoInternet'),
+  ];
   additions.members.UploadInfo.push(optionalBoolean('reuploadRequired'));
-  additions.members.UploadTask.push(optionalBoolean('completionPending'));
+  additions.members.UploadTask.push(optionalBoolean('completionPending'), optionalBoolean('transferPending'));
   additions.exports.find(value => value.name === 'UploadRecoveryContext').members.push(optionalBoolean('completionPending'));
   additions.exports.find(value => value.name === 'RecordingManagerOptions').members.push(optionalBoolean('backgroundSyncEnabled'));
   additions.members.WiFiConfigGrant = [
@@ -58,8 +68,11 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['bindingGeneration', 'number | undefined'],
     ...['keyBase64', 'requestId', 'authNonce', 'serialNumber'].map(name => [name, 'string | undefined']),
   ].map(([name, type]) => ({ name, type, optional: true, readonly: false, declarationKinds: ['PropertySignature'] }));
+  // The only widening of a frozen union is the newly allocated wire state 0x08.
+  const expected = structuredClone(baseline.surface);
+  expected.exports.find(entry => entry.name === 'DeviceState').declaredType += ' | "paused"';
   assert.deepEqual(validateCompatibleReactNativeSurface({
-    frozen: baseline.surface,
+    frozen: expected,
     surface: extractReactNativeApi(packageRoot),
     additions,
   }), []);

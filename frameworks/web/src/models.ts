@@ -9,6 +9,7 @@ export type RecordingJournalPhase =
 export type DeviceState =
   | 'idle'
   | 'recording'
+  | 'paused'
   | 'syncing'
   | 'uploading'
   | 'charging'
@@ -24,6 +25,7 @@ export interface DeviceFlags {
   wifiConnected: boolean
   lteConnected: boolean
   syncActive: boolean
+  wifiNoInternet?: boolean
 }
 
 export interface ModemInfo {

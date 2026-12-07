@@ -97,6 +97,7 @@ export type EncryptedUploadV2ReceiverEvent =
     }
 
 interface TransferReceiverOptions {
+  manifestLength?: number
   transportSessionId: bigint
   expectedCiphertextLength: bigint
   expectedCiphertextSha256: Uint8Array
@@ -124,7 +125,8 @@ interface PacketMetadata {
 
 const MAXIMUM_FRAME_BYTES = 512
 const MAXIMUM_QUEUED_BYTES = 1024 * 1024
-const MANIFEST_LENGTH = 580
+const LEGACY_MANIFEST_LENGTH = 580
+const ORDINARY_MANIFEST_LENGTHS = new Set([LEGACY_MANIFEST_LENGTH, 613, 645, 692])
 const EMPTY_SHA256_HEX =
   'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 const SIGNED_RESULT_TIMEOUT_MS = 10_000
@@ -1117,6 +1119,7 @@ export interface EncryptedUploadV2HostCallbacks {
 }
 
 export interface EncryptedUploadV2HostOptions {
+  capabilities: import('./models.ts').EncryptedUploadV2Capabilities
   core: CoreBridge
   transport: BrowserBluetoothTransport
   device: BrowserDeviceHandle
@@ -1171,6 +1174,9 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
   private boundaryGate: ReturnType<typeof deferred<void>> | null = null
   private startBoundaryTarget: ((event: BoundaryEvent) => Promise<void>) | null = null
   private pumpPromise: Promise<void> | null = null
+  private readonly capabilities: EncryptedUploadV2HostOptions['capabilities']
+  private manifestLength = LEGACY_MANIFEST_LENGTH
+  private genericAuthorization: Uint8Array | null = null
   private genericTarget = false
   private preparedAuthorizationSha256: Uint8Array | null = null
   private cancelledValue = false
@@ -1180,6 +1186,7 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
     this.core = options.core
     this.storage = options.storage
     this.blob = options.blob
+    this.capabilities = options.capabilities
     this.material = options.material
     this.state = copyPersistedState(options.state)
     this.fetcher = options.fetcher
@@ -1247,9 +1254,14 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
       case 'encrypted_upload_v2_prepare_session': {
         if (effect.materialId !== this.state.materialId) throw identityFailure()
         const source = this.material.authorization
-        if (source.byteLength !== 408) throw protocolFailure()
+        this.manifestLength = this.core.admittedManifestLength(source, this.capabilities)
+        if (!this.manifestLength) throw protocolFailure()
         const digest = sha256(this.core, source)
         this.genericTarget = (source[30]! & 0x10) !== 0
+        if (this.genericTarget) {
+          if (!(this.capabilities.flags & 0x400)) throw protocolFailure()
+          this.genericAuthorization = source.slice()
+        }
         await this.signedWriter.send(
           'authorization',
           nextSignedBlobWriteId(),
@@ -1350,6 +1362,7 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
         maximumDataPayloadBytes: this.state.dataPayloadBytes,
         maximumWindowPackets: this.state.windowPackets,
         maximumMissingSequences: this.state.maximumMissingSequences,
+        manifestLength: this.manifestLength,
         checkpoint: nativeCheckpoint,
       },
     )
@@ -1536,10 +1549,13 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
       throw cancelled()
     }
     if (!(receipt instanceof Uint8Array)) throw integrityFailure()
-    if (receipt.byteLength !== 336) {
+    if (receipt.byteLength !== 336 || (this.genericAuthorization &&
+      !this.core.validateRecipientMaterial(this.genericAuthorization, this.requireCompletedManifest(), receipt))) {
       receipt.fill(0)
       throw integrityFailure()
     }
+    this.genericAuthorization?.fill(0)
+    this.genericAuthorization = null
     const digest = sha256(this.core, receipt)
     if (
       this.expectedReceiptSha256Hex !== null
@@ -1637,6 +1653,9 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
           })
           await gate.promise
           continue
+        }
+        if (this.genericAuthorization && !this.core.validateRecipientMaterial(this.genericAuthorization, event.manifest)) {
+          throw integrityFailure()
         }
         this.completedManifest = event.manifest.slice()
         this.completedEvidence = copyEvidence(event.evidence)
@@ -1810,6 +1829,7 @@ export class EncryptedUploadV2Host implements WorkflowEffectHost {
       }
       if (signedTerminalJoined) {
         this.material.authorization.fill(0)
+        this.genericAuthorization?.fill(0)
         this.acceptedReceipt?.fill(0)
         this.acceptedReceipt = null
       }
@@ -1840,8 +1860,8 @@ export class EncryptedUploadV2TransferReceiver {
   private checkpoint: EncryptedUploadV2NativeCheckpoint
   private readonly packets = new Map<number, PacketMetadata>()
   private pendingWindow: PendingWindow | null = null
-  private readonly manifest = new Uint8Array(MANIFEST_LENGTH)
-  private readonly manifestPresent = new Uint8Array(MANIFEST_LENGTH)
+  private readonly manifest: Uint8Array
+  private readonly manifestPresent: Uint8Array
   private manifestSha256: Uint8Array | null = null
   private prepared = false
   private terminal = false
@@ -1860,6 +1880,10 @@ export class EncryptedUploadV2TransferReceiver {
       expectedCiphertextSha256: options.expectedCiphertextSha256.slice(),
       checkpoint: copyNativeCheckpoint(options.checkpoint),
     }
+    const length = options.manifestLength ?? LEGACY_MANIFEST_LENGTH
+    if (!ORDINARY_MANIFEST_LENGTHS.has(length)) throw protocolFailure()
+    this.manifest = new Uint8Array(length)
+    this.manifestPresent = new Uint8Array(length)
     this.checkpoint = copyNativeCheckpoint(options.checkpoint)
     if (
       options.transportSessionId <= 0n
@@ -2094,10 +2118,10 @@ export class EncryptedUploadV2TransferReceiver {
     const end = frame.chunkOffset + frame.chunk.byteLength
     if (
       this.pendingWindow !== null
-      || frame.totalManifestLength !== MANIFEST_LENGTH
+      || frame.totalManifestLength !== this.manifest.length
       || frame.manifestSha256.byteLength !== 32
       || frame.chunk.byteLength === 0
-      || end > MANIFEST_LENGTH
+      || end > this.manifest.length
       || (this.manifestSha256 !== null
         && !equalBytes(this.manifestSha256, frame.manifestSha256))
     ) throw protocolFailure()
@@ -2137,7 +2161,7 @@ export class EncryptedUploadV2TransferReceiver {
       evidence: {
         ciphertextLength: frame.ciphertextLength,
         ciphertextSha256: frame.ciphertextSha256.slice(),
-        manifestLength: MANIFEST_LENGTH,
+        manifestLength: this.manifest.length,
         manifestSha256: frame.manifestSha256.slice(),
         blockCount: frame.blockCount,
       },
@@ -2682,7 +2706,7 @@ function validateEvidence(value: unknown): void {
     || typeof value.ciphertextLength !== 'bigint'
     || !(value.ciphertextSha256 instanceof Uint8Array)
     || value.ciphertextSha256.byteLength !== 32
-    || value.manifestLength !== MANIFEST_LENGTH
+    || typeof value.manifestLength !== 'number' || !ORDINARY_MANIFEST_LENGTHS.has(value.manifestLength)
     || !(value.manifestSha256 instanceof Uint8Array)
     || value.manifestSha256.byteLength !== 32
     || !isUint32(value.blockCount)

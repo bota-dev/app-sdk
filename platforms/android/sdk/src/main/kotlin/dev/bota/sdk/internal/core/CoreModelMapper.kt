@@ -107,8 +107,26 @@ internal class CoreModelMapper(
         Unit
     }
 
-    fun decodeEncryptedUploadV2Authorization(data: ByteArray): EncryptedUploadV2AuthorizationIdentity {
-        val fields = decode(0x052b, data)
+    private fun authorizationFields(
+        data: ByteArray, capabilities: dev.bota.sdk.EncryptedUploadV2Capabilities? = null, manifest: ByteArray? = null,
+    ): PacketFields = nativeCall {
+        val fields = mutableListOf(Field.bytes(Protocol.Field.Value, data))
+        capabilities?.let {
+            fields += Field.unsigned(137, it.flags.toULong())
+            fields += Field.unsigned(138, it.maximumSignedBlobBytes.toULong())
+            fields += Field.unsigned(139, it.maximumManifestBytes.toULong())
+        }
+        manifest?.let { fields += Field.bytes(33, it) }
+        PacketFields(core.decode(packet(0x052b, fields)))
+    }
+
+    fun encryptedUploadV2ManifestLength(data: ByteArray, manifest: ByteArray? = null): Int =
+        authorizationFields(data, manifest = manifest).requiredUShort(168).toInt()
+
+    fun decodeEncryptedUploadV2Authorization(
+        data: ByteArray, capabilities: dev.bota.sdk.EncryptedUploadV2Capabilities,
+    ): EncryptedUploadV2AuthorizationIdentity {
+        val fields = authorizationFields(data, capabilities)
         return EncryptedUploadV2AuthorizationIdentity(
             fields.requiredUByte(154), fields.requiredUByte(147), fields.requiredUByte(167),
             fields.requiredUByte(201), fields.requiredUInt(69), fields.requiredUInt(165), fields.requiredUInt(129),
@@ -174,6 +192,7 @@ internal class CoreModelMapper(
                 wifiConnected = flagBits and 0x08 != 0,
                 lteConnected = flagBits and 0x10 != 0,
                 syncActive = flagBits and 0x20 != 0,
+                wifiNoInternet = flagBits and 0x40 != 0,
             ),
             timestamp = timestamp,
             lteStatus = lteStatus(fields.requiredUByte(Protocol.Field.LteStatusRaw)),
@@ -1069,6 +1088,7 @@ private fun deviceState(raw: UByte): WireValue<DeviceState> = when (raw.toInt())
     5 -> WireValue.Known(DeviceState.LowBattery)
     6 -> WireValue.Known(DeviceState.StorageFull)
     7 -> WireValue.Known(DeviceState.Error)
+    8 -> WireValue.Known(DeviceState.Paused)
     else -> WireValue.Unknown(raw.toULong())
 }
 

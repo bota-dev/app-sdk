@@ -12,6 +12,11 @@ pub fn parse_device_status(bytes: &[u8]) -> Result<DeviceStatus, DeviceSdkError>
 
     let flags = cursor.u8(8)?;
     let signal_quality = cursor.u8(13)?;
+    let wifi_status_raw = if cursor.len() >= 15 {
+        Some(cursor.u8(14)?)
+    } else {
+        None
+    };
     let battery_mv = if cursor.len() >= 17 {
         match cursor.u16_le(15)? {
             0 => None,
@@ -41,6 +46,9 @@ pub fn parse_device_status(bytes: &[u8]) -> Result<DeviceStatus, DeviceSdkError>
             wifi_connected: flags & protocol::FLAG_WIFI_CONNECTED != 0,
             lte_connected: flags & protocol::FLAG_LTE_CONNECTED != 0,
             sync_active: flags & protocol::FLAG_SYNC_ACTIVE != 0,
+            wifi_no_internet: flags & protocol::FLAG_WIFI_NO_INTERNET != 0
+                && flags & protocol::FLAG_WIFI_CONNECTED != 0
+                && wifi_status_raw == Some(protocol::WIFI_RADIO_CONNECTED),
         },
         lte_status_raw: cursor.u8(1)?,
         lte_signal_quality: if matches!(signal_quality, 99 | u8::MAX) {
@@ -48,11 +56,7 @@ pub fn parse_device_status(bytes: &[u8]) -> Result<DeviceStatus, DeviceSdkError>
         } else {
             Some(signal_quality)
         },
-        wifi_status_raw: if cursor.len() >= 15 {
-            Some(cursor.u8(14)?)
-        } else {
-            None
-        },
+        wifi_status_raw,
         modem_info,
     })
 }
@@ -89,4 +93,36 @@ fn parse_modem_info(bytes: &[u8]) -> Option<ModemInfo> {
     }
 
     has_value.then_some(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_no_internet_requires_a_matching_connected_report() {
+        let mut status = [0u8; 17];
+        status[14] = protocol::WIFI_RADIO_CONNECTED;
+        status[8] = protocol::FLAG_WIFI_CONNECTED;
+        let legacy = parse_device_status(&status).unwrap();
+        assert!(legacy.flags.wifi_connected);
+        assert!(!legacy.flags.wifi_no_internet);
+
+        status[8] |= protocol::FLAG_WIFI_NO_INTERNET;
+        assert!(parse_device_status(&status).unwrap().flags.wifi_no_internet);
+        assert!(
+            !parse_device_status(&status[..14])
+                .unwrap()
+                .flags
+                .wifi_no_internet
+        );
+
+        status[14] = protocol::WIFI_RADIO_OFF;
+        assert!(!parse_device_status(&status).unwrap().flags.wifi_no_internet);
+        status[14] = protocol::WIFI_RADIO_CONNECTED;
+        status[8] = protocol::FLAG_WIFI_NO_INTERNET;
+        let inconsistent = parse_device_status(&status).unwrap();
+        assert!(!inconsistent.flags.wifi_connected);
+        assert!(!inconsistent.flags.wifi_no_internet);
+    }
 }

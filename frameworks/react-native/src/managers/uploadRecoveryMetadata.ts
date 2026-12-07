@@ -20,6 +20,7 @@ export function persistedUploadQueue(tasks: UploadTask[]): UploadTask[] {
     ...(task.nextAttemptAt === undefined ? {} : { nextAttemptAt: task.nextAttemptAt }),
     ...(task.contentType === undefined ? {} : { contentType: task.contentType }),
     ...(task.contentSha256 === undefined ? {} : { contentSha256: task.contentSha256 }),
+    ...(task.transferPending === undefined ? {} : { transferPending: task.transferPending }),
     ...(task.completionPending === undefined ? {} : { completionPending: task.completionPending }),
     relayUpload: task.relayUpload ?? !!task.relay,
   }));
@@ -46,10 +47,17 @@ export function restoreUploadQueue(value: unknown): UploadTask[] {
     }
     if (task.relayUpload !== undefined && typeof task.relayUpload !== 'boolean') return invalid();
     if (task.completionPending !== undefined && typeof task.completionPending !== 'boolean') return invalid();
+    if (task.transferPending !== undefined && typeof task.transferPending !== 'boolean') return invalid();
+    if (task.transferPending && (!task.recoveryScope || !task.recordingUuid || task.localPath ||
+        task.completionPending || task.contentSha256 || !['pending', 'failed'].includes(task.status))) return invalid();
     const createdAt = new Date(task.createdAt);
     const updatedAt = new Date(task.updatedAt);
     if (!Number.isFinite(createdAt.getTime()) || !Number.isFinite(updatedAt.getTime())) return invalid();
-    return { ...task, createdAt, updatedAt, status: task.status === 'uploading' ? 'pending' : task.status };
+    // A newly initialized owner has no live device transfer. Only an explicit
+    // pre-upload marker proves the empty sink can be retried with the same ID.
+    // Older ambiguous pending rows remain fenced by RecordingManager.
+    const status = task.transferPending ? 'failed' : task.status === 'uploading' ? 'pending' : task.status;
+    return { ...task, createdAt, updatedAt, status };
   });
   return persistedUploadQueue(validated);
 }

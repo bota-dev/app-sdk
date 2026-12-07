@@ -318,6 +318,7 @@ private fun DeviceFlags.toWritableMap(): WritableMap = Arguments.createMap().app
     putBoolean("wifiConnected", wifiConnected)
     putBoolean("lteConnected", lteConnected)
     putBoolean("syncActive", syncActive)
+    putBoolean("wifiNoInternet", wifiNoInternet)
 }
 
 private fun ModemInfo.toWritableMap(): WritableMap = Arguments.createMap().apply {
@@ -427,6 +428,7 @@ private fun WireValue<DeviceState>.toDeviceStateBridgeValue(): String = when (th
     is WireValue.Known -> when (value) {
         DeviceState.Idle -> "idle"
         DeviceState.Recording -> "recording"
+        DeviceState.Paused -> "paused"
         DeviceState.Syncing -> "syncing"
         DeviceState.Uploading -> "uploading"
         DeviceState.Charging -> "charging"

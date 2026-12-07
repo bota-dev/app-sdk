@@ -1189,6 +1189,7 @@ fn device_flags(flags: DeviceFlags) -> u8 {
         | (u8::from(flags.wifi_connected) << 3)
         | (u8::from(flags.lte_connected) << 4)
         | (u8::from(flags.sync_active) << 5)
+        | (u8::from(flags.wifi_no_internet) << 6)
 }
 
 fn optional_text(

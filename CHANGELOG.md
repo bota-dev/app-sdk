@@ -19,6 +19,32 @@ tracked separately.
 
 ## Unreleased
 
+- The generated React Native Dashboard adapter prepares uploads by device recording, recovers lost responses and supports switching between BLE and local Wi-Fi with a signed replacement owner. Published recordings retain the original receipt for device confirmation. Deploy the matching Dashboard preparation endpoint first. Customer proxy routes remain unchanged.
+- The legacy recording queue now distinguishes an interrupted device transfer from an ambiguous pending upload after restart.
+
+- React Native encrypted uploads retry temporary failures when renewing the
+  cloud upload URL. Retries keep the original session and stop on cancellation
+  or expiry. An uncertain file upload still requires reconciliation.
+
+- Keep Android local Wi-Fi joins active while the system network dialog pauses
+  the Activity. React Native hosts can track the join interval and still stop
+  explicitly. Cancellation keeps BLE control notifications until the device
+  acknowledges shutdown or cleanup times out. Rebuild the Android app to adopt.
+
+- Decode the device-reported Wi-Fi no-Internet flag for connected networks
+  in the Android, Apple, React Native and Web SDKs. Older firmware and
+  unverified Internet reachability keep existing Wi-Fi connection behavior.
+
+- Recognize paused recordings across SDK bindings. React Native apps using
+  the generated JavaScript runtime can read or observe the active session
+  and its captured media duration. Legacy snapshots retain an unknown
+  duration. See the [recording activity contract](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased).
+
+- Ordinary encrypted uploads can relay customer P-256, P-384 and RSA-2048
+  recording-key envelopes when firmware advertises the profiles and both
+  document limits fit. BLE and local Wi-Fi use the selected manifest size.
+  Existing X25519 and marked recording formats keep their original sizes.
+
 - React Native hosts can keep a bound BLE connection and request same-device
   recovery during ordinary background and lock-screen use. The SDK verifies
   the serial, retries transient link and status setup failures, and cancels
@@ -87,6 +113,11 @@ tracked separately.
   an owned Web Audio branch; native hosts supply an independent media bridge and
   may coordinate audio ownership through a lease. Host integration, real RTC and
   physical audio coexistence remain unqualified.
+- Confirm verified firmware by reading the target version on the original device
+  within five minutes. Resume confirmation without resending the image and
+  establish link security again before protected reads after reconnect.
+- Report bounded firmware checkpoint, file integrity, VERIFY frame, scan and
+  link-security diagnostics before host errors are converted.
 - Document the new firmware-only ordinary encrypted WS contract, including
   ciphertext replay, byte-zero full HTTP fallback and signed receipt cleanup.
   This reference update adds no SDK runtime API or released package capability.

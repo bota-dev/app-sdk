@@ -3,6 +3,7 @@ import initWasm, {
   decodeUploadContextSnapshot,
   validateUploadContextDocument,
   decodeUploadAuthorizationIdentity,
+  admittedManifestLength, validateRecipientMaterial,
   WebCoreBridge as GeneratedWebCoreBridge,
   WebIntegrityHasher as GeneratedWebIntegrityHasher,
   decodeConnectionSettings as decodeGeneratedConnectionSettings,
@@ -500,6 +501,16 @@ class WasmCoreAdapter implements CoreBridge {
 
   validateUploadContextDocument(kind: 3 | 4, value: Uint8Array): void {
     try { validateUploadContextDocument(kind, value) }
+    catch (error) { throw normalizePrivateCoreError(error, 'decode') }
+  }
+
+  admittedManifestLength(input: Uint8Array, capabilities: EncryptedUploadV2Capabilities) {
+    try { return admittedManifestLength(input, capabilities.flags, capabilities.maximumSignedBlobBytes, capabilities.maximumManifestBytes) }
+    catch (error) { throw normalizePrivateCoreError(error, 'decode') }
+  }
+
+  validateRecipientMaterial(authorization: Uint8Array, manifest: Uint8Array, receipt = new Uint8Array()) {
+    try { return validateRecipientMaterial(authorization, manifest, receipt) }
     catch (error) { throw normalizePrivateCoreError(error, 'decode') }
   }
 
@@ -1688,6 +1699,7 @@ function normalizeDeviceStatus(value: unknown): DeviceStatus {
       wifiConnected: boolean(flags.wifi_connected),
       lteConnected: boolean(flags.lte_connected),
       syncActive: boolean(flags.sync_active),
+      wifiNoInternet: boolean(flags.wifi_no_internet),
     },
     lteStatusRaw: number(status.lte_status_raw),
     lteSignalQuality: optionalNumber(status.lte_signal_quality),
@@ -1701,6 +1713,7 @@ function normalizeDeviceState(value: unknown): { state: DeviceState; stateRaw?: 
     const known: Record<string, DeviceState> = {
       Idle: 'idle',
       Recording: 'recording',
+      Paused: 'paused',
       Syncing: 'syncing',
       Uploading: 'uploading',
       Charging: 'charging',

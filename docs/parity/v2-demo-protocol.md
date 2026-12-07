@@ -24,7 +24,7 @@ kinds 3 (196-byte challenge) and 4 (264-byte result). `0x0524` LIST is unchanged
 | `0x0528` | encode context BEGIN | attempt 199 unsigned, nonzero u32 | VALUE 30, eight bytes |
 | `0x0529` | decode context snapshot | VALUE 30 bytes | attempt 199, state 200, result 24 unsigned; PAYLOAD 33 bytes |
 | `0x052a` | validate context document shape | kind 151 unsigned (3/4), VALUE 30 bytes | kind 151, length 150 unsigned |
-| `0x052b` | decode authorization identity | VALUE 30 bytes, exact 408-byte document | Typed structural identity below |
+| `0x052b` | decode authorization identity | VALUE 30 authorization bytes, optional capability fields 137–139 and optional PAYLOAD 33 manifest bytes | Typed structural identity and expected manifest length |
 | `0x052c` | validate admission capability | VALUE 30 bytes, recovery 204 BOOL | Same capability fields as `0x0520` |
 
 New field IDs: 199 CONTEXT_ATTEMPT_ID, 200 CONTEXT_STATE,
@@ -57,8 +57,24 @@ matching the reference; signatures, claims and time are never trusted here.
 
 Authorization output: profile154, storage147, policy167, channels201, flags69,
 owner165, generation129, min202/max203 lengths, session132 (BYTES16),
-recording13 (canonical UTF8), ciphertext hash144 (BYTES32). Other fields are
-UNSIGNED. This is structural extraction, not authorization verification.
+recording13 (canonical UTF8), ciphertext hash144 (BYTES32), manifest length168.
+Other fields are UNSIGNED. The device verifies the authorization signature.
+
+For ordinary recordings, Rust selects the exact authorization and manifest
+lengths from the signed document's declared suite. The byte pairs are X25519
+408/580, P-256 441/613, P-384 473/645 and RSA-2048 OAEP SHA-256 670/692.
+Native Android and Apple selection supply all three unsigned fields together
+(flags137, maximum signed blob bytes138, maximum manifest bytes139). Extended
+suites require both generic target (bit10) and recipient profiles (bit11).
+Omitting all three fields requests structural decoding only.
+
+The native receivers hash the full ordinary authorization for START and
+require every MANIFEST_CHUNK total to equal field168. Before forwarding an
+extended manifest they also pass PAYLOAD to check its suite, declared length
+and authorization digest. The legacy React Native bridges preserve
+the opaque documents for these checks. Marked transfers keep their 864-byte
+bundle, 408-byte audio authorization digest input and 580-byte audio manifest.
+
 Native compares these fields with the selected recording/material and retained
 owner. Replacement requires flag8, explicit recovery capability, different
 session and greater owner revision; failed admission preserves old checkpoint.
@@ -67,7 +83,7 @@ cannot reconstruct that missing evidence or authorize a replacement from it;
 native persistence and migration must handle this explicitly and fail closed
 when required historical evidence is unavailable.
 
-Capability decoder `0x0520` recognizes only mask `0x3ff`, including context bit8
+Capability decoder `0x0520` recognizes mask `0xfff`, including context bit8
 and recovery bit9, and retains structural readiness reads with flags0. The new
 admission validator requires `0x17f`, or `0x37f` for recovery, plus the same
 usable bounds. Missing capability never authorizes quiet legacy fallback.
@@ -155,9 +171,9 @@ with those owners. No facade, RN, Demo, version, publication, CI, physical-devic
 cryptographic implementation or trusted-time changes are included here.
 
 
-Unified-upload follow-up (2026-11-22): generic-target support assigns bit `0x400`,
-so the unknown-capability vector now injects `0x800`. Current canonical JSON,
-generated Rust digest, Apple/Android resources and native test pins use SHA-256
-`58e9d78cccc1f82ef8ce63f93ab473dbb006e715e5aa288d7a7fd3a11005bdf7`.
-The earlier validation above remains historical. Generator/resource checks pass;
-updated native XCTest/instrumentation execution is verified separately by PR CI.
+The current capability contract assigns bit `0x400` to generic targets and
+bit `0x800` to extended recipient profiles. The unknown-flag fixture therefore
+uses `0x1000`. The canonical JSON, generated Rust digest, Apple and Android
+resources, and native test pins share SHA-256
+`352b1b042406b5d67f61fd99fdb876f54501aa80ee370dcc15ac756bbfb2583a`.
+Earlier verification results above refer to the historical fixtures.

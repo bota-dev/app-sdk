@@ -1,5 +1,12 @@
 # AGENTS.md
 
+The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
+assigns paused to device state `0x08` and extends the existing recording snapshot
+with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)
+matches the session across fresh reads. Keep the active flag set during pause
+and send six-byte command results before activity notifications. Firmware
+support, native binary rebuilds and physical acceptance remain pending.
+
 Beta.24 prepares current main BLE security for Demo Android development delivery. Beta.23 is already published and must remain immutable. Regenerate canonical JS, Apple metadata and the complete Flutter inventory; retain independent latest-head approval, exact main CI/inventory and protected publication before Demo registry adoption. See [preflight](release/evidence/2.0.0-beta.24-preflight.md). This synchronized version does not extend the generated-RN security implementation to unmodified Flutter/native facades or claim physical acceptance.
 
 Local WiFi follows the [protocol contract](https://github.com/bota-dev/internal-docs/blob/feat/local-wifi-sync/device/App-Local-WiFi-Protocol-Contract.md) and [SDK integration guide](docs/parity/local-wifi.md).
@@ -382,7 +389,7 @@ See [follow-on evidence](docs/security/2026-10-07-new-alerts.md).
 Run the crafted URI/Ajv and existing schema/vector regressions; retain exact
 revision CI/release gates. See [security evidence](docs/security/2026-10-07-fast-uri.md).
 
-RecordingStatus has distinct six-byte results and 18-byte activity/UUID
+RecordingStatus has distinct six-byte results and 18- or 22-byte activity/UUID
 snapshots. Never decode UUID byte 5 as a result. Android waits for the requested
 activity or an explicit result. See [review](docs/parity/recording-control-notifications.md);
 publication and physical acceptance remain separate.

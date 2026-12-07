@@ -7,6 +7,38 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Optional recording activity
+
+The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
+from the existing status characteristics. Pass the exact connected handle
+returned by the manager. A result contains only `state` (idle, recording or
+paused), `recordingUuid` (32 lowercase hex digits, null when idle) and
+`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read).
+Keep Stop available while paused. No BLE Pause or Resume command is added.
+
+```ts
+const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
+const latest = await devices.getRecordingActivity(device)
+// On screen teardown or before replacing the connection
+await watch?.remove()
+```
+
+There is one activity observer per connection. Subscribing replaces it and
+reads the initial snapshot. Legacy recording observers and Start/Stop share
+the underlying monitor. A six-byte command result never changes the activity
+display. An 18- or 22-byte notification triggers a fresh session check, even
+at ATT MTU 23. The synchronous `canRefresh` gate can suspend notification
+reads during exclusive work. Refresh explicitly afterwards.
+
+Discard stale results on a link, binding or account change. Reconnect with a
+new handle and resubscribe. The listener receives null after monitor loss.
+An inconsistent session yields null. Transport or malformed status reads can
+reject. Refresh periodically to recover missed transitions. Keep the current
+device status available when duration is unknown. Adapters without these
+optional methods return null. Native platform and Flutter enum updates require
+matching rebuilt native libraries. This combined read API is currently
+implemented by the generated RN runtime.
+
 ## Generated JavaScript runtime and app OTA updates
 
 Use `deviceDisconnected` to update connection state after a peripheral reboot.
@@ -148,9 +180,11 @@ The generic BLE port reports actual radio and permission state through optional
 `readBluetoothState`/`observeBluetoothState` ports, normalized by generated Rust.
 Without those observations the generated client remains `unknown`, and
 `waitForBluetooth` cannot report readiness. Teardown joins state observations.
-BLE PLX MTU observations use its connected `requestMTUForDevice` result; Android
-scan-cache `devices()` entries can omit the negotiated capacity. Cancellation
-joins the submitted transaction before releasing the captured connection.
+On Android, the secure BLE PLX port can reuse the MTU negotiated by
+`connectToDevice` once when discovery on that link reports the same valid
+non-default value. Otherwise it uses the connected `requestMTUForDevice`
+operation. Android scan-cache entries can omit the negotiated capacity.
+Cancellation joins submitted transactions before releasing the connection.
 
 The named host values implement exported primitive interfaces. Hosts obtain
 Bluetooth permissions and own installed libraries. Files support scoped reopen,
@@ -169,9 +203,13 @@ import remains a compatibility gap outside the modern key target.
 Generated firmware update uses the canonical Rust OTA/reboot recovery loop.
 `firmwareRecovery.timeoutMs` can narrow its budget; `delayMs` is legacy-adapter
 behavior only. In generated JS mode, the first verified reboot/reconnect phase
-starts one recovery window; download/transfer time does not consume it and
-retries do not reset it. Fresh serial/version readback proves installation;
-an ACK cannot.
+starts one recovery window of up to five minutes. The SDK polls the connected
+device and reconnects on a lost link or failed read within the same window. The host persists the verification time, attempt identity and firmware SHA-256 with the device and target version.
+On restart, a fresh identity read can confirm the target immediately. A matching verified package can use the remaining
+window on the current link. When an expired or legacy record still reports the old version, the SDK returns
+`firmware_restart_required`. Passing `true` as the fourth argument of `performUpdateWithRecovery` authorizes a fresh transfer
+after that check. A live confirmation window still takes precedence. The generated host writes the device grant
+when the core admits the transfer. Repeated scans share exponential backoff across scan failures and failed version reads.
 Custom v2 providers use `readEncryptedUploadV2AuthNonce(operationId)` and the
 operation-scoped `registerEncryptedUploadV2Material`/`releaseEncryptedUploadV2Material`
 registry. Managed v2/BYO/status factories use supplied scoped HTTP effects.
@@ -292,6 +330,22 @@ SDK owns native session journaling, manifest replay, verification polling and
 signed-receipt delivery. See the [managed integration](../../docs/parity/v2-managed-backend.md)
 for the example, backend routes, restart trigger and release limits. Beta.10
 does not contain this helper. The low-level provider below remains supported.
+
+In unreleased source, `MANAGED_CAPTURE_RECOVERY_VERSION === 2` identifies
+the generated adapter with Dashboard preparation by device recording. Deploy
+the matching API first. Retry with the desired `transport` (`ble` or
+`local_wifi`). The SDK verifies ownership and requests a signed replacement
+when needed. The optional `inspectRecovery` result is a local hint.
+
+When migrating, pass `pendingCreate` only for a known uncertain attempt and
+`priorUpload` for a known pointer. Persist `awaiting_device_confirmation` in
+the optional asynchronous `onRecoveryState` callback and pass
+`allowCreate: false` when retrying published work. Keep the task until sync
+completes. A published Wi-Fi owner that still needs a hotspot join can return
+`BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED` on a BLE retry. Ask the user to
+retry with local Wi-Fi. See the
+[Dashboard recovery contract](../../docs/parity/v2-managed-backend.md#dashboard-recovery-by-capture)
+for migration, checkpoint reuse and firmware limits.
 
 The target encrypted-upload-v2 runtime is an additive `BotaDeviceSDK` API; it
 does not change the legacy `BotaClient` recording providers or events:
@@ -457,6 +511,11 @@ Missing/ambiguous identity or completion-pending evidence must not be discarded.
 
 ## Automatic retained uploads
 
+New legacy queue entries persist `transferPending` while waiting for a device file.
+On restart the manager can retry that exact interrupted transfer with its original
+recording ID. Older pending entries without enough evidence remain blocked. Keep
+the original queue and its scoped files.
+
 Configure `backgroundSyncEnabled: false` to disable automatic retained-upload
 recovery and restored-completed-file release before initialization. Explicit sync
 and cleanup remain available. `resumeUploads()` only unpauses operations and does
@@ -465,6 +524,17 @@ Host-owned explicit auto-sync calls remain separate. See the
 [admission scope and evidence](../../docs/parity/background-sync-admission.md).
 
 ### Unreleased local WiFi OS bridge
+
+The JS host accepts manifest chunks that arrive on the storage monitor before
+the matching PREPARED control notification. It still requires authenticated
+PREPARED and a verified manifest before opening the hotspot.
+
+Android hosts that stop transfers on a background event should track
+`onSystemNetworkChooserChange(pending)` in the options passed to
+`createNativeLocalWifiPort`. While a join is pending, the system Wi-Fi dialog
+can pause the visible Activity. Let the native module handle Activity stop and
+destruction during that interval. Keep explicit Stop available. This behavior
+requires a rebuilt Android app.
 
 The optional `BotaLocalWifiTransport` module and `/runtime` export
 `createNativeLocalWifiPort` connect native association/pinned TLS IO to the
@@ -500,3 +570,7 @@ This helper requires the matching qualified package before consumer enablement.
 The current direct recording activity, microphone/archive ownership, native
 bridges and consuming examples are documented in the [integration guide](../../docs/parity/recording-speech.md).
 This source preview is unreleased and requires backend and platform qualification.
+
+During OTA confirmation the host reports each scan's observation count and whether the stored peripheral ID was seen. Connect, discovery, serial comparison, link security admission and firmware reads carry the same scan attempt (zero denotes the original link), phase and available native BLE error numbers. A selected peripheral ID is a routing hint. The serial comparison identifies the device. Reports omit addresses, serials, packet contents and exception messages. These observations issue no additional BLE requests.
+
+On OTA reconnect the core matches the full public serial first. Before the first protected firmware-version read on each new connection, the host invokes the port’s security admission under the existing recovery deadline. The secure Android port confirms bonding and probes the protected link-security characteristic. Pairing refusal and missing permission return control to the caller. The diagnostic `link_security` includes the phase, scan attempt, stable SDK code and available numeric native errors. Consumers can use `diagnosticFirmwareErrorCode` from the runtime entry point to apply the same code allowlist to their exported journal.

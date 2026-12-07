@@ -4,6 +4,7 @@ import type { CountryConfigurationDelivery, CountryConfigurationResult } from '.
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 import type { FindDeviceCapabilities, FindDeviceStatus, FindDeviceRequest } from './findDevice';
+import type { RecordingActivity, RecordingActivityListener } from './recordingActivity';
 import type { BotaRuntimeSpec } from './runtimeAdapter';
 import { Buffer } from 'buffer';
 import type {
@@ -185,6 +186,9 @@ export type BotaDeviceSDKControlClient = {
     device: ConnectedDevice,
     grantBlob: string
   ): Promise<BotaRecordingControlResult>;
+  readRecordingActivity?(device: ConnectedDevice): Promise<RecordingActivity | null>;
+  subscribeToRecordingActivity?(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean):
+    Promise<BotaAsyncEventSubscription | null>;
   readRecordingState(device: ConnectedDevice): Promise<RecordingState>;
   subscribeToRecordingState(
     device: ConnectedDevice,
@@ -313,6 +317,12 @@ export type BotaUploadOwnershipResult =
     };
 
 export type BotaFirmwareImage = {
+  /** User explicitly requested a new transfer after an expired confirmation. */
+  restartRequested?: boolean;
+  /** Signed device grant, submitted only when the generated host starts a transfer. */
+  grantBlob?: string | (() => Promise<string>);
+  /** Published digest for the generated JS-host firmware download. */
+  sha256?: string;
   version: string;
   sizeBytes: number;
   crc32: number;
@@ -335,6 +345,7 @@ export type BotaFirmwareUpdateProgress = {
 };
 
 export type BotaDeviceSDKOTAClient = {
+  readonly grantsOnTransfer?: boolean;
   updateFirmware(
     device: ConnectedDevice,
     image: BotaFirmwareImage,
@@ -1128,6 +1139,14 @@ export const createBotaDeviceSDK = (
       );
     },
 
+    async readRecordingActivity(device) {
+      return nativeModule?.readRecordingActivity?.(toNativeConnectedDevice(device)) ?? null;
+    },
+
+    async subscribeToRecordingActivity(device, listener, shouldRefresh) {
+      return nativeModule?.subscribeToRecordingActivity?.(toNativeConnectedDevice(device), listener, shouldRefresh) ?? null;
+    },
+
     async readRecordingState(device) {
       return mapRecordingState(
         await requireNativeModule().readRecordingState(
@@ -1444,6 +1463,7 @@ export const createBotaDeviceSDK = (
   };
 
   const ota: BotaDeviceSDKOTAClient = {
+    grantsOnTransfer: options.generatedPolicy !== undefined,
     async updateFirmware(device, image, onProgress) {
       const module = requireNativeModule('updateFirmware');
       if (firmwareOperation) throw new BotaRuntimeCompatibilityError('operation_in_progress', 'updateFirmware');
@@ -1458,7 +1478,7 @@ export const createBotaDeviceSDK = (
             if (!controller.signal.aborted) onProgress?.(mapFirmwareProgress(event));
           });
           try {
-            await module.updateFirmware(toNativeConnectedDevice(device), nativeImage);
+            await module.updateFirmware(toNativeConnectedDevice(device), { ...nativeImage, sha256: image.sha256, ...(image.grantBlob ? { grantBlob: image.grantBlob } : {}), ...(image.restartRequested ? { restartRequested: true } : {}) });
             if (controller.signal.aborted) throw new BotaRuntimeCompatibilityError('operation_cancelled', 'updateFirmware');
           } finally { subscription.remove(); }
         } else await updateFirmwareWithRecovery(module, toNativeConnectedDevice(device), nativeImage,

@@ -30,6 +30,60 @@ function fixture(platform = 'ios', timeoutMs = 60_000) {
   return { port, calls, losses, address, manager, setValue(v) { value = v; }, setRead(f) { read = f; }, setBond(f) { bond = f; } };
 }
 
+test('Android uses the matching negotiated MTU once and never carries it to another link', async () => {
+  const f = fixture('android'), ctx = context();
+  let requests = 0, mtu = 517;
+  f.manager.connectToDevice = async (id, options) => {
+    assert.equal(options.requestMTU, 512);
+    return { id, mtu, async discoverAllServicesAndCharacteristics() { return { id, mtu }; } };
+  };
+  f.manager.requestMTUForDevice = async id => { requests++; return { id, mtu: 185 }; };
+  await f.port.connect('device', ctx);
+  await f.port.discoverServices('device', ctx);
+  await f.port.ensureSecure('device', ctx);
+  assert.equal(await f.port.getMtu('device', ctx), 517);
+  assert.equal(requests, 0);
+  assert.equal(await f.port.getMtu('device', ctx), 185);
+  assert.equal(requests, 1);
+  await f.port.disconnect('device', ctx);
+  mtu = 23;
+  await f.port.connect('device', ctx);
+  await f.port.discoverServices('device', ctx);
+  await f.port.ensureSecure('device', ctx);
+  assert.equal(await f.port.getMtu('device', ctx), 185);
+  assert.equal(requests, 2);
+});
+
+test('disconnect during discovery cannot supply an MTU to a replacement with the same ID', async () => {
+  const f = fixture('android'), ctx = context(), discovery = deferred();
+  f.manager.connectToDevice = async id => ({ id, mtu: 247,
+    async discoverAllServicesAndCharacteristics() { return discovery.promise; } });
+  f.manager.requestMTUForDevice = async id => ({ id, mtu: 185 });
+  await f.port.connect('device', ctx);
+  const stale = f.port.discoverServices('device', ctx);
+  await f.port.disconnect('device', ctx);
+  await f.port.connect('device', ctx);
+  discovery.resolve({ id: 'device', mtu: 247 });
+  await assert.rejects(stale, { code: 'connection_failed' });
+  assert.equal(await f.port.getMtu('device', ctx), 185);
+});
+
+test('an unconfirmed MTU and iOS retain the explicit connected observation', async () => {
+  for (const [platform, initial, discovered] of [
+    ['ios', 247, 247], ['android', 247, 185], ['android', 23, 23],
+    ['android', null, null], ['android', 518, 518], ['android', 247, undefined],
+  ]) {
+    const f = fixture(platform), ctx = context();
+    f.manager.connectToDevice = async id => ({ id, mtu: initial,
+      async discoverAllServicesAndCharacteristics() { return { id, mtu: discovered }; } });
+    f.manager.requestMTUForDevice = async id => ({ id, mtu: 512 });
+    await f.port.connect('device', ctx);
+    if (discovered !== undefined) await f.port.discoverServices('device', ctx);
+    await f.port.ensureSecure('device', ctx);
+    assert.equal(await f.port.getMtu('device', ctx), 512);
+  }
+});
+
 test('Android waits for bond and a fresh encrypted read before allowing business writes', async () => {
   const f = fixture('android'), ctx = context(), gate = deferred();
   f.setBond(() => gate.promise);
@@ -48,7 +102,7 @@ for (const bytes of [[1, 0, 16, 0], [1, 1, 7, 0], [2, 1, 16, 0], [1, 1, 16], [1,
   test(`rejects invalid security proof ${bytes} without allowing business writes`, async () => {
     const f = fixture(), ctx = context(); f.setValue(bytes);
     await f.port.connect('device', ctx);
-    await assert.rejects(f.port.ensureSecure('device', ctx), { code: 'ble_security_failed' });
+    await assert.rejects(f.port.ensureSecure('device', ctx), { code: 'ble_security_failed', securityStep: 'proof_validation' });
     await assert.rejects(f.port.write(f.address, Uint8Array.of(5), true, ctx), { code: 'ble_security_required' });
     assert(!f.calls.includes('write'));
   });

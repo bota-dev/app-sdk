@@ -47,6 +47,7 @@ public enum class DeviceState {
     LowBattery,
     StorageFull,
     Error,
+    Paused,
 }
 
 public enum class LteStatus {
@@ -79,6 +80,8 @@ public data class DeviceFlags(
     public val wifiConnected: Boolean,
     public val lteConnected: Boolean,
     public val syncActive: Boolean,
+    /** False also means the firmware did not verify Internet reachability. */
+    public val wifiNoInternet: Boolean = false,
 )
 
 public data class ModemInfo(

@@ -363,9 +363,11 @@ public class RecordingManager internal constructor() {
             }
             if (runtime.connectionGeneration(device.id) != generation) throw cancelled(BotaOperation.TransferRecording)
             runtime.connection.require(device)
-            val authorization = runtime.decodeEncryptedUploadV2Authorization(material.authorization.copyOfRange(0, minOf(408, material.authorization.size)))
+            val authorization = runtime.decodeEncryptedUploadV2Authorization(
+                material.authorization.let { if (it.size == 864) it.copyOf(408) else it }, capability.capabilities,
+            )
             val replacement = dev.bota.sdk.internal.host.validateEncryptedUploadV2Material(
-                material, recording, checkpoint, authorization,
+                material, recording, checkpoint, authorization, capability.capabilities.flags,
             )
             runtime.validateEncryptedUploadV2Admission(capability.rawValue, authorization.flags and 8u != 0u)
             val resumableCheckpoint = checkpoint.takeUnless { replacement }

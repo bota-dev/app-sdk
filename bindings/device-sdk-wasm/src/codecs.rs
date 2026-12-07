@@ -1120,6 +1120,68 @@ mod wasm {
             .map_err(error_to_js)
     }
 
+    #[wasm_bindgen(js_name = admittedManifestLength)]
+    pub fn admitted_manifest_length(
+        bytes: &[u8],
+        flags: u32,
+        signed: u16,
+        manifest: u16,
+    ) -> Result<usize, JsValue> {
+        use bota_device_sdk_core::protocol::OrdinaryRecipientProfile;
+        let profile = OrdinaryRecipientProfile::from_authorization(bytes).map_err(error_to_js)?;
+        Ok(if profile.supported_by_limits(flags, signed, manifest) {
+            profile.manifest_length
+        } else {
+            0
+        })
+    }
+
+    #[wasm_bindgen(js_name = validateRecipientMaterial)]
+    pub fn validate_recipient_material(
+        authorization: &[u8],
+        manifest: &[u8],
+        receipt: &[u8],
+    ) -> Result<bool, JsValue> {
+        use bota_device_sdk_core::{
+            generated::protocol as wire, protocol::OrdinaryRecipientProfile,
+        };
+        use sha2::{Digest, Sha256};
+        let profile = OrdinaryRecipientProfile::validate_pair(authorization, manifest)
+            .map_err(error_to_js)?;
+        if receipt.is_empty() {
+            return Ok(true);
+        }
+        // Correlate the receipt before relaying it. Firmware verifies the signature.
+        if receipt.len() != wire::COMPLETION_RECEIPT_V2_FIXED_LENGTH
+            || receipt[..8] != wire::COMPLETION_RECEIPT_V2_MAGIC[..]
+            || receipt[8..10] != authorization[8..10]
+            || receipt[10..12] != (receipt.len() as u16).to_le_bytes()
+            || receipt[wire::COMPLETION_RECEIPT_V2_RESULT_OFFSET] != 2
+            || receipt[12] != authorization[12]
+            || receipt[14..16] != authorization[13..15]
+            || receipt[16..28] != authorization[32..44]
+            || receipt[48..64] != authorization[88..104]
+            || receipt[64..80] != authorization[120..136]
+        {
+            return Ok(false);
+        }
+        let target =
+            wire::UPLOAD_AUTHORIZATION_V2_STAGING_OBJECT_DIGEST_OFFSET + profile.digest_shift();
+        let ciphertext =
+            wire::UPLOAD_AUTHORIZATION_V2_CIPHERTEXT_SHA256_OFFSET + profile.digest_shift();
+        let publication = wire::COMPLETION_RECEIPT_V2_PUBLICATION_IDENTITY_DIGEST_OFFSET;
+        let mut digest = Sha256::new();
+        digest.update(b"bota/enc-v2/target-completion/v1");
+        digest.update(&authorization[target..target + 32]);
+        digest.update(Sha256::digest(manifest));
+        digest.update(&authorization[ciphertext..ciphertext + 32]);
+        let recorded = wire::COMPLETION_RECEIPT_V2_CIPHERTEXT_SHA256_OFFSET;
+        Ok(
+            receipt[recorded..recorded + 32] == authorization[ciphertext..ciphertext + 32]
+                && receipt[publication..publication + 32] == digest.finalize()[..],
+        )
+    }
+
     #[wasm_bindgen(js_name = decodeUploadAuthorizationIdentity)]
     pub fn decode_upload_authorization_identity_wasm(bytes: &[u8]) -> Result<JsValue, JsValue> {
         let value =

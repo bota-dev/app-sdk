@@ -73,6 +73,7 @@ pub enum DeviceState {
     StorageFull,
     Error,
     Unknown(u8),
+    Paused,
 }
 
 impl DeviceState {
@@ -86,6 +87,7 @@ impl DeviceState {
             protocol::DEVICE_STATE_LOW_BATTERY => Self::LowBattery,
             protocol::DEVICE_STATE_STORAGE_FULL => Self::StorageFull,
             protocol::DEVICE_STATE_ERROR => Self::Error,
+            protocol::DEVICE_STATE_PAUSED => Self::Paused,
             value => Self::Unknown(value),
         }
     }
@@ -100,6 +102,7 @@ impl DeviceState {
             Self::LowBattery => protocol::DEVICE_STATE_LOW_BATTERY,
             Self::StorageFull => protocol::DEVICE_STATE_STORAGE_FULL,
             Self::Error => protocol::DEVICE_STATE_ERROR,
+            Self::Paused => protocol::DEVICE_STATE_PAUSED,
             Self::Unknown(value) => value,
         }
     }
@@ -113,6 +116,10 @@ pub struct DeviceFlags {
     pub wifi_connected: bool,
     pub lte_connected: bool,
     pub sync_active: bool,
+    /// The firmware reported no Internet on the current Wi-Fi association.
+    /// False also covers older firmware and an unverified connection.
+    #[serde(default)]
+    pub wifi_no_internet: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

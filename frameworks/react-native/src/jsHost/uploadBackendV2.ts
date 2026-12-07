@@ -1,4 +1,6 @@
 import { Buffer } from 'buffer';
+import { readTransferCheckpoint, type TransferOwner } from './transferCheckpoint';
+import type { EncryptedUploadV2PendingCreate, EncryptedUploadV2RecoveryState } from '../encryptedUploadV2Backend';
 import type { BotaUploadBackendAdapter } from '../runtimeAdapter';
 import type {
   JsFilePort, JsHostContext, JsPersistencePort, JsValue, OpaqueHostHandle, RawJsCoreFactory,
@@ -51,7 +53,7 @@ export interface JsEncryptedUploadV2BackendOptions {
   readonly now?: () => number;
   readonly wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 }
-export type JsEncryptedUploadV2Backend = Pick<BotaUploadBackendAdapter, 'prepare' | 'cancel' | 'complete'> & {
+export type JsEncryptedUploadV2Backend = Pick<BotaUploadBackendAdapter, 'prepare' | 'cancel' | 'complete' | 'prepareWithRecovery' | 'inspectManagedRecovery'> & {
   drain(operationId: string): Promise<void>;
   dispose(): Promise<void>;
 };
@@ -63,15 +65,19 @@ interface Input {
   [key: string]: unknown;
 }
 interface Entry { recordingId: string; sessionId?: string; ownerRevision?: number }
+type Recovery = NonNullable<Parameters<NonNullable<BotaUploadBackendAdapter['prepareWithRecovery']>>[3]>;
 interface Journal {
+  localRecoveryParents?: Entry[];
+  recoveryRoute?: { channel: string; localWifiRawValueHex?: string };
   entry?: Entry;
   phase: string;
+  transport?: string;
   authorizationNonceSha256?: string;
   retainedAuthorizationExpired?: true;
   recoveryNonceBase64?: string;
   [key: string]: unknown;
 }
-interface Session { session_id: string; owner_revision: number; policy: string; expires_at: string; state?: string }
+interface Session { channel?: 'ble' | 'local_wifi'; session_id: string; owner_revision: number; policy: string; expires_at: string; state?: string }
 interface Slot {
   readonly input: Input;
   readonly context: JsHostContext;
@@ -82,6 +88,15 @@ interface Slot {
   readonly contexts: Map<number, Record<string, unknown>>;
   readonly ownerSignals: Map<AbortSignal, () => void>;
   readonly releaseScope: () => void;
+  readonly pendingPhase?: EncryptedUploadV2PendingCreate['phase'];
+  readonly onState?: (state: EncryptedUploadV2RecoveryState) => void | Promise<void>;
+  recoveryState?: EncryptedUploadV2RecoveryState;
+  readonly recovery?: Recovery;
+  checkpointOwner?: { sessionId: string; ownerRevision: number };
+  wifiCheckpoint?: boolean;
+  publishedStatus?: string;
+  processing?: boolean;
+  expectedSuccessor?: Entry;
   preparing: boolean;
   cancelled: boolean;
   work: Promise<string>;
@@ -138,6 +153,19 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     if (result.error) throw failure(object(result.error).code as string);
     return object(result.value);
   };
+  const notify = async (slot: Slot, state: EncryptedUploadV2RecoveryState) => {
+    check(slot);
+    if (slot.recoveryState === state) return;
+    await slot.onState?.(state);
+    check(slot);
+    slot.recoveryState = state;
+  };
+  // Pre-capability lookup uses the same Rust keys as the transfer host. A legacy
+  // checkpoint is a routing hint. The transfer still verifies owner, prefix and file.
+  const checkpoints = async (capture: Pick<Input, 'scope' | 'recording'>, context: JsHostContext) => {
+    const local = { scope: namespace, serialNumber: capture.scope.serialNumber, recording: capture.recording } as JsValue;
+    return readTransferCheckpoint(options.core, options.persistence, local, context);
+  };
   const track = <T>(slot: Slot, promise: Promise<T>): Promise<T> => {
     slot.pending.add(promise);
     void promise.then(() => slot.pending.delete(promise), () => slot.pending.delete(promise));
@@ -166,13 +194,22 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     if (await options.persistence.load(slot.key, context) !== null) throw failure('BOTA_UPLOAD_JOURNAL');
     slot.journal = null;
   };
-  const rollback = async (slot: Slot, entry?: Entry) => {
+  const rollback = async (slot: Slot, previous: Journal | null, entry?: Entry) => {
     const proof = await options.persistence.load(slot.key, persistenceContext(slot));
     const plan = reduce(slot.input, { type: 'RollbackRejectedCreate', record: proof, entry: entry ?? null });
-    if (plan.remove) await remove(slot); else await save(slot, entry);
+    if (previous) await persist(slot, previous);
+    else if (plan.remove) await remove(slot);
+    else await save(slot, entry);
   };
-  const http = async (slot: Slot, path: string, body?: string, drain = false,
-    beforeDispatch?: () => Promise<void>, authorizationRejected?: () => Promise<void>): Promise<string> => {
+  const http = async (slot: Slot, path: string, body?: string, {
+    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal,
+  }: {
+    drain?: boolean;
+    preparedStatus?: (status: number) => void;
+    beforeDispatch?: () => Promise<void>;
+    authorizationRejected?: () => Promise<void>;
+    validateRenewal?: () => void;
+  } = {}): Promise<string> => {
     check(slot);
     const token = await options.requestCredentials(slot.input.operationId, slot.controller.signal);
     check(slot);
@@ -181,7 +218,12 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' };
     if (slot.input.scope.organizationId) headers['X-Organization-Id'] = slot.input.scope.organizationId;
     await beforeDispatch?.();
-    check(slot);
+    try { check(slot); } catch (error) {
+      // No request left the host. Restore the exact pre-dispatch uncertainty.
+      if (beforeDispatch) await authorizationRejected?.();
+      throw error;
+    }
+    validateRenewal?.();
     const controller = new AbortController();
     const limits = reduce(slot.input, { type: 'Limits' });
     const deadline = setTimeout(() => controller.abort(), drain ? limits.drainTimeoutMs : limits.requestTimeoutMs);
@@ -192,28 +234,48 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           ...(body === undefined ? {} : { body }), redirect: 'error', credentials: 'omit', signal: controller.signal });
         if (!drain) check(slot);
         if (response.redirected || response.url !== url || !Number.isInteger(response.status)) throw failure('BOTA_UPLOAD_INVALID_DOCUMENT');
-        const text = await readBody(response, limits.responseBytes, controller.signal);
+        const text = await readBody(response, limits.responseBytes, controller.signal).catch(error => {
+          // A truncated renewal response must not hide a known rejection.
+          if (validateRenewal && response.status >= 400 && response.status <= 599) {
+            throw new HttpFailure(response.status, false, false);
+          }
+          throw error;
+        });
         if (!drain) check(slot);
         const policy = reduce(slot.input, { type: 'HttpResponse', status: response.status, responseJson: text });
+        if (preparedStatus && policy.identityConflict) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+        preparedStatus?.(response.status);
         if (policy.authorizationRejected && authorizationRejected) {
-          check(slot); await authorizationRejected();
+          await authorizationRejected();
         }
         if (!policy.success) throw new HttpFailure(response.status, policy.stagingMissing, policy.recordingDeleted);
         return text;
       } catch (error) {
         if (!drain) check(slot);
-        throw error instanceof BotaJsHostError || error instanceof HttpFailure ? error : failure('BOTA_UPLOAD_TRANSPORT');
+        if (error instanceof BotaJsHostError || error instanceof HttpFailure) throw error;
+        // Native adapters report our request deadline as cancellation. Only
+        // caller cancellation or an explicit permanent failure stops retries.
+        if (!controller.signal.aborted && error && typeof error === 'object') {
+          const native = error as { code?: unknown; retryable?: unknown; reason?: unknown };
+          if (native.code === 'cancelled') throw failure('BOTA_UPLOAD_CANCELLED');
+          if (native.code === 'http_transport_failed' && native.retryable === false) {
+            const reason = native.reason === 'tls' || native.reason === 'policy' || native.reason === 'file_read'
+              ? native.reason : 'unknown';
+            throw new BotaJsHostError('http_transport_failed', 'EncryptedUploadV2', false, undefined, reason);
+          }
+        }
+        throw failure('BOTA_UPLOAD_TRANSPORT');
       } finally { clearTimeout(deadline); slot.cancellable.delete(controller); }
     })();
     return track(slot, request);
   };
-  const retry = async <T>(slot: Slot, body: () => Promise<T>): Promise<T> => {
+  const retry = async <T>(slot: Slot, body: () => Promise<T>, policy: 'standard' | 'stagingRenewal' = 'standard'): Promise<T> => {
     for (let attempt = 0; ; attempt++) {
       check(slot);
       try { const value = await body(); check(slot); return value; }
       catch (error) {
         check(slot);
-        const plan = reduce(slot.input, { type: 'HttpPolicy', attempt,
+        const plan = reduce(slot.input, { type: 'HttpPolicy', attempt, stagingRenewal: policy === 'stagingRenewal',
           status: error instanceof HttpFailure ? error.status : null,
           transportFailure: error instanceof BotaJsHostError && error.code === 'BOTA_UPLOAD_TRANSPORT' });
         if (!plan.retry) throw error;
@@ -235,68 +297,122 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const bytes = await nonce(slot);
     try {
       const previous = { ...slot.entry! };
+      const journal = slot.journal;
       const plan = reduce(slot.input, { type: 'CreateSession', entry: previous, nonce: Array.from(bytes) });
-      const response = await http(slot, plan.path, plan.bodyJSON, true,
-        () => save(slot, previous, 'session_create_unknown'), () => rollback(slot, previous));
-      const committed = reduce(slot.input, { type: 'AcceptPointer', recordingId: previous.recordingId, responseJson: response }).entry;
+      const response = await http(slot, plan.path, plan.bodyJSON, {
+        drain: true, beforeDispatch: () => save(slot, previous, 'session_create_unknown'),
+        authorizationRejected: () => rollback(slot, journal, previous),
+      });
       const digest = reduce(slot.input, { type: 'NonceHash', nonce: Array.from(bytes) }).sha256;
+      const committed = reduce(slot.input, { type: 'AcceptPointer', recordingId: previous.recordingId,
+        responseJson: response }).entry;
       await save(slot, committed, 'ready', { authorizationNonceSha256: digest });
       return response;
     } finally { bytes.fill(0); }
   };
-  const readExisting = async (slot: Slot): Promise<string | undefined> => {
-    const previous = slot.entry!;
-    const plan = reduce(slot.input, { type: 'ReconcilePlan' });
-    if (slot.journal?.phase !== 'reconcile_required' || !plan.path) {
-      try { return await retry(slot, () => http(slot, sessionPath(slot))); }
-      catch (error) {
-        if (!(error instanceof HttpFailure && error.status === 404 && plan.path)) throw error;
+  const createRecording = async (slot: Slot, plan: { path: string; bodyJSON: string }) => {
+    const previous = slot.journal;
+    const text = await http(slot, plan.path, plan.bodyJSON, {
+      drain: true, beforeDispatch: () => save(slot, undefined, 'recording_create_unknown'),
+      authorizationRejected: () => rollback(slot, previous),
+    });
+    const entry = reduce(slot.input, { type: 'AcceptRecording', responseJson: text }).entry;
+    await save(slot, entry);
+  };
+  const statusOf = (slot: Slot, entry: Entry) => retry(slot, () => http(slot, sessionPath(slot, entry)));
+  // The first prepare is read-only. Only an explicit challenge can trigger
+  // the nonce-bearing request, which may atomically create the recording and owner.
+  const prepareCapture = async (slot: Slot, first: Record<string, any>): Promise<string> => {
+    await notify(slot, 'reconciling');
+    const previous = slot.entry;
+    const journal = slot.journal;
+    const request = async (plan: Record<string, any>, dispatch: boolean) => {
+      let status = 0;
+      const preparedStatus = (value: number) => { status = value; };
+      let text: string;
+      try {
+        text = dispatch
+          ? await http(slot, plan.path, plan.bodyJSON, { preparedStatus, drain: true,
+              beforeDispatch: () => save(slot, previous, previous ? 'session_create_unknown' : 'recording_create_unknown'),
+              authorizationRejected: () => rollback(slot, journal, previous) })
+          : await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { preparedStatus }));
+      } catch (error) {
+        if (!(error instanceof HttpFailure && error.recordingDeleted)) throw error;
+        check(slot);
+        await save(slot, previous, 'recording_deleted');
+        throw failure('BOTA_UPLOAD_RECORDING_DELETED');
       }
-    }
-
-    // The device-scoped lookup is read-only. A legacy server can return null
-    // for either an absent or a hard-deleted row. Neither authorizes recreation.
-    let result: string;
-    try { result = await retry(slot, () => http(slot, plan.path, plan.bodyJSON)); }
-    catch (error) {
-      if (!(error instanceof HttpFailure && error.recordingDeleted)) throw error;
-      check(slot);
-      await save(slot, previous, 'recording_deleted');
-      throw failure('BOTA_UPLOAD_RECORDING_DELETED');
-    }
-    check(slot);
-    const entry: Entry | null = reduce(slot.input, { type: 'ReconcilePointer', previous, responseJson: result }).entry;
-    const unavailable = async (): Promise<never> => {
-      await save(slot, previous, 'reconcile_required', { recoveryNonceBase64: slot.journal?.recoveryNonceBase64 ?? null });
-      throw failure('BOTA_UPLOAD_RECORDING_UNAVAILABLE');
+      const proof = reduce(slot.input, { type: 'Prepared', previous: previous ?? null, status,
+        recovering: !!journal?.recoveryNonceBase64, allowCreate: plan.allowCreate,
+        checkpointSessionId: slot.checkpointOwner?.sessionId, checkpointOwnerRevision: slot.checkpointOwner?.ownerRevision,
+        nonceSha256: plan.nonceSha256, responseJson: text });
+      return { text, proof };
     };
-    if (!entry) return unavailable();
-    if (!entry.sessionId) {
-      // A known pending recording with no session can use the original create
-      // flow, including its durable unknown-outcome guard and a new nonce.
-      await save(slot, entry);
-      return undefined;
+    let result = await request(first, false);
+    if (result.proof.needsNonce) {
+      const bytes = await nonce(slot);
+      try { result = await request(preparePlan(slot, bytes), true); }
+      finally { bytes.fill(0); }
     }
-    let status: string;
-    try { status = await retry(slot, () => http(slot, sessionPath(slot, entry))); }
-    catch (error) {
-      if (error instanceof HttpFailure && error.status === 404) return unavailable();
-      throw error;
+    const { text, proof } = result;
+    const entry = proof.entry as Entry;
+    const same = previous?.sessionId === entry.sessionId;
+    if (same && journal?.transport && journal.transport !== proof.channel) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+    if (same && journal?.authorizationNonceSha256 && journal.authorizationNonceSha256 !== proof.nonceSha256) {
+      throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
     }
-    check(slot);
-    const proof = reduce(slot.input, { type: 'ReconciledAuthorization', entry, responseJson: status });
-    await save(slot, entry, 'ready', { authorizationNonceSha256: proof.nonceSha256,
-      recoveryNonceBase64: previous.sessionId === entry.sessionId ? slot.journal?.recoveryNonceBase64 ?? null : null });
-    return status;
+    if (proof.expectedSuccessor) {
+      // Replay the original request before attributing a local prefix to the child.
+      slot.expectedSuccessor = proof.expectedSuccessor;
+      const parent = await statusOf(slot, previous!);
+      const old = reduce(slot.input, { type: 'ReconciledAuthorization', entry: previous, responseJson: parent,
+        replayParent: true, expectedNonceSha256: journal?.authorizationNonceSha256 });
+      await save(slot, previous, 'ready', { transport: old.channel, authorizationNonceSha256: old.nonceSha256,
+        recoveryNonceBase64: journal!.recoveryNonceBase64, recoveryRoute: journal!.recoveryRoute });
+      return restore(slot, parent);
+    }
+    const replay = same && !proof.published && !proof.processing;
+    await save(slot, entry, 'ready', { transport: proof.channel, authorizationNonceSha256: proof.nonceSha256,
+      recoveryNonceBase64: replay ? journal?.recoveryNonceBase64 : undefined,
+      recoveryRoute: replay ? journal?.recoveryRoute : undefined });
+    slot.processing = proof.processing;
+    if (proof.created || proof.processing || proof.published) return text;
+    return restore(slot, text);
+  };
+  const preparePlan = (slot: Slot, bytes?: Uint8Array) => reduce(slot.input, {
+    type: 'PreparePlan', previous: slot.entry ?? null, allowCreate: slot.recovery?.allowCreate !== false,
+    hasCheckpoint: !!slot.checkpointOwner, nonce: bytes && Array.from(bytes),
+  });
+  const awaitPublished = async (slot: Slot): Promise<string> => {
+    const limits = reduce(slot.input, { type: 'Limits' });
+    for (let poll = 0; poll < limits.maximumPolls; poll++) {
+      const text = await statusOf(slot, slot.entry!);
+      const proof = reduce(slot.input, { type: 'ReconciledAuthorization', entry: slot.entry, responseJson: text,
+        expectedChannel: slot.journal?.transport, expectedNonceSha256: slot.journal?.authorizationNonceSha256 });
+      if (proof.published) return text;
+      if (!proof.processing) throw failure('BOTA_UPLOAD_STATE');
+      await wait(2000, slot.controller.signal);
+    }
+    throw failure('BOTA_UPLOAD_PENDING');
   };
   const restore = async (slot: Slot, status: string): Promise<string> => {
     const visited: string[] = [];
+    let text = status;
     const limits = reduce(slot.input, { type: 'Limits' });
     for (let hop = 0; hop <= limits.maximumRecoveryHops; hop++) {
       if (!slot.entry?.sessionId) throw failure('BOTA_UPLOAD_STATE');
       const parent = { ...slot.entry };
+      // A newer remote revision alone cannot rebind a Wi-Fi checkpoint. Stop
+      // before another rotation. A pending parent replay can still prove the
+      // missing link. BLE-only replacement restarts after device admission.
+      const checkpoint = slot.checkpointOwner;
+      if (checkpoint && !slot.expectedSuccessor
+          && (slot.wifiCheckpoint || slot.journal?.transport === 'local_wifi' || object(slot.input.capability).localWifiRawValueHex)
+          && ![parent, ...(slot.journal?.localRecoveryParents ?? [])].some(owner =>
+            owner.sessionId === checkpoint.sessionId && owner.ownerRevision === checkpoint.ownerRevision)) {
+        throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+      }
       visited.push(parent.sessionId!);
-      const text = hop === 0 ? status : await retry(slot, () => http(slot, sessionPath(slot)));
       let next = reduce(slot.input, { type: 'RestoreDecision', entry: parent, responseJson: text,
         retainedAuthorizationRejected: slot.journal?.retainedAuthorizationExpired === true,
         nowMs: String(now()), authorizationNonceSha256: slot.journal?.authorizationNonceSha256 ?? null,
@@ -311,16 +427,28 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
             recoveryNonceBase64: slot.journal?.recoveryNonceBase64 ?? null, nonce: Array.from(bytes), hop });
         }
         if (!next.recover) {
+          if (slot.expectedSuccessor) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
           slot.retryAcceptedAuthorization = next.retryAcceptedAuthorization === true;
           return text;
         }
-        const plan = reduce(slot.input, { type: 'RecoverSession', entry: parent, nonce: Array.from(bytes!), expired: next.expired });
-        await save(slot, parent, 'ready', { recoveryNonceBase64: plan.recoveryNonceBase64 });
-        await retry(slot, async () => {
-          const response = await http(slot, plan.path, plan.bodyJSON, true);
-          const successor = reduce(slot.input, { type: 'AcceptRecovery', parent, responseJson: response, visited }).entry as Entry;
-          await save(slot, successor, 'ready', { authorizationNonceSha256: plan.nonceSha256, recoveredFrom: parent });
-        });
+        const plan = reduce(slot.input, { type: 'RecoverSession', entry: parent, nonce: Array.from(bytes!), expired: next.expired,
+          sourceChannel: slot.journal?.transport, replay: !!slot.journal?.recoveryNonceBase64, replayRoute: slot.journal?.recoveryRoute });
+        const expectedChannel = plan.recoveryRoute?.channel ?? slot.journal?.transport;
+        await save(slot, parent, 'ready', { recoveryNonceBase64: plan.recoveryNonceBase64, recoveryRoute: plan.recoveryRoute });
+        const response = await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { drain: true }));
+        const successor = reduce(slot.input, { type: 'AcceptRecovery', parent, responseJson: response, visited }).entry as Entry;
+        if (slot.expectedSuccessor && canonical(slot.expectedSuccessor) !== canonical(successor)) {
+          throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+        }
+        // Recovery may return a child created by a concurrent caller. Prove the
+        // child and the exact persisted nonce before saving a checkpoint lineage.
+        text = await statusOf(slot, successor);
+        const proof = reduce(slot.input, { type: 'ReconciledAuthorization', entry: successor, expectedChannel,
+          expectedNonceSha256: plan.nonceSha256, responseJson: text });
+        await save(slot, successor, 'ready', { transport: slot.journal?.transport ? proof.channel : undefined,
+          authorizationNonceSha256: plan.nonceSha256, recoveredFrom: parent });
+        slot.processing = proof.processing;
+        slot.expectedSuccessor = undefined;
       } finally { bytes?.fill(0); }
     }
     throw failure('BOTA_UPLOAD_EXPIRED');
@@ -335,7 +463,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       slot.uploadCiphertext = false; slot.needsManifest = false;
     }
   };
+  const transferOwner = (slot: Slot): TransferOwner | undefined => {
+    if (!slot.journal?.transport || !slot.session?.channel) return undefined;
+    const parents = slot.journal.localRecoveryParents ?? [];
+    const previous = slot.checkpointOwner ? parents.find(p => p.sessionId === slot.checkpointOwner!.sessionId
+      && p.ownerRevision === slot.checkpointOwner!.ownerRevision) : parents[parents.length - 1];
+    return { transport: slot.session.channel, published: slot.session.state === 'published',
+      ...(previous?.sessionId && previous.ownerRevision
+        ? { previousOwner: { sessionId: previous.sessionId, ownerRevision: previous.ownerRevision } } : {}) };
+  };
   const material = (slot: Slot): JsEncryptedUploadV2Material => ({
+    transfer: transferOwner(slot),
     async authorization(context) { check(slot, context); return slot.authorization!.slice(); },
     ...(slot.retryAcceptedAuthorization ? {
       async retainedAuthorizationExpired(context: JsHostContext) {
@@ -355,7 +493,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       check(slot, context);
       const bytes = await nonce(slot);
       try {
-        const plan = reduce(slot.input, { type: 'LocalControlGrant', sessionId, nonce: Array.from(bytes) });
+        const plan = reduce(slot.input, { type: 'LocalControlGrant', sessionId, nonce: Array.from(bytes),
+          publishedWifi: slot.session?.state === 'published' && slot.session.channel === 'local_wifi' });
         const response = await http(slot, plan.path, plan.bodyJSON);
         check(slot, context); return response;
       } finally { bytes.fill(0); }
@@ -372,9 +511,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       check(slot, context); reduce(slot.input, { type: 'VerifyEvidence', evidence: mapEvidence(evidence) });
       if (!slot.uploadCiphertext) return;
       if (sink.scope !== namespace || sink.kind !== 'file') throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-      const plan = reduce(slot.input, { type: 'StagingRequest', entry: slot.entry, evidence: mapEvidence(evidence),
-        expiresAt: slot.session!.expires_at, nowMs: String(now()) });
-      const text = await http(slot, plan.path, plan.bodyJSON);
+      // Only renew the target. An uncertain file upload needs manifest reconciliation.
+      const stagingRequest = () => {
+        check(slot, context);
+        return reduce(slot.input, { type: 'StagingRequest', entry: slot.entry, evidence: mapEvidence(evidence),
+          expiresAt: slot.session!.expires_at, nowMs: String(now()) });
+      };
+      const text = await retry(slot, () => {
+        const plan = stagingRequest();
+        // Credential refresh can outlive the session.
+        return http(slot, plan.path, plan.bodyJSON, { validateRenewal: stagingRequest });
+      }, 'stagingRenewal');
       const target = reduce(slot.input, { type: 'Staging', responseJson: text, genericTarget: slot.externalTarget, expiresAt: slot.session!.expires_at, nowMs: String(now()) });
       exactUrl(target.url);
       check(slot, context);
@@ -403,6 +550,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         check(slot, context);
         if (after.durableUnits !== expected) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
       } finally { options.core.codec('hasherFree', { decoderId: hashId }); }
+      stagingRequest(); // Recheck expiry after hashing the file.
       await track(slot, options.uploadFile(target as JsV2UploadTarget, sink, context));
       check(slot, context);
     },
@@ -410,6 +558,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     ...(slot.input.recording.markersRequired ? {
       async submitMarkers(documents: readonly JsEncryptedUploadV2MarkerDocument[], evidence: JsValue, context: JsHostContext) {
         check(slot, context);
+        if (slot.session?.state === 'published') return;
         const plan = reduce(slot.input, { type: 'MarkerBatch', entry: slot.entry, evidence: mapEvidence(evidence), count: documents.length });
         const encoded: string[] = [];
         for (let index = 0; index < documents.length; index++) {
@@ -436,10 +585,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       check(slot, context);
       const limits = reduce(slot.input, { type: 'Limits' });
       for (let poll = 0; poll < limits.maximumPolls; poll++) {
-        const text = await retry(slot, () => http(slot, sessionPath(slot)));
-        const decision = reduce(slot.input, { type: 'Finalize', entry: slot.entry, responseJson: text, evidence: mapEvidence(evidence) });
+        const text = slot.publishedStatus ?? await retry(slot, () => http(slot, sessionPath(slot)));
+        const decision = reduce(slot.input, { type: 'Finalize', entry: slot.entry, responseJson: text,
+          expectedChannel: slot.session?.channel, evidence: mapEvidence(evidence) });
         check(slot, context);
-        if (decision.published) { slot.receipt?.fill(0); slot.receipt = Uint8Array.from(decision.receipt); return; }
+        if (decision.published) {
+          await notify(slot, 'awaiting_device_confirmation');
+          check(slot, context);
+          slot.receipt?.fill(0);
+          slot.receipt = Uint8Array.from(decision.receipt);
+          return;
+        }
         await wait(decision.waitMs, slot.controller.signal);
       }
       throw failure('BOTA_UPLOAD_PENDING');
@@ -518,26 +674,51 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       check(slot);
       const saved = await options.persistence.load(slot.key, slot.context);
       check(slot);
-      const inspection = reduce(slot.input, { type: 'Inspect', record: saved });
-      slot.journal = saved === null ? null : inspection.record;
+      const inspection = reduce(slot.input, { type: 'Inspect', record: saved, pendingPhase: slot.pendingPhase ?? null });
+      slot.journal = inspection.record;
       slot.entry = inspection.entry ?? undefined;
-      if (slot.entry) await save(slot, slot.entry, slot.journal?.phase ?? 'ready',
-        { recoveryNonceBase64: slot.journal?.recoveryNonceBase64 ?? null });
-      if (!slot.entry) {
-        const plan = reduce(slot.input, { type: 'CreateRecording' });
-        const text = await http(slot, plan.path, plan.bodyJSON, true,
-          () => save(slot, undefined, 'recording_create_unknown'), () => rollback(slot));
-        const entry = reduce(slot.input, { type: 'AcceptRecording', responseJson: text }).entry;
-        await save(slot, entry);
+      // An imported native journal is a one-time seed. Never replace a newer
+      // managed owner or replay stale app evidence on subsequent starts.
+      if (!slot.journal && (slot.entry || slot.pendingPhase)) {
+        await save(slot, slot.entry, slot.pendingPhase ?? 'ready', {
+          authorizationNonceSha256: slot.recovery?.priorAuthorizationNonceSha256,
+          recoveryNonceBase64: slot.recovery?.priorRecoveryNonceBase64 });
+      } else if (saved !== null && canonical(saved) !== canonical(slot.journal)) {
+        await persist(slot, slot.journal!);
+      }
+      let response: string;
+      let restoring = true;
+      const dashboard = !!preparePlan(slot).path;
+      if (dashboard) {
+        const local = await checkpoints(slot.input, slot.context);
+        check(slot);
+        if (local?.transport === 'local_wifi') {
+          slot.wifiCheckpoint = true;
+          slot.checkpointOwner = reduce(slot.input, { type: 'CheckLocalCapture', checkpoint: local.checkpoint }) as Slot['checkpointOwner'];
+        } else if (local?.native || slot.input.checkpoint) {
+          const native = object(local?.native ?? slot.input.checkpoint);
+          slot.checkpointOwner = { sessionId: native.uploadSessionId, ownerRevision: native.ownerRevision };
+        }
+        response = await prepareCapture(slot, preparePlan(slot));
+      } else if (slot.entry?.sessionId) {
+        response = await restore(slot, await statusOf(slot, slot.entry));
+      } else {
+        if (slot.recovery?.allowCreate === false) throw failure('BOTA_UPLOAD_RECORDING_UNAVAILABLE');
+        if (!slot.entry) {
+          const plan = reduce(slot.input, { type: 'CreateRecording' });
+          await createRecording(slot, { path: plan.path, bodyJSON: plan.bodyJSON });
+        }
+        response = await createSession(slot);
+        restoring = false;
       }
       check(slot);
-      let status: string | undefined;
-      if (slot.entry!.sessionId) status = await readExisting(slot);
-      const restoring = status !== undefined;
-      const response = status === undefined ? await createSession(slot) : await restore(slot, status);
-      check(slot);
+      if (dashboard && slot.processing) response = await awaitPublished(slot);
       const selected = reduce(slot.input, { type: 'Session', entry: slot.entry, responseJson: response, restore: restoring });
       slot.session = selected.session; slot.uploadCiphertext = selected.uploadCiphertext; slot.needsManifest = selected.needsManifest;
+      if (slot.session!.state === 'published') {
+        if (dashboard) slot.publishedStatus = response;
+        await notify(slot, 'awaiting_device_confirmation');
+      }
       let marker: string | undefined;
       if (slot.input.recording.markersRequired) {
         const plan = reduce(slot.input, { type: 'MarkerAdmissionPlan', entry: slot.entry });
@@ -565,7 +746,28 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     }
   };
   const backend: JsEncryptedUploadV2Backend = {
-    prepare(inputJSON) {
+    async inspectManagedRecovery(captureJSON, signal) {
+      const check = () => { checkScope(); if (signal.aborted) throw failure('BOTA_UPLOAD_CANCELLED'); };
+      check();
+      const capture = JSON.parse(captureJSON);
+      const lookup = (record: JsValue) => {
+        const reply = object(options.core.codec('reduceManagedUpload', { lookup: { ...capture, record } }));
+        if (reply.error) throw failure(object(reply.error).code as string);
+        return object(reply.value);
+      };
+      const key = `managed-encrypted-v2/${lookup(null).journalKey}`;
+      const context: JsHostContext = { operation: 'EncryptedUploadV2', operationId: 'inspect-recovery',
+        generation: '0', cancellationId: '0', requestId: '0', signal };
+      const record = await options.persistence.load(key, context);
+      check();
+      const { transport } = lookup(record);
+      if (transport) return { transport };
+      const local = await checkpoints(capture, context);
+      check();
+      return local && { transport: local.transport };
+    },
+    prepare(inputJSON) { return backend.prepareWithRecovery!(inputJSON); },
+    prepareWithRecovery(inputJSON, pendingPhase, onState, recovery) {
       checkScope();
       if (typeof inputJSON !== 'string' || Buffer.byteLength(inputJSON, 'utf8') > 16384) throw failure('BOTA_UPLOAD_INVALID_INPUT');
       let input: Input;
@@ -579,7 +781,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       const context = { ...options.context(input.operationId, controller.signal), signal: controller.signal };
       const abort = () => { void backend.cancel!(input.operationId).catch(() => {}); };
       options.signal?.addEventListener('abort', abort, { once: true });
-      const slot: Slot = { input, context, controller, key, pending: new Set(), cancellable: new Set(), contexts: new Map(), ownerSignals: new Map(),
+      const slot: Slot = { input, context, controller, key, pendingPhase, onState, recovery, pending: new Set(), cancellable: new Set(), contexts: new Map(), ownerSignals: new Map(),
         releaseScope: () => options.signal?.removeEventListener('abort', abort), preparing: true, cancelled: false,
         work: Promise.resolve(''), journal: null, receiptDelivered: false, receiptProvided: false, uploadCiphertext: true, needsManifest: true };
       slots.set(input.operationId, slot); leases.set(key, slot);

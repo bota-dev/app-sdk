@@ -11,6 +11,7 @@ internal fun validateEncryptedUploadV2Material(
     recording: EncryptedUploadV2Recording,
     checkpoint: EncryptedUploadV2Checkpoint?,
     auth: EncryptedUploadV2AuthorizationIdentity,
+    capabilityFlags: UInt = 0u,
 ): Boolean {
     val policy = when (material.policy) {
         EncryptedUploadV2SecurityPolicy.LegacyAllowed -> 0.toUByte()
@@ -21,7 +22,8 @@ internal fun validateEncryptedUploadV2Material(
     if (recording.markersRequired != (material.authorization.size == 864) || material.ownerRevision == 0u || material.ownerRevision > Int.MAX_VALUE.toUInt() ||
         auth.ownerRevision != material.ownerRevision || auth.profile != 3.toUByte() ||
         recording.storageFormat != 3.toUByte() || auth.storageFormat != recording.storageFormat ||
-        auth.policy != policy || auth.channels.toInt() and 1 == 0 || auth.flags and 0xfffffff0u != 0u || auth.flags and 1u == 0u ||
+        auth.policy != policy || auth.channels.toInt() and 1 == 0 || auth.flags and 0xffffffe0u != 0u || auth.flags and 1u == 0u ||
+        (auth.flags and 0x10u != 0u && (recording.markersRequired || capabilityFlags and 0x400u == 0u)) ||
         auth.uploadSessionId != material.uploadSessionId ||
         auth.recordingUuid.replace("-", "").lowercase() != recording.uuid.replace("-", "").lowercase() ||
         auth.recordingGeneration != recording.generation || auth.minimumCiphertextLength != recording.ciphertextLength ||

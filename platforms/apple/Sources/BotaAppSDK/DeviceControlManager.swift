@@ -166,6 +166,7 @@ public actor DeviceControlManager {
         let task = Task {
             do {
                 for try await data in source {
+                    guard data.count == 18 || data.count == 22 else { continue }
                     pair.continuation.yield(try runtime.parseRecordingState(data))
                 }
                 pair.continuation.finish()
@@ -239,7 +240,7 @@ public actor DeviceControlManager {
                     BotaBluetoothUUIDs.recordingControl,
                     try runtime.createRecordingControlCommand(command)
                 )
-                return try await Self.awaitRecordingControlResult(notifications, runtime: runtime)
+                return try await Self.awaitRecordingControlResult(notifications, runtime: runtime, expectedActive: command == .start)
             }
         }
     }
@@ -325,11 +326,16 @@ public actor DeviceControlManager {
 
     private static func awaitRecordingControlResult(
         _ notifications: AsyncThrowingStream<Data, Error>,
-        runtime: DeviceRuntime
+        runtime: DeviceRuntime,
+        expectedActive: Bool
     ) async throws -> RecordingControlResult {
         try await withThrowingTaskGroup(of: RecordingControlResult.self) { group in
             group.addTask {
                 for try await data in notifications {
+                    if data.count == 22 { continue }
+                    if data.count == 18 {
+                        guard try runtime.parseRecordingState(data).active == expectedActive else { continue }
+                    }
                     return try runtime.parseRecordingControlResult(data)
                 }
                 throw BotaSDKError(
