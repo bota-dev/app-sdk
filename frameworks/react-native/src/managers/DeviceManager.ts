@@ -646,15 +646,15 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   }
 
   async requestPauseRecording(
-    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, assertCurrent?: () => void
   ): Promise<RecordingTransitionResult> {
-    return this.transitionRecording(device, recordingUuid, fetchGrant, 'pause');
+    return this.transitionRecording(device, recordingUuid, fetchGrant, 'pause', assertCurrent);
   }
 
   async requestResumeRecording(
-    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, assertCurrent?: () => void
   ): Promise<RecordingTransitionResult> {
-    return this.transitionRecording(device, recordingUuid, fetchGrant, 'resume');
+    return this.transitionRecording(device, recordingUuid, fetchGrant, 'resume', assertCurrent);
   }
 
   /** Uses fresh reads of both characteristics. A mismatch never falls back to the recording cache. */
@@ -1150,7 +1150,8 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   }
 
   private async transitionRecording(
-    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, action: 'pause' | 'resume'
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, action: 'pause' | 'resume',
+    assertCurrent?: () => void
   ): Promise<RecordingTransitionResult> {
     if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
     if (!/^[0-9a-f]{32}$/.test(recordingUuid) || /^0+$/.test(recordingUuid)) {
@@ -1165,28 +1166,57 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.withCommandGrant<RecordingTransitionResult>(device, async (attempt, controls) => {
       const transitions = controls.transitions;
       if (!transitions) return { success: false, error: 'unsupported_capability' };
-      const before = await transitions.activity();
-      if (!before?.pauseSupported) return { success: false, error: 'unsupported_capability' };
-      if (!matches(before, source)) return { success: false, error: 'invalid_state' };
-      const nonce = await controls.nonce();
-      if (!nonce || !/^[0-9a-f]{32}$/i.test(nonce) || /^0+$/.test(nonce)) {
-        return { success: false, error: 'invalid_nonce' };
+      const check = () => {
+        attempt.check();
+        if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+        // TypeScript allows an async function where a void callback is expected.
+        // The final binding check must finish in the same turn as the BLE write.
+        const checked: unknown = assertCurrent?.();
+        if (checked && typeof (checked as PromiseLike<unknown>).then === 'function') {
+          void Promise.resolve(checked).catch(() => undefined);
+          throw new TypeError('The recording binding check must be synchronous');
+        }
+      };
+      const validClock = (previous: number, next: number) =>
+        action === 'resume' ? next === previous : next >= previous;
+      let rejected: { nonce: string; grant: string; duration: number } | undefined;
+      for (;;) {
+        check();
+        const before = await transitions.activity();
+        if (!before?.pauseSupported) return { success: false, error: 'unsupported_capability' };
+        if (!matches(before, source) || (rejected && !validClock(rejected.duration, before.mediaDurationMs))) {
+          return { success: false, error: 'invalid_state' };
+        }
+        const nonce = await controls.nonce(check);
+        if (!nonce || !/^[0-9a-f]{32}$/i.test(nonce) || /^0+$/.test(nonce) || nonce.toLowerCase() === rejected?.nonce) {
+          return { success: false, error: 'invalid_nonce' };
+        }
+        check();
+        const grant = await attempt.fetch(() => fetchGrant(nonce, attempt.signal));
+        // The codec requires canonical Base64. A 171-byte recording grant has 228 characters.
+        if (grant === rejected?.grant || !/^[A-Za-z0-9+/]{228}$/.test(grant)) {
+          return { success: false, error: 'invalid_grant' };
+        }
+        check();
+        const authorized = await transitions.activity();
+        if (!matches(authorized, source) || !validClock(before.mediaDurationMs, authorized.mediaDurationMs)) {
+          return { success: false, error: 'invalid_state' };
+        }
+        const result = await attempt.submit(() => transitions.send(action, grant, check));
+        if (!result.success) {
+          if (!assertCurrent || rejected || !result.rejectedGrant) {
+            return { success: false, error: result.error ?? 'unknown_error' };
+          }
+          rejected = { nonce: nonce.toLowerCase(), grant, duration: authorized.mediaDurationMs };
+          attempt.renewAfterRejection();
+          continue;
+        }
+        const activity = await transitions.activity();
+        if (!matches(activity, target) || activity.mediaDurationMs < authorized.mediaDurationMs) {
+          return { success: false, error: 'unconfirmed_transition' };
+        }
+        return { success: true, activity };
       }
-      const grant = await attempt.fetch(() => fetchGrant(nonce, attempt.signal));
-      // A physical button may have ended or replaced the session during HTTP.
-      // Firmware must also invalidate its nonce/grant on a session change.
-      const authorized = await transitions.activity();
-      if (!matches(authorized, source) || authorized.mediaDurationMs < before.mediaDurationMs ||
-          (action === 'resume' && authorized.mediaDurationMs !== before.mediaDurationMs)) {
-        return { success: false, error: 'invalid_state' };
-      }
-      const result = await attempt.submit(() => transitions.send(action, grant));
-      if (!result.success) return { success: false, error: result.error ?? 'unknown_error' };
-      const activity = await transitions.activity();
-      if (!matches(activity, target) || activity.mediaDurationMs < authorized.mediaDurationMs) {
-        return { success: false, error: 'unconfirmed_transition' };
-      }
-      return { success: true, activity };
     });
   }
 

@@ -60,18 +60,26 @@ Keep other BLE operations outside it. Use the UUID the user saw when tapping.
 
 ```ts
 if (latest?.pauseSupported && latest.recordingUuid && latest.state === 'recording') {
-  const result = await devices.requestPauseRecording(device, latest.recordingUuid, fetchRecordingGrant)
+  const result = await devices.requestPauseRecording(
+    device, latest.recordingUuid, fetchRecordingGrant, assertCurrentBinding
+  )
   if (result.success) onActivity(result.activity)
 }
 // From the paused state, use requestResumeRecording with the same arguments.
 ```
 
-The SDK checks the session before and after grant issuance. A successful
-result includes a fresh matching read after the six-byte device reply.
-Handle `success: false` and its `error`, as well as rejected promises
-for transport, grant or timeout failures. Refresh on the current link to
-reconcile an uncertain outcome. Never automatically resend. Older adapters
-without the compound BLE lease cannot perform these transitions.
+The optional fourth argument must synchronously throw if the selected
+account, project, binding, connection or intended recording changed. Supplying
+it allows one retry when the device explicitly rejects the grant with
+`01 00 00 00 00 04` or `01 00 00 00 00 05`. The SDK keeps its BLE turn,
+rechecks the session, reads a new nonce and calls the fetcher again. Without
+this check the SDK makes one attempt. Start, Stop and remote commands keep
+their existing behavior.
+
+Success requires the six-byte success reply and fresh matching activity.
+Handle `success: false` and rejected promises. On timeout, disconnect or
+missing confirmation, refresh the current recording. Do not add an App retry.
+Adapters without the compound BLE lease cannot perform these transitions.
 
 ## Generated JavaScript runtime and app OTA updates
 

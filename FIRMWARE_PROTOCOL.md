@@ -815,9 +815,14 @@ writing a command.
    the control write. It ignores activity hints for command completion. After
    success it reads both characteristics again and requires coherent activity
    with the same UUID, capability, target state and nondecreasing duration.
-   An explicit rejection fails the command. A timeout, lost link or mismatched
-   readback leaves it unconfirmed. Refresh the current display without retrying
-   automatically. Six-byte results have no command ID, so never overlap attempts.
+   With the App's current-binding check, only an explicit rejection of an
+   active recording's grant (`01 00 00 00 00 04` or `01 00 00 00 00 05`)
+   permits one automatic retry. Repeat the checks above on the same link,
+   with the same source state, UUID and opcode, a new nonce and a new grant.
+   Firmware must never apply the rejected command. Other rejections fail.
+   A timeout, lost link or mismatched readback leaves the result unconfirmed.
+   Refresh the display without resending. Never overlap attempts because
+   six-byte results have no command ID.
 
 ### Signed cloud commands over BLE (command-grant-v1)
 

@@ -1,5 +1,5 @@
 import type { RecordingActivity, RecordingActivitySubscription } from '../recordingActivity';
-import type { GrantControlLease, OwnedCommandControls } from '../managers/connectionAuthorization';
+import type { GrantControlLease, OwnedCommandControls, TransitionReceipt } from '../managers/connectionAuthorization';
 import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
   NativeEncryptedUploadV2ProfileDecision, NativeEncryptedUploadV2Recording, NativeStreamingUploadDestination,
@@ -442,13 +442,13 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         try {
           if (context.signal.aborted) attempt.cancel();
           return await work({
-            nonce: () => owner.execute('readAuthNonce', [physical], context) as Promise<string | null>,
+            nonce: check => owner.execute('readAuthNonce', [physical, check], context) as Promise<string | null>,
             record: (action, grant) => owner.execute(action === 'start' ? 'requestStartRecording' : 'requestStopRecording',
               [physical, grant], context) as ReturnType<OwnedCommandControls['record']>,
             transitions: {
               activity: () => owner.execute('readRecordingActivity', [physical], context) as Promise<RecordingActivity | null>,
-              send: (action, grant) => owner.execute(action === 'pause' ? 'requestPauseRecording' : 'requestResumeRecording',
-                [physical, grant], context) as ReturnType<OwnedCommandControls['record']>,
+              send: (action, grant, check) => owner.execute(action === 'pause' ? 'requestPauseRecording' : 'requestResumeRecording',
+                [physical, grant, check], context) as Promise<TransitionReceipt>,
             },
             relay: async envelope => { await owner.execute('deliverCloudCommandEnvelope', [physical, envelope], context); },
           });
