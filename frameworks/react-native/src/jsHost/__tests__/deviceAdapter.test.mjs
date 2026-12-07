@@ -2470,6 +2470,23 @@ test('BLE diagnostics link only the owning recording turn and redact identifiers
   assert(!JSON.stringify(rows).includes(grant64));
 });
 
+test('a reentrant diagnostic level cannot take the adapter between FIFO admission and ownership', async t => {
+  let reenter, competing;
+  const f = await transitionFixture(t, 247, {
+    level() {
+      const next = reenter;
+      reenter = undefined;
+      next?.();
+      return 'debug';
+    },
+    onEvent() {},
+  });
+  reenter = () => { competing = f.manager.getRecordingActivity(f.device); };
+  const first = await f.manager.getRecordingActivity(f.device);
+  assert(competing);
+  assert.deepEqual(await competing, first);
+});
+
 test('recording timings isolate attempts and match the first receipt even during the write', async t => {
   const f = await transitionFixture(t);
   const events = [];

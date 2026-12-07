@@ -68,6 +68,7 @@ type Stats = {
 type Owner = { id: Identity; totals: Map<string, Stats>; accesses: number };
 export type QueueTicket = {
   owner: Owner; start: number; queue: Queue; entered?: number; characteristic?: string;
+  level?: ReturnType<BleDiagnostics['level']>;
   io?: 'read' | 'write'; bytes?: number; ioStart?: number;
 };
 const transfer = (owner: Owner, alias?: string) =>
@@ -118,14 +119,18 @@ export class BleMonitor {
 
   private emit(owner: Owner, stage: Stage, startMs: number,
     extra: Partial<BleDiagnosticEvent> = {}, summary = false) {
-    const level = this.level();
-    if (level === 'off') return;
     const durationMs = extra.durationMs ?? elapsed(startMs);
     const slow = (extra.maxMs ?? durationMs) >= 500;
     const outcome = extra.code ? 'error' : 'ok';
-    if (level !== 'debug' && !summary && !slow && outcome === 'ok' && stage !== 'disconnect') return;
     const event: BleDiagnosticEvent = { ...owner.id, stage, startMs, durationMs, outcome, slow, ...extra };
-    void Promise.resolve().then(() => this.observer.onEvent(event)).catch(() => undefined);
+    // Even level() is arbitrary host code. The adapter can be between shifting
+    // its FIFO and installing the new owner here. Recheck at delivery so a
+    // queued debug event cannot escape after a downgrade or shutdown.
+    void Promise.resolve().then(() => {
+      const level = this.level();
+      if (level === 'off' || (level !== 'debug' && !summary && !slow && outcome === 'ok' && stage !== 'disconnect')) return;
+      return this.observer.onEvent(event);
+    }).catch(() => undefined);
   }
 
   private count(owner: Owner, stage: Stats['stage'], characteristic: string | undefined, start: number,
@@ -200,7 +205,6 @@ export class BleMonitor {
   }
 
   enqueue(context: JsHostContext) {
-    if (this.level() === 'off') return undefined;
     const ticket = this.ticket(this.owner(context), this.tail);
     this.tail = ticket;
     return ticket;
@@ -208,6 +212,9 @@ export class BleMonitor {
 
   enter(ticket: QueueTicket, context: JsHostContext) {
     ticket.entered = now();
+    // The executor has installed its tail and still checks ownership after this.
+    // Never call the host between a final binding check and the port invocation.
+    ticket.level = this.level();
     this.active.set(context, ticket);
   }
 
@@ -216,6 +223,7 @@ export class BleMonitor {
   settle(ticket: QueueTicket, context: JsHostContext, result?: unknown, error?: Failure) {
     if (this.tail === ticket) this.tail = undefined;
     this.active.delete(context);
+    if (ticket.level === 'off') return;
     const queueMs = Math.max(0, Math.round((ticket.entered ?? now()) - ticket.start));
     const { owner, characteristic, io } = ticket;
     if (io || transfer(owner, characteristic)) {
@@ -232,7 +240,6 @@ export class BleMonitor {
   }
 
   private observe<T>(owner: Owner, stage: Stage, work: () => Promise<T>, characteristic?: string, bytes?: number) {
-    if (this.level() === 'off') return work();
     const start = now();
     const failed = (error: unknown) => this.emit(owner, stage, start, { characteristic, ...failure(error) });
     try {
@@ -253,6 +260,7 @@ export class BleMonitor {
     const characteristic = this.alias(address);
     const ticket = this.active.get(context);
     if (ticket) {
+      if (ticket.level === 'off') return work();
       ticket.characteristic = characteristic;
       // Bound detailed traffic even for a future data characteristic whose
       // protocol alias is not yet known. Ordinary recording turns stay below 32.
@@ -263,7 +271,6 @@ export class BleMonitor {
         return work();
       }
     }
-    if (!ticket && this.level() === 'off') return work();
     return this.observe(this.owner(context), stage, work, characteristic, bytes);
   }
 
@@ -275,22 +282,28 @@ export class BleMonitor {
     const start = now();
     let first = true;
     const onValue = (value: T) => {
-      if (first) {
-        first = false;
-        this.emit(owner, scan ? 'first_scan' : 'first_notification', start, { characteristic });
+      const initial = first;
+      first = false;
+      const received = now();
+      const bytes = scan ? undefined : size(value as JsGattValue);
+      try { deliver(value); }
+      finally {
+        if (initial && this.level() !== 'off') this.emit(owner, scan ? 'first_scan' : 'first_notification',
+          start, { characteristic, durationMs: Math.max(0, Math.round(received - start)) });
+        if (!scan) this.count(owner, 'notifications', characteristic, received, 0, bytes);
       }
-      if (!scan) this.count(owner, 'notifications', characteristic, now(), 0, size(value as JsGattValue));
-      deliver(value);
     };
     let reportedFailure = false;
     const onError = (error: unknown) => {
-      if (scan) this.emit(owner, 'scan', start, failure(error));
-      else {
-        this.count(owner, 'notifications', characteristic, now(), 0, undefined, failure(error));
-        if (!reportedFailure) this.flushAll(owner);
-        reportedFailure = true;
+      try { fail?.(error); }
+      finally {
+        if (scan) this.emit(owner, 'scan', start, failure(error));
+        else {
+          this.count(owner, 'notifications', characteristic, now(), 0, undefined, failure(error));
+          if (!reportedFailure) this.flushAll(owner);
+          reportedFailure = true;
+        }
       }
-      fail?.(error);
     };
     const pending = this.observe(owner, scan ? 'scan' : 'subscribe', () => install(onValue, onError), characteristic);
     return pending.then(subscription => ({

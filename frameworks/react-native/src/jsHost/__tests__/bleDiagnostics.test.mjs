@@ -106,11 +106,61 @@ test('summary emits slow, failed and disconnected operations, and a broken level
     await ble.connect('private', c);
     await assert.rejects(ble.discoverServices('private', c), e => e === secret);
     await ble.disconnect('private', c);
+    await Promise.resolve();
     broken = true;
     await ble.disconnect('private', c);
   });
   assert.deepEqual(events.map(e => e.stage), ['connect', 'discover', 'disconnect']);
   await executor.destroy();
+});
+
+test('host diagnostics cannot interleave a final authorization check and port dispatch or jump the GATT queue', async () => {
+  let probe, critical = false, interrupted = false, competitor;
+  const writes = [];
+  const { executor, ble } = fixture(() => {
+    if (critical) interrupted = true;
+    const enter = probe;
+    probe = undefined;
+    enter?.();
+    return 'debug';
+  }, {
+    async write(_a, bytes) { critical = false; writes.push(bytes[0]); },
+    async read() { critical = false; return new Uint8Array(0); },
+  });
+  await executor.direct('readStatus', async c => {
+    const a = address('private-status');
+    const write = n => { critical = true; return ble.write(a, Uint8Array.of(n), true, c); };
+    probe = () => { competitor = executor.gatt(c, () => write(2)); };
+    await executor.gatt(c, () => write(1));
+    await competitor;
+    await write(3); // No executor ticket.
+    critical = true;
+    await ble.read(a, c);
+  });
+  assert.equal(interrupted, false);
+  assert.deepEqual(writes, [1, 2, 3]);
+  await executor.destroy();
+});
+
+test('notification delivery comes first and queued debug events respect a lower level at delivery', async () => {
+  for (const next of ['summary', 'off']) {
+    let notify, pending = false, interrupted = false, level = 'debug';
+    const { events, executor, ble } = fixture(() => {
+      if (pending) interrupted = true;
+      return level;
+    }, { async subscribe(_a, cb) { notify = cb; return { remove: none }; } });
+    await executor.direct('readStatus', async c => {
+      const sub = await ble.subscribe(address('private-status'), () => { pending = false; }, c);
+      events.length = 0;
+      pending = true;
+      notify(new Uint8Array(1));
+      level = next;
+      await sub.remove();
+    });
+    assert.equal(interrupted, false);
+    assert.deepEqual(events, []);
+    await executor.destroy();
+  }
 });
 
 test('BLE packet stress keeps payload delivery exact and diagnostics bounded in every mode', async t => {
