@@ -2434,6 +2434,99 @@ const unchangedBinding = () => {};
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 const grantForNonce = async nonce => nonce === '07'.repeat(16) ? grant64 : renewedGrant;
 
+test('recording timings isolate attempts and match the first receipt even during the write', async t => {
+  const f = await transitionFixture(t);
+  const events = [];
+  const fetch = Object.assign(async nonce => grantForNonce(nonce), {
+    onRecordingTiming(event) { events.push(event); throw new Error('observer failed'); },
+  });
+  const write = f.ports.ble.write;
+  let now = 20;
+  t.mock.method(performance, 'now', () => now);
+  let attempt = 0;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_CONTROL) return;
+    attempt++;
+    const { notify } = f.watches.at(-1);
+    now += 3;
+    notify(f.values.get(f.metadata.CHAR_RECORDING_STATUS)); // unrelated activity
+    now += 7;
+    if (attempt === 1) rotateNonce(f);
+    else f.report(8, 1500);
+    notify(attempt === 1 ? grantRejection(4) : okReceipt);
+    now += 5;
+    notify(grantRejection(5)); // duplicate must not change the observed result
+  };
+  assert.equal((await f.pause(fetch, unchangedBinding)).success, true);
+  assert.deepEqual(events.filter(e => e.stage === 'receipt'), [
+    { stage: 'receipt', startMs: 20, durationMs: 10, attempt: 1, outcome: 'error', code: 'invalid_grant' },
+    { stage: 'receipt', startMs: 35, durationMs: 10, attempt: 2, outcome: 'ok' },
+  ]);
+  assert.deepEqual(events.filter(e => e.stage === 'opcode_write').map(e => e.durationMs), [15, 15]);
+  assert.deepEqual(events.filter(e => e.stage === 'receipt_wait').map(e => e.durationMs), [0, 0]);
+  for (const [stage, attempts] of Object.entries({
+    auth_queue: [1], gatt_lease: [1], activity_before: [1, 2], nonce_read: [1, 2], activity_authorized: [1, 2],
+    subscribe: [1, 2], grant_write: [1, 2], unsubscribe: [1, 2], activity_confirm: [2],
+  })) assert.deepEqual(events.filter(e => e.stage === stage).map(e => e.attempt), attempts, stage);
+  assert.doesNotMatch(JSON.stringify(events), new RegExp([liveUuid, grant64, '07'.repeat(16), f.device.serialNumber].join('|')));
+});
+
+test('Start and Stop timing records only the built-in Stop delay and isolates failed observers', async t => {
+  const f = await transitionFixture(t);
+  f.onControl(notify => notify(grantRejection(5)));
+  for (const action of ['requestStartRecording', 'requestStopRecording']) {
+    const events = [];
+    const fetch = Object.assign(async () => grant64, {
+      async onRecordingTiming(event) { events.push(event); throw new Error('observer failed'); },
+    });
+    assert.equal((await f.manager[action](f.device, fetch)).error, 'grant_expired');
+    assert.equal(events.some(e => e.stage === 'stop_delay'), action === 'requestStopRecording');
+    assert.equal(events.find(e => e.stage === 'receipt')?.code, 'grant_expired');
+  }
+});
+
+test('a lost recording receipt closes the timed wait once, without retry or sensitive error details', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const events = [];
+  const fetch = Object.assign(async () => grant64, { onRecordingTiming: e => events.push(e) });
+  const pending = assert.rejects(f.pause(fetch, unchangedBinding), { code: 'timeout' });
+  await nextTurn();
+  t.mock.timers.tick(f.metadata.operationTimeoutMs + 1);
+  await pending;
+  assert.equal(countNonces(f), 1);
+  assert.deepEqual(events.filter(e => e.code === 'timeout').map(e => e.stage).sort(), ['receipt', 'receipt_wait']);
+});
+
+test('a queued command timeout stays separate from the active write and late notifications', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = Promise.withResolvers();
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) await held.promise;
+  };
+  const active = [], queued = [];
+  const observe = rows => Object.assign(async () => grant64, { onRecordingTiming: e => rows.push(e) });
+  const first = assert.rejects(f.pause(observe(active)), { code: 'OPERATION_TIMEOUT' });
+  await nextTurn();
+  const second = assert.rejects(f.pause(observe(queued)), { code: 'OPERATION_TIMEOUT' });
+  t.mock.timers.tick(15001);
+  await second;
+  assert.deepEqual(queued.map(e => [e.stage, e.code]), [['auth_queue', 'timeout']]);
+  t.mock.timers.tick(45000);
+  await first;
+  assert.deepEqual(active.filter(e => e.code === 'timeout').map(e => e.stage).sort(), ['opcode_write', 'receipt']);
+  const count = active.length;
+  f.watches[0].notify(okReceipt);
+  held.resolve();
+  await nextTurn();
+  assert.equal(active.length, count);
+  assert.equal(countNonces(f), 1);
+});
+
 for (const [action, source, target, opcode] of [['pause', 1, 8, 0x12], ['resume', 8, 1, 0x13]]) {
   for (const code of [4, 5]) {
     test(`manual ${action} renews once on explicit device rejection ${code} in the same authorization turn`, async t => {

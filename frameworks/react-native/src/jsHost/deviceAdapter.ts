@@ -443,12 +443,12 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           if (context.signal.aborted) attempt.cancel();
           return await work({
             nonce: check => owner.execute('readAuthNonce', [physical, check], context) as Promise<string | null>,
-            record: (action, grant) => owner.execute(action === 'start' ? 'requestStartRecording' : 'requestStopRecording',
-              [physical, grant], context) as ReturnType<OwnedCommandControls['record']>,
+            record: (action, grant, timing) => owner.execute(action === 'start' ? 'requestStartRecording' : 'requestStopRecording',
+              [physical, grant], context, timing) as ReturnType<OwnedCommandControls['record']>,
             transitions: {
               activity: () => owner.execute('readRecordingActivity', [physical], context) as Promise<RecordingActivity | null>,
-              send: (action, grant, check) => owner.execute(action === 'pause' ? 'requestPauseRecording' : 'requestResumeRecording',
-                [physical, grant, check], context) as Promise<TransitionReceipt>,
+              send: (action, grant, check, timing) => owner.execute(action === 'pause' ? 'requestPauseRecording' : 'requestResumeRecording',
+                [physical, grant, check], context, timing) as Promise<TransitionReceipt>,
             },
             relay: async envelope => { await owner.execute('deliverCloudCommandEnvelope', [physical, envelope], context); },
           });

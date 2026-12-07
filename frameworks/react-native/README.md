@@ -81,6 +81,26 @@ Handle `success: false` and rejected promises. On timeout, disconnect or
 missing confirmation, refresh the current recording. Do not add an App retry.
 Adapters without the compound BLE lease cannot perform these transitions.
 
+### Optional manual recording timings
+
+In the generated React Native runtime, attach an `onRecordingTiming` callback
+to the grant fetcher for one Start, Stop, Pause or Resume call. Keep a separate
+collector per call. The observer receives `stage`, `attempt` (1 or 2),
+`startMs`, `durationMs`, `outcome` and an optional fixed error `code`.
+Times use the caller's `performance.now()` clock, falling back to `Date.now()`.
+Observer failures do not cancel commands. No nonce, grant or device identifier
+is included. Time the HTTPS request inside the fetcher separately.
+
+The stages distinguish the authorization queue, adapter lease, activity reads,
+nonce, subscription, grant write, existing Stop delay, command write and cleanup.
+The `receipt` interval starts when the JS host dispatches the opcode and ends at
+the first accepted result or failure. It includes Bluetooth and host scheduling
+as well as device processing. A reply may arrive during `opcode_write`.
+`receipt_wait` measures the remaining wait after that write. These intervals
+overlap and must not be summed. A successful wait may still yield a rejection,
+which appears on `receipt`. Check the command result for session validation
+and use firmware timestamps to isolate processing on the device.
+
 ## Generated JavaScript runtime and app OTA updates
 
 Use `deviceDisconnected` to update connection state after a peripheral reboot.

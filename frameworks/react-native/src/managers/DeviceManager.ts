@@ -1,4 +1,5 @@
 import { ConnectionAuthorization, grantControlLeases } from './connectionAuthorization';
+import { RecordingTiming, timed, type RecordingTimingObserver } from './recordingTiming';
 import type { AuthorizationAttempt, OwnedCommandControls } from './connectionAuthorization';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
@@ -51,9 +52,9 @@ import { logger } from '../utils/logger';
 
 type Subscription = { remove(): void };
 
-export type RecordingGrantFetcher = (
+export type RecordingGrantFetcher = ((
   nonce: string | null, signal?: AbortSignal
-) => Promise<string>;
+) => Promise<string>) & { onRecordingTiming?: RecordingTimingObserver };
 
 export type RadioPriority = 'user' | 'background';
 
@@ -1133,11 +1134,19 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
 
   private withCommandGrant<T>(
     connected: ConnectedDevice, work: (attempt: AuthorizationAttempt, controls: OwnedCommandControls) => Promise<T>,
-    signal?: AbortSignal
+    signal?: AbortSignal, timing?: RecordingTiming
   ): Promise<T> {
-    return this.authorization(connected).run(attempt => {
+    const queued = timing?.begin('auth_queue');
+    const pending = this.authorization(connected).run(attempt => {
+      queued?.();
       const lease = grantControlLeases.get(this.client);
-      if (lease) return lease(connected, attempt, controls => work(attempt, controls));
+      if (lease) {
+        const waiting = timing?.begin('gatt_lease');
+        return lease(connected, attempt, controls => {
+          waiting?.();
+          return work(attempt, controls);
+        });
+      }
       // Preserve manual operations on older native adapters without a compound GATT lease.
       const controls = this.client.controls;
       return work(attempt, {
@@ -1147,6 +1156,8 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         relay: envelope => controls.deliverCloudCommandEnvelope(connected, envelope),
       });
     }, signal);
+    if (timing) void pending.catch(error => timing.fail(error));
+    return pending;
   }
 
   private async transitionRecording(
@@ -1163,6 +1174,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       activity is RecordingActivity & { mediaDurationMs: number } =>
       !!activity?.pauseSupported && activity.mediaDurationMs !== null &&
       activity.recordingUuid === recordingUuid && activity.state === state;
+    const timing = RecordingTiming.from(fetchGrant);
     return this.withCommandGrant<RecordingTransitionResult>(device, async (attempt, controls) => {
       const transitions = controls.transitions;
       if (!transitions) return { success: false, error: 'unsupported_capability' };
@@ -1182,12 +1194,12 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       let rejected: { nonce: string; grant: string; duration: number } | undefined;
       for (;;) {
         check();
-        const before = await transitions.activity();
+        const before = await timed(timing, 'activity_before', () => transitions.activity());
         if (!before?.pauseSupported) return { success: false, error: 'unsupported_capability' };
         if (!matches(before, source) || (rejected && !validClock(rejected.duration, before.mediaDurationMs))) {
           return { success: false, error: 'invalid_state' };
         }
-        const nonce = await controls.nonce(check);
+        const nonce = await timed(timing, 'nonce_read', () => controls.nonce(check));
         if (!nonce || !/^[0-9a-f]{32}$/i.test(nonce) || /^0+$/.test(nonce) || nonce.toLowerCase() === rejected?.nonce) {
           return { success: false, error: 'invalid_nonce' };
         }
@@ -1198,26 +1210,27 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
           return { success: false, error: 'invalid_grant' };
         }
         check();
-        const authorized = await transitions.activity();
+        const authorized = await timed(timing, 'activity_authorized', () => transitions.activity());
         if (!matches(authorized, source) || !validClock(before.mediaDurationMs, authorized.mediaDurationMs)) {
           return { success: false, error: 'invalid_state' };
         }
-        const result = await attempt.submit(() => transitions.send(action, grant, check));
+        const result = await attempt.submit(() => transitions.send(action, grant, check, timing));
         if (!result.success) {
           if (!assertCurrent || rejected || !result.rejectedGrant) {
             return { success: false, error: result.error ?? 'unknown_error' };
           }
           rejected = { nonce: nonce.toLowerCase(), grant, duration: authorized.mediaDurationMs };
           attempt.renewAfterRejection();
+          if (timing) timing.attempt++;
           continue;
         }
-        const activity = await transitions.activity();
+        const activity = await timed(timing, 'activity_confirm', () => transitions.activity());
         if (!matches(activity, target) || activity.mediaDurationMs < authorized.mediaDurationMs) {
           return { success: false, error: 'unconfirmed_transition' };
         }
         return { success: true, activity };
       }
-    });
+    }, undefined, timing);
   }
 
   private recordingWithGrant(
@@ -1229,15 +1242,16 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     // Legacy callers may supply an equivalent descriptor. A known retired handle
     // must never authorize a write to a replacement physical link with the same ID.
     if (device !== connected && this.authorizations.has(device)) throw DeviceError.notConnected(device.id);
+    const timing = RecordingTiming.from(grantOrFetcher);
     const operation = this.withCommandGrant(connected, async (attempt, controls) => {
       let grantBlob: string;
       if (typeof grantOrFetcher === 'string') grantBlob = grantOrFetcher;
       else {
-        const nonce = await controls.nonce().catch(() => null);
+        const nonce = await timed(timing, 'nonce_read', () => controls.nonce()).catch(() => null);
         grantBlob = await attempt.fetch(() => grantOrFetcher(nonce, attempt.signal));
       }
-      return attempt.submit(() => controls.record(command, grantBlob));
-    });
+      return attempt.submit(() => controls.record(command, grantBlob, timing));
+    }, undefined, timing);
     // Register immediately so reads started alongside the command observe its result.
     void this.refreshRecordingState(connected, operation.then(result => result.success));
     return operation;
