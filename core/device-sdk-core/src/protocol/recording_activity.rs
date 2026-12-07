@@ -1,5 +1,5 @@
 use super::{parse_device_status, parse_recording_state};
-use crate::{error::DeviceSdkError, model::DeviceState};
+use crate::{error::DeviceSdkError, generated::protocol, model::DeviceState};
 use serde::Serialize;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -8,6 +8,7 @@ pub struct RecordingActivity {
     pub state: &'static str,
     pub recording_uuid: Option<String>,
     pub media_duration_ms: Option<u32>,
+    pub pause_supported: bool,
 }
 
 /// Bracket DEVICE_STATUS with two fresh RECORDING_STATUS reads. A session
@@ -52,6 +53,10 @@ pub fn match_recording_activity(
             .recording_uuid
             .map(|id| id.to_string().replace('-', "")),
         media_duration_ms: last.media_duration_ms,
+        // parse_device_status already checked the minimum length. An older
+        // snapshot remains observable but cannot authorize either control.
+        pause_supported: after.len() == 22
+            && status[8] & protocol::FLAG_RECORDING_PAUSE_SUPPORTED != 0,
     }))
 }
 
@@ -85,6 +90,16 @@ mod tests {
             changed[index] ^= 1;
             assert!(matched(&frame, &changed).is_none());
         }
+        assert!(!activity.pause_supported);
+        status[8] = 0xff;
+        let supported = |snapshot: &[u8]| {
+            match_recording_activity(snapshot, &status, snapshot)
+                .unwrap()
+                .unwrap()
+                .pause_supported
+        };
+        assert!(supported(&frame));
+        assert!(!supported(&frame[..18]));
         status[2] = 1;
         assert_eq!(
             match_recording_activity(&frame, &status, &frame)

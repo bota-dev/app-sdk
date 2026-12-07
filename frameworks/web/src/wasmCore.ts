@@ -1714,6 +1714,7 @@ function normalizeDeviceState(value: unknown): { state: DeviceState; stateRaw?: 
       Idle: 'idle',
       Recording: 'recording',
       Paused: 'paused',
+      Ota: 'ota',
       Syncing: 'syncing',
       Uploading: 'uploading',
       Charging: 'charging',

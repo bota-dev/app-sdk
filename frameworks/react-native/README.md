@@ -7,14 +7,26 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Device firmware update status
+
+A fresh device status can report `state: 'ota'` when firmware advertises
+an update in progress (`DEVICE_STATUS[2] = 0x09`). Keep the normal update
+progress and installed-version checks. This mode supplies no percentage,
+authorization or completion result. Older firmware may omit it. The generated
+runtime includes the decoder. Native bridges need matching rebuilt platform
+SDKs. Upgrade readers before enabling the code on firmware because older
+React Native decoders display unknown device states as idle.
+
 ## Optional recording activity
 
 The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 from the existing status characteristics. Pass the exact connected handle
-returned by the manager. A result contains only `state` (idle, recording or
-paused), `recordingUuid` (32 lowercase hex digits, null when idle) and
-`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read).
-Keep Stop available while paused. No BLE Pause or Resume command is added.
+returned by the manager. A result contains `state` (idle, recording or
+paused), `recordingUuid` (32 lowercase hex digits, null when idle),
+`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read) and
+`pauseSupported`. Only offer Pause or Resume when the matching active
+session advertises support and has a full 22-byte snapshot. Keep Stop
+available while paused, including on devices that only report pause.
 
 ```ts
 const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
@@ -38,6 +50,36 @@ device status available when duration is unknown. Adapters without these
 optional methods return null. Native platform and Flutter enum updates require
 matching rebuilt native libraries. This combined read API is currently
 implemented by the generated RN runtime.
+
+### Manual Pause and Resume
+
+Pass the same recording grant fetcher as Start or Stop. It receives the
+fresh device nonce and an optional abort signal and returns the ordinary
+Base64 grant. The SDK holds the BLE authorization turn during the callback.
+Keep other BLE operations outside it. Use the UUID the user saw when tapping.
+
+```ts
+if (latest?.pauseSupported && latest.recordingUuid && latest.state === 'recording') {
+  const result = await devices.requestPauseRecording(
+    device, latest.recordingUuid, fetchRecordingGrant, assertCurrentBinding
+  )
+  if (result.success) onActivity(result.activity)
+}
+// From the paused state, use requestResumeRecording with the same arguments.
+```
+
+The optional fourth argument must synchronously throw if the selected
+account, project, binding, connection or intended recording changed. Supplying
+it allows one retry when the device explicitly rejects the grant with
+`01 00 00 00 00 04` or `01 00 00 00 00 05`. The SDK keeps its BLE turn,
+rechecks the session, reads a new nonce and calls the fetcher again. Without
+this check the SDK makes one attempt. Start, Stop and remote commands keep
+their existing behavior.
+
+Success requires the six-byte success reply and fresh matching activity.
+Handle `success: false` and rejected promises. On timeout, disconnect or
+missing confirmation, refresh the current recording. Do not add an App retry.
+Adapters without the compound BLE lease cannot perform these transitions.
 
 ## Generated JavaScript runtime and app OTA updates
 

@@ -11,6 +11,14 @@ use bota_device_sdk_core::{
 };
 
 #[test]
+fn ota_is_a_device_mode_distinct_from_pause_and_unknown_values() {
+    assert_eq!(DeviceState::from_wire(8), DeviceState::Paused);
+    assert_eq!(DeviceState::from_wire(9), DeviceState::Ota);
+    assert_eq!(DeviceState::Ota.to_wire(), 9);
+    assert_eq!(DeviceState::from_wire(10), DeviceState::Unknown(10));
+}
+
+#[test]
 fn unknown_enum_values_round_trip_without_data_loss() {
     let state = DeviceState::from_wire(0xaa);
     let connection = ConnectionType::from_wire(0xbb);

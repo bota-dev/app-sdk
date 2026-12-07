@@ -2317,6 +2317,366 @@ async function activityFixture(t, mtu = 247) {
   return { ...f, manager, connect, device: await connect(), report, watches };
 }
 
+const liveUuid = '0102030405060708090a0b0c0d0e0f10';
+const rawGrant = Buffer.alloc(171, 0xa5);
+const grant64 = rawGrant.toString('base64');
+const okReceipt = Buffer.from([1, 0, 0, 0, 0, 0]);
+
+async function transitionFixture(t, mtu) {
+  const f = await activityFixture(t, mtu);
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 7));
+  const report = (state, duration, size) => {
+    const value = f.report(state, duration, size);
+    f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0x81;
+    return value;
+  };
+  report(1);
+  const write = f.ports.ble.write;
+  const onControl = notify => {
+    f.ports.ble.write = async (address, ...args) => {
+      await write(address, ...args);
+      const watch = f.watches.at(-1);
+      if (address.characteristicUuid === f.metadata.CHAR_DEVICE_COMMAND) {
+        // Even a well-formed stale failure before the control write is unrelated.
+        watch.notify(Buffer.from([1, 0, 0, 0, 0, 5]));
+      }
+      if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) notify(watch.notify);
+    };
+  };
+  return { ...f, report, onControl,
+    pause: (fetch = async () => grant64, check) => f.manager.requestPauseRecording(f.device, liveUuid, fetch, check),
+    resume: (fetch = async () => grant64, check) => f.manager.requestResumeRecording(f.device, liveUuid, fetch, check) };
+}
+
+test('manual Pause and Resume use fresh grants, exact one-byte writes and verified activity on the shared monitor', async t => {
+  const f = await transitionFixture(t);
+  const events = [];
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  assert.equal(events.at(-1).pauseSupported, true);
+  for (const [send, opcode, state, duration, expected] of [
+    [f.pause, 0x12, 8, 1600, 'paused'], [f.resume, 0x13, 1, 1601, 'recording'],
+  ]) {
+    f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, opcode));
+    f.onControl(notify => {
+      const snapshot = f.report(state, duration);
+      notify(okReceipt);
+      notify(snapshot);
+    });
+    const result = await send(async (nonce, signal) => {
+      assert.equal(nonce, Buffer.alloc(16, opcode).toString('hex'));
+      assert.equal(signal.aborted, false);
+      return grant64;
+    });
+    assert.deepEqual(result, { success: true, activity: {
+      state: expected, recordingUuid: liveUuid, mediaDurationMs: duration, pauseSupported: true,
+    } });
+    assert.deepEqual(writesBeyondTimeSync(f).slice(-2).map(([, address, bytes]) => [address.characteristicUuid, bytes]), [
+      [f.metadata.CHAR_DEVICE_COMMAND, [...rawGrant]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+    ]);
+    assert.equal(f.watches.length, 1);
+    assert.equal(f.watches[0].removed, 0);
+  }
+  assert.equal(writesBeyondTimeSync(f).length, 4);
+  await watch.remove();
+});
+
+test('manual transitions refuse missing capability, short snapshots, wrong source, stale handles and absent nonce', async t => {
+  const f = await transitionFixture(t);
+  let fetched = 0;
+  const grant = async () => { fetched++; return grant64; };
+  f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0x7f;
+  assert.equal((await f.pause(grant)).error, 'unsupported_capability');
+  f.report(1, 0, 18);
+  assert.equal((await f.pause(grant)).error, 'unsupported_capability');
+  f.report(1);
+  assert.equal((await f.resume(grant)).error, 'invalid_state');
+  assert.equal((await f.manager.requestPauseRecording(f.device, 'ff'.repeat(16), grant)).success, false);
+  assert.equal((await f.manager.requestPauseRecording(f.device, '00'.repeat(16), grant)).success, false);
+  await assert.rejects(f.manager.requestPauseRecording({ ...f.device }, liveUuid, grant));
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16));
+  assert.equal((await f.pause(grant)).error, 'invalid_nonce');
+  assert.equal(fetched, 0);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual transitions recheck the session, capability and paused clock after fetching the grant', async t => {
+  const f = await transitionFixture(t);
+  for (const change of [
+    () => { f.report(1)[17] ^= 1; },
+    () => f.report(8),
+    () => { f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0; },
+  ]) {
+    f.report(1);
+    assert.equal((await f.pause(async () => { change(); return grant64; })).success, false);
+  }
+  f.report(8);
+  assert.equal((await f.resume(async () => { f.report(8, 1900); return grant64; })).success, false);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual transitions ignore snapshot hints and malformed receipts and preserve explicit device rejection', async t => {
+  const f = await transitionFixture(t);
+  f.onControl(notify => {
+    const paused = f.report(8);
+    for (const value of [paused, paused.slice(0, 18), [1], [1, 1, 0, 0, 0, 0]]) notify(Buffer.from(value));
+    notify(Buffer.from([1, 0, 0, 0, 0, 4]));
+    notify(okReceipt);
+  });
+  assert.deepEqual(await f.pause(), { success: false, error: 'invalid_grant' });
+});
+
+const renewedGrant = Buffer.alloc(171, 0xb6).toString('base64');
+const grantRejection = code => Buffer.from([1, 0, 0, 0, 0, code]);
+const rotateNonce = f => f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 8));
+const countNonces = f => f.calls.filter(([op, address]) => op === 'read' &&
+  address.characteristicUuid === f.metadata.CHAR_AUTH_NONCE).length;
+const unchangedBinding = () => {};
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+const grantForNonce = async nonce => nonce === '07'.repeat(16) ? grant64 : renewedGrant;
+
+for (const [action, source, target, opcode] of [['pause', 1, 8, 0x12], ['resume', 8, 1, 0x13]]) {
+  for (const code of [4, 5]) {
+    test(`manual ${action} renews once on explicit device rejection ${code} in the same authorization turn`, async t => {
+      const f = await transitionFixture(t);
+      f.report(source);
+      const nonces = [];
+      const monitor = await f.manager.subscribeToRecordingActivity(f.device, () => {});
+      let competing;
+      f.onControl(notify => {
+        if (nonces.length === 1) {
+          rotateNonce(f);
+          competing = f.manager.getRecordingActivity(f.device);
+          notify(grantRejection(code));
+        } else {
+          f.report(target, 1500);
+          notify(okReceipt);
+        }
+      });
+      const result = await f[action](async nonce => {
+        nonces.push(nonce);
+        return grantForNonce(nonce);
+      }, unchangedBinding);
+      assert.equal(result.success, true);
+      assert.equal(result.activity.state, action === 'pause' ? 'paused' : 'recording');
+      assert.equal((await competing).state, result.activity.state);
+      assert.deepEqual(nonces, ['07'.repeat(16), '08'.repeat(16)]);
+      assert.deepEqual(writesBeyondTimeSync(f).map(([, address, bytes]) => [address.characteristicUuid, bytes]), [
+        [f.metadata.CHAR_DEVICE_COMMAND, [...rawGrant]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+        [f.metadata.CHAR_DEVICE_COMMAND, [...Buffer.from(renewedGrant, 'base64')]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+      ]);
+      await monitor.remove();
+    });
+  }
+}
+
+test('manual retries stop on a second rejection and still require matching readback', async t => {
+  for (const [receipt, error] of [[grantRejection(5), 'grant_expired'], [okReceipt, 'unconfirmed_transition']]) {
+    const f = await transitionFixture(t);
+    f.onControl(notify => { rotateNonce(f); notify(countNonces(f) === 1 ? grantRejection(4) : receipt); });
+    assert.deepEqual(await f.pause(grantForNonce, unchangedBinding), { success: false, error });
+    assert.equal(countNonces(f), 2);
+    assert.equal(writesBeyondTimeSync(f).length, 4);
+  }
+});
+
+test('manual retries reject reused nonces, reused grants and invalid second grants without a second command', async t => {
+  for (const kind of ['same nonce', 'zero nonce', 'same grant', 'short grant', 'HTTP failure']) {
+    const f = await transitionFixture(t);
+    let grants = 0;
+    f.onControl(notify => {
+      if (kind !== 'same nonce') rotateNonce(f);
+      if (kind === 'zero nonce') f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16));
+      notify(grantRejection(5));
+    });
+    const result = f.pause(async () => {
+      if (++grants === 1) return grant64;
+      if (kind === 'HTTP failure') throw new Error('invalid_grant');
+      return kind === 'short grant' ? 'AQ==' : grant64;
+    }, unchangedBinding);
+    if (kind === 'HTTP failure') await assert.rejects(result);
+    else assert.equal((await result).success, false);
+    assert.equal(countNonces(f), 2);
+    assert.equal(grants, kind.endsWith('nonce') ? 1 : 2);
+    assert.equal(writesBeyondTimeSync(f).length, 2);
+  }
+});
+
+test('manual transitions fail closed if the binding guard returns a promise', async t => {
+  const f = await transitionFixture(t);
+  await assert.rejects(f.pause(grantForNonce, async () => { throw new Error('binding changed'); }), /synchronous/);
+  assert.equal(countNonces(f), 0);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual retries recheck binding, capability, source, UUID and clock before reading a second nonce', async t => {
+  for (const change of ['binding', 'capability', 'source', 'uuid', 'duration', 'legacy']) {
+    const f = await transitionFixture(t);
+    f.report(8);
+    let current = true;
+    f.onControl(notify => {
+      rotateNonce(f);
+      if (change === 'binding') current = false;
+      if (change === 'capability') f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0;
+      if (change === 'source') f.report(1);
+      if (change === 'uuid') f.report(8)[17] ^= 1;
+      if (change === 'duration') f.report(8, 1400);
+      if (change === 'legacy') f.report(8, 0, 18);
+      notify(grantRejection(4));
+    });
+    const result = f.resume(grantForNonce, () => { if (!current) throw new Error('binding changed'); });
+    if (change === 'binding') await assert.rejects(result, /binding changed/);
+    else assert.equal((await result).success, false);
+    assert.equal(countNonces(f), 1, change);
+    assert.equal(writesBeyondTimeSync(f).length, 2);
+  }
+});
+
+test('manual retries check the session after HTTP and the binding between grant and control writes', async t => {
+  for (const change of ['uuid', 'binding']) {
+    const f = await transitionFixture(t);
+    f.onControl(notify => { rotateNonce(f); notify(grantRejection(4)); });
+    const result = f.pause(async nonce => {
+      if (change === 'uuid' && nonce !== '07'.repeat(16)) f.report(1)[17] ^= 1;
+      return grantForNonce(nonce);
+    }, () => {
+      if (change === 'binding' && writesBeyondTimeSync(f).length === 3) throw new Error('binding changed');
+    });
+    if (change === 'binding') await assert.rejects(result);
+    else assert.equal((await result).success, false);
+    assert.equal(countNonces(f), 2);
+    assert.equal(writesBeyondTimeSync(f).length, change === 'uuid' ? 2 : 3);
+  }
+});
+
+test('manual retries require a guard and an exact rejection, ignoring malformed receipts and HTTP errors', async t => {
+  for (const kind of ['no guard', 'inactive', 'other', 'HTTP']) {
+    const f = await transitionFixture(t);
+    f.onControl(notify => {
+      rotateNonce(f);
+      notify(Buffer.alloc(0));
+      notify(Buffer.from([4]));
+      notify(Buffer.from([1, 1, 0, 0, 0, 4]));
+      notify(Buffer.from([1, 0, 0, 0, 0, 5, 0]));
+      notify(Buffer.from([2, 0, 0, 0, 0, 4]));
+      if (kind === 'inactive') notify(Buffer.from([0, 0, 0, 0, 0, 4]));
+      else notify(grantRejection(kind === 'no guard' ? 4 : 6));
+    });
+    const result = f.pause(async () => {
+      if (kind === 'HTTP') throw new Error('grant_expired');
+      return grant64;
+    }, kind === 'no guard' ? undefined : unchangedBinding);
+    if (kind === 'HTTP') await assert.rejects(result);
+    else assert.equal((await result).error, kind === 'other' ? 'invalid_state' : 'invalid_grant');
+    assert.equal(countNonces(f), 1);
+    assert.equal(writesBeyondTimeSync(f).length, kind === 'HTTP' ? 0 : 2);
+  }
+});
+
+for (const cause of ['timeout', 'disconnect']) {
+  test(`manual retry ignores late authorization after ${cause}`, async t => {
+    const f = await transitionFixture(t);
+    if (cause === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.onControl(notify => { rotateNonce(f); notify(grantRejection(4)); });
+    const late = Promise.withResolvers();
+    let signal;
+    const rejected = assert.rejects(f.pause(async (nonce, abort) => {
+      if (nonce === '07'.repeat(16)) return grant64;
+      signal = abort;
+      return late.promise;
+    }, unchangedBinding));
+    await nextTurn();
+    assert.equal(signal?.aborted, false);
+    if (cause === 'timeout') t.mock.timers.tick(15001);
+    else await f.manager.disconnect(f.device);
+    await rejected;
+    assert.equal(signal.aborted, true);
+    late.resolve(renewedGrant);
+    await nextTurn();
+    assert.equal(writesBeyondTimeSync(f).length, 2);
+  });
+}
+
+test('manual transitions ignore an explicit rejection delivered after the first write timed out', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = Promise.withResolvers();
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) await held.promise;
+  };
+  const rejected = assert.rejects(f.pause(grantForNonce, unchangedBinding));
+  await nextTurn();
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+  t.mock.timers.tick(60001);
+  await rejected;
+  rotateNonce(f);
+  f.watches[0].notify(grantRejection(4));
+  held.resolve();
+  await nextTurn();
+  assert.equal(countNonces(f), 1);
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+});
+
+test('manual retry retires the original timer and ignores its old notification callback', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const write = f.ports.ble.write;
+  const held = Promise.withResolvers();
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_CONTROL) return;
+    if (countNonces(f) === 1) {
+      // Elapse most of the original write deadline before the explicit rejection.
+      t.mock.timers.tick(55000);
+      rotateNonce(f);
+      f.watches[0].notify(grantRejection(4));
+    } else {
+      await held.promise;
+      f.watches[0].notify(grantRejection(5));
+      f.report(8);
+      f.watches[1].notify(okReceipt);
+    }
+  };
+  const pending = f.pause(grantForNonce, unchangedBinding);
+  await nextTurn();
+  assert.equal(f.watches[0].removed, 1);
+  assert.equal(writesBeyondTimeSync(f).length, 4);
+  t.mock.timers.tick(16000);
+  held.resolve();
+  assert.equal((await pending).success, true);
+});
+
+test('manual transition success requires the requested state, UUID, capability and monotone duration after the receipt', async t => {
+  const f = await transitionFixture(t);
+  for (const change of [
+    () => f.report(1), () => { f.report(8)[17] ^= 1; }, () => f.report(8, 1200),
+    () => f.report(8, 0, 18), () => { f.report(8); f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0; },
+  ]) {
+    f.report(1);
+    f.onControl(notify => { change(); notify(okReceipt); });
+    assert.deepEqual(await f.pause(), { success: false, error: 'unconfirmed_transition' });
+  }
+});
+
+test('manual transitions never infer success or retry on a missing result, even after a matching notification', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.onControl(notify => notify(f.report(8)));
+  const pending = assert.rejects(f.pause(undefined, unchangedBinding));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30001);
+  await pending;
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+  assert.equal(f.watches[0].removed, 1);
+});
+
+test('manual transitions fail before writing when the ordinary grant exceeds negotiated capacity', async t => {
+  const f = await transitionFixture(t, 23);
+  await assert.rejects(f.pause());
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
 test('recording activity accepts legacy snapshots and rejects mixed sessions and regressing time', async t => {
   const f = await activityFixture(t);
   const read = () => f.manager.getRecordingActivity(f.device);

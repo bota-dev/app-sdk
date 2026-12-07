@@ -467,6 +467,17 @@ impl CodecState {
             )?),
             "decodeRecordingControlNotification" => {
                 let request: RecordingNotification = input(value)?;
+                if matches!(request.action.as_str(), "pause" | "resume") {
+                    // Only the six-byte command result belongs to this operation.
+                    // Both target states keep the same active recording open.
+                    let [active @ (0 | 1), 0, 0, 0, 0, code] = request.bytes.as_slice() else {
+                        return output(&Option::<dto::WebResult>::None);
+                    };
+                    if *code == 0 && *active != 1 {
+                        return Err(invalid("inactive recording transition result"));
+                    }
+                    return output(&dto::decode_recording_control_result_dto(&request.bytes)?);
+                }
                 if !matches!(request.action.as_str(), "start" | "stop") {
                     return Err(invalid("invalid recording control action"));
                 }
@@ -1087,6 +1098,7 @@ fn native_status(status: DeviceStatus) -> Value {
         DeviceState::Idle => "idle",
         DeviceState::Recording => "recording",
         DeviceState::Paused => "paused",
+        DeviceState::Ota => "ota",
         DeviceState::Syncing => "syncing",
         DeviceState::Uploading => "uploading",
         DeviceState::Charging => "charging",

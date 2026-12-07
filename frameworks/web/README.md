@@ -469,6 +469,10 @@ upload-context and expired-session-recovery bits (`0x37f` for the current batch
 profile); this is not evidence that every advertised workflow has passed Web
 hardware acceptance. Unknown capability bits still fail closed.
 
+A device status can report `ota` during an on-device firmware update.
+This optional indication has no progress or completion information.
+Unrecognized wire values remain `unknown` with their original `stateRaw`.
+
 ### Discover identity before registration
 
 `connectSelected()` requires `2.0.0-beta.3` or later; it is not included in

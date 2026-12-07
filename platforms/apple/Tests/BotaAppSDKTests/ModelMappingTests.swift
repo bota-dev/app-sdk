@@ -10,6 +10,12 @@ final class ModelMappingTests: XCTestCase {
         XCTAssertTrue(status.flags.charging)
     }
 
+    func testOTADeviceStatusRetainsCharging() throws {
+        let status = try CoreModelMapper().parseDeviceStatus(Self.hex("4000090000000000010000000000"))
+        XCTAssertEqual(status.state, .known(.ota))
+        XCTAssertTrue(status.flags.charging)
+    }
+
     func testUnknownDeviceStatusValuesRemainObservable() throws {
         let mapper = try CoreModelMapper()
 

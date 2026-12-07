@@ -29,12 +29,16 @@ pub enum RecordingControlError {
 pub enum RecordingControlCommand {
     Start,
     Stop,
+    Pause,
+    Resume,
 }
 
 pub const fn encode_recording_control_command(command: RecordingControlCommand) -> [u8; 1] {
     [match command {
         RecordingControlCommand::Start => protocol::RECORDING_CMD_GRANT_START,
         RecordingControlCommand::Stop => protocol::RECORDING_CMD_GRANT_STOP,
+        RecordingControlCommand::Pause => protocol::RECORDING_CMD_GRANT_PAUSE,
+        RecordingControlCommand::Resume => protocol::RECORDING_CMD_GRANT_RESUME,
     }]
 }
 
@@ -135,6 +139,14 @@ mod tests {
         assert_eq!(
             encode_recording_control_command(RecordingControlCommand::Stop),
             [0x11]
+        );
+        assert_eq!(
+            encode_recording_control_command(RecordingControlCommand::Pause),
+            [0x12]
+        );
+        assert_eq!(
+            encode_recording_control_command(RecordingControlCommand::Resume),
+            [0x13]
         );
     }
 

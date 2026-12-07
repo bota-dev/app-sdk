@@ -244,6 +244,23 @@ test('generated DEVICE_STATUS retains explicit no-Internet evidence only on conn
   assert.equal(decode().flags.wifiNoInternet, undefined);
 });
 
+test('OTA is independent of charging, recording activity and update transfer packets', () => {
+  const status = Array(14).fill(0);
+  status[8] = 1;
+  const read = () => core.codec('decodeDeviceStatus', { bytes: status });
+  status[2] = 9;
+  assert.equal(read().state, 'ota');
+  assert.equal(read().flags.charging, true);
+  const empty = Array(22).fill(0);
+  const active = [1, 0, 1, ...Array(19).fill(0)];
+  const observe = snapshot => core.codec('matchRecordingActivity', { before: snapshot, status, after: snapshot });
+  assert.equal(observe(empty).state, 'idle', 'an idle recorder does not change the device mode');
+  assert.equal(observe(active), null);
+  status[2] = 10;
+  assert.equal(read().state, 'idle', 'preserve legacy unknown fallback');
+  assert.equal(observe(empty), null);
+});
+
 test('recording activity brackets paused status with the same live session', () => {
   const id = Array.from({ length: 16 }, (_, i) => i + 1);
   const status = [80, 0, 8, ...Array(11).fill(0)];
@@ -251,7 +268,12 @@ test('recording activity brackets paused status with the same live session', () 
   const decode = (before, after = before) => core.codec('matchRecordingActivity', { before, status, after });
   assert.equal(core.codec('decodeDeviceStatus', { bytes: status }).state, 'paused');
   assert.deepEqual(decode(frame), { state: 'paused',
-    recordingUuid: '0102030405060708090a0b0c0d0e0f10', mediaDurationMs: 4660 });
+    recordingUuid: '0102030405060708090a0b0c0d0e0f10', mediaDurationMs: 4660, pauseSupported: false });
+  status[8] = 0x7f;
+  assert.equal(decode(frame).pauseSupported, false);
+  status[8] |= 0x80;
+  assert.equal(decode(frame).pauseSupported, true);
+  assert.equal(decode(frame.slice(0, 18)).pauseSupported, false);
   assert.equal(decode(frame.slice(0, 18)).mediaDurationMs, null);
   assert.equal(decode(frame, [1, 0, 99, ...frame.slice(3)]), null);
   assert.equal(decode(frame, frame.slice(0, 6)), null);

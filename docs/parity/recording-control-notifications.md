@@ -70,3 +70,23 @@ before using the new enum value.
 
 These checks cover source behavior. Firmware support, native consumer rollout
 and physical interoperability remain unverified.
+
+## Manual BLE Pause and Resume
+
+The [manual recording contract](../../FIRMWARE_PROTOCOL.md#manual-ble-pause-and-resume)
+adds two optional operations to the generated React Native runtime. The Rust
+core encodes the opcodes, checks the capability on coherent snapshots and
+decodes the result. The manager holds the existing authorization turn across
+the grant request, command and confirmation. Native-only adapters keep
+Start and Stop and return unsupported for these new controls.
+
+| Requirement | Local checks | Device acceptance |
+| --- | --- | --- |
+| Protect older devices | The manager refuses a missing capability, 18-byte reads and adapters without a compound lease. Start and Stop retain legacy acknowledgments. | Confirm bit 7 of status flags is free on each firmware line before advertising support. Exercise old clients and devices. |
+| Preserve the current session | Generated runtime tests check the ordinary 171-byte grant write, one-byte command, fresh nonce, source recheck and frozen pause duration. | Invalidate both pending nonces and admitted grants when Stop replaces the session. Race physical controls, disconnect and rebind against a delayed grant. |
+| Confirm a real transition | The runtime ignores snapshots for acknowledgment, preserves explicit rejection and requires matching readback. A lost result cannot trigger an automatic resend. | Capture 30 seconds, pause for 10, resume for 20 and stop. Verify one playable recording of about 50 seconds. Separately exercise Stop while paused and lost notifications. |
+
+The Rust and generated JavaScript comparison includes both new opcodes,
+strict replies, capability detection and legacy snapshots. These checks
+cover software behavior. Firmware implementation and physical qualification
+remain separate.

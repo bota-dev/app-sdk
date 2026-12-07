@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "sdkFamily": "bota-app-sdk",
   "sdkVersion": "2.0.0-beta.24",
-  "sourceRevision": "f978ce16c6ec20424aa7c2019d72dede8e4f53a2",
+  "sourceRevision": "ffbb4ccd9de8468206371a14e230bfe7ad799a3b",
   "protocolFixtureDigest": "e3803e1e7774b9a7513d1c8059a7ea6ee30bf37d91a8b6662bf2f6fb06dd9639",
   "firmwareCompatibility": {
     "minimum": "1.0.17",
@@ -73,9 +73,9 @@
       "name": "bota_app_sdk-2.0.0-beta.24.tar.gz",
       "ecosystem": "pub",
       "version": "2.0.0-beta.24",
-      "checksumSha256": "c4d258f5ee1bc435cc226791e82895967855ee3cf959dc33345a0dd62fc8db0f",
-      "sourceRevision": "f978ce16c6ec20424aa7c2019d72dede8e4f53a2",
-      "normalizedArchiveSha256": "81cf619b2059eb9d2541b619f10a09375b3110d827f48be4a98bccebd0565d47",
+      "checksumSha256": "abfb95a8335ae380070fa4b92c9fdb60be551bd21c832611062d32fae9eb4fba",
+      "sourceRevision": "ffbb4ccd9de8468206371a14e230bfe7ad799a3b",
+      "normalizedArchiveSha256": "d3f0fd24029c19b0ce8e3c81222925217e95d3c1709c148cd4ab3969703bbf2d",
       "generator": {
         "name": "pigeon",
         "version": "28.0.0"
@@ -88,8 +88,8 @@
         },
         {
           "path": "CHANGELOG.md",
-          "byteLength": 11513,
-          "sha256": "c9a2dead3b336ad078b0ce79f3db8103534c9efc20bb625e9757937307fef838"
+          "byteLength": 11729,
+          "sha256": "3b8a1df6383cf156fc8c422ae4389d1d428fc6d3cb5e5e6af7d6df8d4a398265"
         },
         {
           "path": "LICENSE",
@@ -133,8 +133,8 @@
         },
         {
           "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaAndroidMapper.kt",
-          "byteLength": 26428,
-          "sha256": "be37d83d85215defa96e81ec3bb87c9f7aad1513eccc3af2af91d3870154feb2"
+          "byteLength": 26469,
+          "sha256": "a9e0c0b3f3153b5d2a77eaa21c7e20d0af6e506d9e366ccd3c272025335c343f"
         },
         {
           "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaApi.g.kt",
@@ -243,8 +243,8 @@
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleMapper.swift",
-          "byteLength": 24178,
-          "sha256": "0a71992904f4effe155d618c3da8c8c4335ce3a91f8f0af6e590a297b30977c5"
+          "byteLength": 24221,
+          "sha256": "22614d4eb73f544685e93faa534d3ab16f937d4f577d7e6874390f708f42cad9"
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaFlutterSdkPlugin.swift",
@@ -273,8 +273,8 @@
         },
         {
           "path": "lib/src/bridge_mapper.dart",
-          "byteLength": 23354,
-          "sha256": "d2be046c2af25284d506ad88cc94f56fd38bb15342d8fc8b6b84054d9e2ef494"
+          "byteLength": 23392,
+          "sha256": "e8c1f3f2f3046a4b067ab0a7471a25c7fcbfb13adff6a2d09650acc6f93d5473"
         },
         {
           "path": "lib/src/client.dart",
@@ -303,8 +303,8 @@
         },
         {
           "path": "lib/src/models/device.dart",
-          "byteLength": 13202,
-          "sha256": "2856bf0d60b5388dd3a420f1209fce150d7c8b46c6d487af1045cd9dfb8ddfcf"
+          "byteLength": 13249,
+          "sha256": "e46da7d97a4516e6dbc6aa5c7339cd726e05796ec67c7f60b204dd81326ec6ef"
         },
         {
           "path": "lib/src/models/ota.dart",
@@ -388,8 +388,8 @@
         },
         {
           "path": "test/bridge_contract_test.dart",
-          "byteLength": 14122,
-          "sha256": "6e8075cbe4559189e0293648d6646fd7a3d52a90ca5a3d26b52b6378a1822710"
+          "byteLength": 14864,
+          "sha256": "be98b2e876a6fa63c8f79c4203b891c243cc617791cf53a8ace2d53b7901a6a0"
         },
         {
           "path": "test/callback_broker_test.dart",

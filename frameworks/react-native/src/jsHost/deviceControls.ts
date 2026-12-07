@@ -210,7 +210,8 @@ export class JsDeviceControls {
       case 'readPublicKey':
         return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_PK_D', connection, context, { length: 64 });
       case 'readAuthNonce':
-        return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context, { length: 16 });
+        return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context,
+          { length: 16 }, args[1] as (() => void) | undefined);
       case 'readIdentity': {
         const serialNumber = await this.decodeRead('decodeText', 'SERVICE_DEVICE_INFO', 'CHAR_SERIAL_NUMBER', connection, context, { required: true });
         const deviceType = await this.decodeRead('decodeText', 'SERVICE_DEVICE_INFO', 'CHAR_MODEL_NUMBER', connection, context, { required: true });
@@ -281,6 +282,11 @@ export class JsDeviceControls {
             }, this.numberMetadata('findAckTimeoutMs'));
         } finally { command.fill(0); grant.fill(0); }
       }
+      // Reached only through the manager's compound authorization lease.
+      case 'requestPauseRecording':
+      case 'requestResumeRecording':
+        return this.recordingControl(operation === 'requestPauseRecording' ? 'pause' : 'resume', args[1], connection, context,
+          args[2] as (() => void) | undefined);
       case 'requestStartRecording':
       case 'requestStopRecording':
         return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context);
@@ -358,8 +364,11 @@ export class JsDeviceControls {
   }
 
   private async decodeRead(name: string, service: string, characteristic: string,
-    connection: JsControlConnection, context: JsHostContext, input: Record<string, JsValue> = {}): Promise<JsValue> {
-    const value = await this.step(connection, context, () => this.options.ports.ble.read(this.address(service, characteristic, connection), context));
+    connection: JsControlConnection, context: JsHostContext, input: Record<string, JsValue> = {}, check?: () => void): Promise<JsValue> {
+    const value = await this.step(connection, context, () => {
+      check?.();
+      return this.options.ports.ble.read(this.address(service, characteristic, connection), context);
+    });
     return this.codec(name, { ...input, bytes: publicBytes(value) });
   }
 
@@ -373,9 +382,12 @@ export class JsDeviceControls {
   }
 
   private async writeBytes(value: Uint8Array, service: string, characteristic: string,
-    connection: JsControlConnection, context: JsHostContext): Promise<void> {
+    connection: JsControlConnection, context: JsHostContext, beforeWrite?: () => void): Promise<void> {
     try {
-      await this.step(connection, context, () => this.options.ports.ble.write(this.address(service, characteristic, connection), value, true, context));
+      await this.step(connection, context, () => {
+        beforeWrite?.();
+        return this.options.ports.ble.write(this.address(service, characteristic, connection), value, true, context);
+      });
     } finally { value.fill(0); }
   }
 
@@ -431,18 +443,31 @@ export class JsDeviceControls {
     }
   }
 
-  private async recordingControl(action: 'start' | 'stop', grant: unknown,
-    connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
+  private async recordingControl(action: 'start' | 'stop' | 'pause' | 'resume', grant: unknown,
+    connection: JsControlConnection, context: JsHostContext, check?: () => void): Promise<JsValue> {
     const encodedGrant = bytes(this.codec('encodeGrant', { grantBlob: json(grant), capacity: this.capacity(connection) }));
     const command = bytes(this.codec('encodeRecordingControlCommand', { action }));
+    const transition = action === 'pause' || action === 'resume';
     try {
       return await this.withResult('SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS', connection, context,
-        value => this.codec('decodeRecordingControlNotification', { bytes: publicBytes(value), action }),
+        value => {
+          const frame = publicBytes(value);
+          const result = this.codec('decodeRecordingControlNotification', { bytes: frame, action });
+          // Rust admits only exact six-byte transition receipts with zero reserved
+          // bytes. Only an active device's explicit grant rejection permits renewal.
+          if (transition && result !== null && frame[0] === 1 && (frame[5] === 0x04 || frame[5] === 0x05)) {
+            return { ...record(result), rejectedGrant: true };
+          }
+          return result;
+        },
         async beginResults => {
-          await this.writeBytes(encodedGrant, 'SERVICE_BOTA_CONTROL', 'CHAR_DEVICE_COMMAND', connection, context);
+          await this.writeBytes(encodedGrant, 'SERVICE_BOTA_CONTROL', 'CHAR_DEVICE_COMMAND', connection, context, check);
           if (action === 'stop') await this.delay(this.numberMetadata('recordingStopDelayMs'), context);
-          beginResults();
-          await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context);
+          // Keep the existing Start/Stop admission point. For transitions, accept
+          // receipts only once the binding check passes inside the actual GATT turn.
+          if (!transition) beginResults();
+          await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context,
+            transition ? () => { check?.(); beginResults(); } : undefined);
         });
     } finally { encodedGrant.fill(0); command.fill(0); }
   }
@@ -570,7 +595,7 @@ export class JsDeviceControls {
     }
   }
 
-  // Start/Stop, legacy observers and activity observers all use the same CCC.
+  // Recording commands, legacy observers and activity observers all use the same CCC.
   // Give the physical monitor its own lifetime until the last listener leaves.
   private async subscribeControl(service: string, characteristic: string, connection: JsControlConnection,
     value: RecordingListener['value'], context: JsHostContext, error: RecordingListener['error']): Promise<JsHostSubscription> {

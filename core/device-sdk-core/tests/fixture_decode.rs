@@ -412,6 +412,7 @@ fn legacy_device_state(state: DeviceState) -> &'static str {
     match state {
         DeviceState::Recording => "recording",
         DeviceState::Paused => "paused",
+        DeviceState::Ota => "ota",
         DeviceState::Syncing => "syncing",
         DeviceState::Uploading => "uploading",
         DeviceState::Charging => "charging",

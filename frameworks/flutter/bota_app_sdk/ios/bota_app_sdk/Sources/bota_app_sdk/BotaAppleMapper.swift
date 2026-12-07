@@ -342,6 +342,7 @@ enum BotaAppleMapper {
       case .idle: return .init(name: "idle")
       case .recording: return .init(name: "recording")
       case .paused: return .init(name: "paused")
+      case .ota: return .init(name: "ota")
       case .syncing: return .init(name: "syncing")
       case .uploading: return .init(name: "uploading")
       case .charging: return .init(name: "charging")

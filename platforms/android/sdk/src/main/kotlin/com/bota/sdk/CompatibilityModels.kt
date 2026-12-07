@@ -15,7 +15,7 @@ public enum class PairingState { UNPAIRED, PAIRING, PAIRED, ERROR }
 public enum class ConnectionState { DISCONNECTED, CONNECTING, BONDING, DISCOVERING, CONNECTED, DISCONNECTING }
 
 @Deprecated("Use dev.bota.sdk.model.DeviceState", ReplaceWith("DeviceState", "dev.bota.sdk.model.DeviceState"))
-public enum class DeviceState { IDLE, RECORDING, SYNCING, UPLOADING, CHARGING, LOW_BATTERY, STORAGE_FULL, ERROR }
+public enum class DeviceState { IDLE, RECORDING, SYNCING, UPLOADING, CHARGING, LOW_BATTERY, STORAGE_FULL, ERROR, PAUSED, OTA }
 
 @Deprecated("Use dev.bota.sdk.model.LteStatus", ReplaceWith("LteStatus", "dev.bota.sdk.model.LteStatus"))
 public enum class LteStatus { OFF, SEARCHING, REGISTERED, CONNECTED, DENIED, NO_SIM, ERROR, LOW_VOLTAGE, DISABLED }
@@ -275,7 +275,20 @@ internal fun dev.bota.sdk.model.DeviceStatus.toLegacy(): DeviceStatus = DeviceSt
     batteryMv = batteryMv,
     storageTotalMb = storageTotalMb,
     storageUsedMb = storageUsedMb,
-    state = state.legacyOr(DeviceState.ERROR) { DeviceState.entries[it.ordinal] },
+    state = state.legacyOr(DeviceState.ERROR) { mode ->
+        when (mode) {
+            dev.bota.sdk.model.DeviceState.Idle -> DeviceState.IDLE
+            dev.bota.sdk.model.DeviceState.Recording -> DeviceState.RECORDING
+            dev.bota.sdk.model.DeviceState.Syncing -> DeviceState.SYNCING
+            dev.bota.sdk.model.DeviceState.Uploading -> DeviceState.UPLOADING
+            dev.bota.sdk.model.DeviceState.Charging -> DeviceState.CHARGING
+            dev.bota.sdk.model.DeviceState.LowBattery -> DeviceState.LOW_BATTERY
+            dev.bota.sdk.model.DeviceState.StorageFull -> DeviceState.STORAGE_FULL
+            dev.bota.sdk.model.DeviceState.Error -> DeviceState.ERROR
+            dev.bota.sdk.model.DeviceState.Paused -> DeviceState.PAUSED
+            dev.bota.sdk.model.DeviceState.Ota -> DeviceState.OTA
+        }
+    },
     pendingRecordings = pendingRecordings,
     lastTimeSyncAt = lastTimeSyncAt,
     flags = DeviceFlags(flags.charging, flags.lowBattery, flags.storageFull, flags.wifiConnected, flags.lteConnected, flags.syncActive),
