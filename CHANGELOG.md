@@ -19,6 +19,11 @@ tracked separately.
 
 ## Unreleased
 
+- Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
+  `0x09` as OTA across the SDKs. Legacy firmware can still update without
+  advertising this mode. Existing transfer and installation checks remain
+  in effect. Rebuild the matching native platform SDKs for their bridges.
+
 - The generated React Native runtime supports [manual BLE Pause and Resume](FIRMWARE_PROTOCOL.md#manual-ble-pause-and-resume).
   Recording activity exposes `pauseSupported`. Each operation uses the ordinary
   recording grant and confirms the same session after the device replies.

@@ -30,6 +30,7 @@ export type DeviceState =
   | 'idle'
   | 'recording'
   | 'paused'
+  | 'ota'
   | 'syncing'
   | 'uploading'
   | 'charging'

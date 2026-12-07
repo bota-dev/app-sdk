@@ -1089,6 +1089,7 @@ private fun deviceState(raw: UByte): WireValue<DeviceState> = when (raw.toInt())
     6 -> WireValue.Known(DeviceState.StorageFull)
     7 -> WireValue.Known(DeviceState.Error)
     8 -> WireValue.Known(DeviceState.Paused)
+    9 -> WireValue.Known(DeviceState.Ota)
     else -> WireValue.Unknown(raw.toULong())
 }
 

@@ -277,12 +277,28 @@ See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 | 17.. | Modem information | Optional UTF-8 `KEY=value` lines |
 
 Byte 2 uses `00` idle, `01` recording, `02` syncing, `03` uploading, `04`
-charging, `05` low battery, `06` storage full, `07` error and the new `08`
-paused. Preserve concurrent flags in byte 8. For example, a paused device
+charging, `05` low battery, `06` storage full, `07` error, `08` paused
+and `09` OTA (firmware update in progress, unreleased). Preserve concurrent
+flags in byte 8. For example, a paused device
 that is charging reports `08` with bit 0 set. Keep Find on `B07A0009/0003`.
 A device with only Find active can still report `00`. Check Find activity,
 upload ownership and operation admission independently of this byte.
-No new legacy codes are allocated for Find, OTA or sleep.
+Find and sleep have no dedicated codes in this field.
+
+Report `09` only while the **device** is updating its firmware. Set it when
+the device enters the update and publish the transition through the usual
+status read and notification. Keep independent flags such as charging.
+A queued assignment, an available release or a download on the phone alone
+does not qualify. Clear OTA when the update ends, fails or is cancelled and
+report the current mode. After reconnect, read fresh status. Disconnection
+alone establishes neither the current mode nor installation success.
+
+This optional report lets another observer see a device update. Continue to
+use the [firmware workflow](#firmware-upload) for progress, recovery and
+installed-version confirmation. The separate STORAGE verify opcode also
+uses `09` on a different characteristic. Device status supplies no new
+authorization or command. Upgrade readers before enabling this report on
+firmware. Older React Native decoders can display the value as idle.
 
 `STORAGE_INFO` (`0004/0001`) is at least 12 bytes: total KiB u32LE, used KiB
 u32LE, total recordings u16LE, pending-sync count u16LE. Storage-info KiB and

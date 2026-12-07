@@ -45,6 +45,8 @@ const activity = [1, 0, ...sessionUuid, 0x34, 0x12, 0, 0];
 const statusPaused = [80, 0, 8, ...Array(11).fill(0)];
 const matchedActivity = (after, status = statusPaused) => codec('matchRecordingActivity', { before: activity, status, after });
 assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused }).result.state, 'paused');
+assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused.with(2, 9) }).result.state, 'ota');
+assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused.with(2, 10) }).result.state, 'idle');
 assert.equal(matchedActivity(activity).result.mediaDurationMs, 4660);
 assert.equal(matchedActivity(activity).result.pauseSupported, false);
 assert.equal(matchedActivity(activity, statusPaused.with(8, 0x80)).result.pauseSupported, true);

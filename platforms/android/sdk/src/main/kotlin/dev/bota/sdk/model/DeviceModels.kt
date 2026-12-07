@@ -48,6 +48,7 @@ public enum class DeviceState {
     StorageFull,
     Error,
     Paused,
+    Ota,
 }
 
 public enum class LteStatus {

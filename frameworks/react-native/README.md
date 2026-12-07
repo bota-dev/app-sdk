@@ -7,6 +7,16 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Device firmware update status
+
+A fresh device status can report `state: 'ota'` when firmware advertises
+an update in progress (`DEVICE_STATUS[2] = 0x09`). Keep the normal update
+progress and installed-version checks. This mode supplies no percentage,
+authorization or completion result. Older firmware may omit it. The generated
+runtime includes the decoder. Native bridges need matching rebuilt platform
+SDKs. Upgrade readers before enabling the code on firmware because older
+React Native decoders display unknown device states as idle.
+
 ## Optional recording activity
 
 The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)

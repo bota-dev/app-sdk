@@ -200,6 +200,20 @@ test('malformed authorization nonce fails before provider or device writes', asy
   assert.deepEqual(harness.transport.writes, [])
 })
 
+test('Web reports OTA and retains unknown device codes', async () => {
+  const harness = await createHarness()
+  const status = new Uint8Array(14)
+  status[2] = 9
+  status[8] = 1
+  const ota = harness.core.decodeDeviceStatus(status)
+  assert.equal(ota.state, 'ota')
+  assert.equal(ota.flags.charging, true)
+  status[2] = 10
+  const unknown = harness.core.decodeDeviceStatus(status)
+  assert.equal(unknown.state, 'unknown')
+  assert.equal(unknown.stateRaw, 10)
+})
+
 test('Web decodes paused independently of charging', async () => {
   const harness = await createHarness()
   const status = new Uint8Array(14)

@@ -74,6 +74,7 @@ pub enum DeviceState {
     Error,
     Unknown(u8),
     Paused,
+    Ota,
 }
 
 impl DeviceState {
@@ -88,6 +89,7 @@ impl DeviceState {
             protocol::DEVICE_STATE_STORAGE_FULL => Self::StorageFull,
             protocol::DEVICE_STATE_ERROR => Self::Error,
             protocol::DEVICE_STATE_PAUSED => Self::Paused,
+            protocol::DEVICE_STATE_OTA => Self::Ota,
             value => Self::Unknown(value),
         }
     }
@@ -103,6 +105,7 @@ impl DeviceState {
             Self::StorageFull => protocol::DEVICE_STATE_STORAGE_FULL,
             Self::Error => protocol::DEVICE_STATE_ERROR,
             Self::Paused => protocol::DEVICE_STATE_PAUSED,
+            Self::Ota => protocol::DEVICE_STATE_OTA,
             Self::Unknown(value) => value,
         }
     }

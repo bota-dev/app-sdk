@@ -244,6 +244,23 @@ test('generated DEVICE_STATUS retains explicit no-Internet evidence only on conn
   assert.equal(decode().flags.wifiNoInternet, undefined);
 });
 
+test('OTA is independent of charging, recording activity and update transfer packets', () => {
+  const status = Array(14).fill(0);
+  status[8] = 1;
+  const read = () => core.codec('decodeDeviceStatus', { bytes: status });
+  status[2] = 9;
+  assert.equal(read().state, 'ota');
+  assert.equal(read().flags.charging, true);
+  const empty = Array(22).fill(0);
+  const active = [1, 0, 1, ...Array(19).fill(0)];
+  const observe = snapshot => core.codec('matchRecordingActivity', { before: snapshot, status, after: snapshot });
+  assert.equal(observe(empty).state, 'idle', 'an idle recorder does not change the device mode');
+  assert.equal(observe(active), null);
+  status[2] = 10;
+  assert.equal(read().state, 'idle', 'preserve legacy unknown fallback');
+  assert.equal(observe(empty), null);
+});
+
 test('recording activity brackets paused status with the same live session', () => {
   const id = Array.from({ length: 16 }, (_, i) => i + 1);
   const status = [80, 0, 8, ...Array(11).fill(0)];
