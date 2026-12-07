@@ -98,7 +98,8 @@ test('diagnostic text decoding accepts Hermes-style plain Uint8Array subviews', 
 });
 
 
-test('nonfatal reasons retain their category and omit a crash report', () => {
+test('public and generated decoders retain nonfatal reasons without a crash report', () => {
+  const generated = require('../lib/commonjs/jsHost/core.js').createGeneratedJsCore();
   const reasons = [
     [13, 4, 'storage_read_failed'], [14, 4, 'storage_write_failed'],
     [15, 6, 'radio_init_failed'], [16, 7, 'security_check_failed'],
@@ -110,9 +111,14 @@ test('nonfatal reasons retain their category and omit a crash report', () => {
     const value = decoder(), packets = fixture();
     packets[0][2] = kind; packets[0].writeUInt16LE(code, 3);
     packets[2][7] = 0; // DETAIL byte 1: no crash report.
-    for (const packet of packets) value.push(packet);
+    for (const packet of packets) {
+      value.push(packet);
+      generated.codec('decodeDiagnostics', { decoderId: 'nonfatal', bytes: [...packet] });
+    }
     const event = value.push(Buffer.from([0x92, 1])).events[0];
+    const compiled = generated.codec('decodeDiagnostics', { decoderId: 'nonfatal', bytes: [0x92, 1] }).events[0];
     assert.equal(event.reason_code, reason);
     assert.equal(event.report, undefined);
+    assert.deepEqual(compiled, event);
   }
 });
