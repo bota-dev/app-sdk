@@ -96,3 +96,23 @@ test('diagnostic text decoding accepts Hermes-style plain Uint8Array subviews', 
     Buffer.prototype.subarray = original;
   }
 });
+
+
+test('nonfatal reasons retain their category and omit a crash report', () => {
+  const reasons = [
+    [13, 4, 'storage_read_failed'], [14, 4, 'storage_write_failed'],
+    [15, 6, 'radio_init_failed'], [16, 7, 'security_check_failed'],
+    [17, 1, 'abnormal_reset'], [18, 4, 'unknown_storage_fault'],
+    [19, 5, 'unknown_power_fault'], [20, 6, 'unknown_radio_fault'],
+    [21, 7, 'unknown_security_fault'],
+  ];
+  for (const [code, kind, reason] of reasons) {
+    const value = decoder(), packets = fixture();
+    packets[0][2] = kind; packets[0].writeUInt16LE(code, 3);
+    packets[2][7] = 0; // DETAIL byte 1: no crash report.
+    for (const packet of packets) value.push(packet);
+    const event = value.push(Buffer.from([0x92, 1])).events[0];
+    assert.equal(event.reason_code, reason);
+    assert.equal(event.report, undefined);
+  }
+});

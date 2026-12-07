@@ -202,7 +202,8 @@ passed. Native facade packaging and hardware validation are separate gates.
 
 ## Nonfatal reasons
 
-The shared Rust decoder recognizes DES-003 codes 13–21 in the existing reason
+The shared Rust and React Native compatibility decoders recognize DES-003
+codes 13–21 in the existing reason
 field. The [firmware interface](../../FIRMWARE_PROTOCOL.md#nonfatal-fault-reasons-unreleased)
 is the authoritative mapping. Legacy frames and report omission remain
 unchanged. Older package versions can label these new codes

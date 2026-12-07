@@ -24,6 +24,15 @@ const REASONS: Record<number, DeviceDiagnosticReasonCode> = {
   7: 'invalid_register_read', 8: 'invalid_register_write',
   9: 'audio_subsystem_fault', 10: 'wireless_subsystem_fault',
   11: 'flash_mmu_fault', 12: 'low_voltage_reset',
+  13: 'storage_read_failed',
+  14: 'storage_write_failed',
+  15: 'radio_init_failed',
+  16: 'security_check_failed',
+  17: 'abnormal_reset',
+  18: 'unknown_storage_fault',
+  19: 'unknown_power_fault',
+  20: 'unknown_radio_fault',
+  21: 'unknown_security_fault',
   255: 'unknown_cpu_exception',
 };
 const SUBSYSTEMS: Record<number, string> = {
