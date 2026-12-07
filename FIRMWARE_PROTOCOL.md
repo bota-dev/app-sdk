@@ -673,9 +673,25 @@ allowed.
 
 ### Recording Control and Status
 
-Use the existing secure connection/binding and a valid recording-scope grant.
-Connection alone grants no recording or upload permission. The native SDK should
-own GATT operations; an App should not handcraft signed material in JavaScript.
+Connection alone grants no recording or upload permission. The SDK owns GATT
+operations. Apps pass signed material unchanged.
+
+Each manual Start, Stop, Pause or Resume requires its own grant, even within
+one recording. On the secure, bound link, read a fresh nonzero `AUTH_NONCE`
+and send its hex value as `nonce_d` to the recording grant API. If the phone
+cannot obtain authorization, send no control byte.
+The 300-second validity window limits when a grant can authorize one attempt.
+Expiry never stops an ongoing recording.
+
+Firmware verifies the signature, recording scope (`0x01`), nonce and expiry.
+Retire the nonce when accepting the grant so replay cannot reinstall it. The
+signature omits the opcode and UUID. Bind the challenge and pending grant to
+the current link, binding and recording UUID (idle for Start). Clear both on
+disconnect, binding change or session change. Under the same lock as button
+and remote controls, consume the grant on the next manual control attempt,
+recheck expiry, session and source state, and apply only a valid transition.
+Even a rejected attempt needs a fresh grant to retry. Remote commands retain
+their [signed delivery path](#signed-cloud-commands-over-ble-command-grant-v1).
 
 UUIDs below are complete: replace `xxxx` in
 `B07A0002-xxxx-1000-8000-00805F9B34FB`, `B07A0004-xxxx-1000-8000-00805F9B34FB` or
@@ -782,22 +798,15 @@ writing a command.
 1. Serialize the attempt on the current BLE link. Read the coherent active
    session as described above. Require the capability, 22-byte snapshots,
    expected source state and the UUID selected by the user.
-2. Read a fresh nonzero `AUTH_NONCE`. Fetch the same recording-scope
-   (`0x01`) grant used by Start and Stop, passing the nonce in hex as
-   `nonce_d`. Recheck the link, capability, UUID and source after the grant
+2. Obtain a [single-use recording grant](#recording-control-and-status).
+   Recheck the link, capability, UUID and source after the grant
    returns. Duration cannot regress and must remain frozen while paused.
    Subscribe to `RECORDING_STATUS` before writing. Decode the Base64 grant
    and write its 171 bytes unchanged to `DEVICE_COMMAND`. Ensure the link can
    carry that write. Write exactly the single byte above to `RECORDING_CONTROL`.
    This manual operation requires no heartbeat registration or queued command.
-3. Firmware verifies signature, scope, nonce and expiry. The grant omits the
-   opcode and UUID. Associate the nonce and admitted grant with the current
-   link, binding and recording session. Invalidate outstanding nonces and
-   admitted grants for these operations on disconnect, rebinding, session
-   end or replacement. A Stop followed by a new Start changes the session.
-   Under the same lock as physical and remote controls, recheck that session
-   and source state, consume the authorization once and apply the operation.
-   Keep the same active UUID. An old grant must never affect a later recording.
+3. Firmware applies the single-use checks above and keeps the active UUID
+   unchanged across Pause and Resume.
 4. Commit both readable snapshots before reporting success. Send the six-byte
    result first, including on rejection. Success is exactly `01 00 00 00 00 00`.
    Return failures with the current active byte, four zeros and a nonzero
