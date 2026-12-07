@@ -22,12 +22,6 @@ const isCopy = text => {
   return spellings.has(value) || [...spellings].some(uuid => uuid.length === 36 && value.includes(uuid));
 };
 
-// Named exception: it keeps one existing value unchanged until its own change lands.
-// Android and Apple subscribe to B07A0003-0002 (the manifest's CHAR_DEVICE_TOKEN) for
-// provisioning results, while the manifest's CHAR_PROVISIONING_RESULT is B07A0003-0005.
-// Correcting the value changes device behaviour and needs a physical device check.
-const provisioningResult = 'provisioning-result: pending device check';
-
 const sourceFiles = (directory, include) => readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
   const path = join(directory, entry.name);
   if (entry.isDirectory()) return entry.name === 'build' || entry.name.startsWith('.') ? [] : sourceFiles(path, include);
@@ -37,7 +31,7 @@ const sourceFiles = (directory, include) => readdirSync(directory, { withFileTyp
 
 const located = (file, source, index, text) => {
   const line = source.slice(0, index).split('\n').length;
-  return { file, line, lineText: source.split('\n')[line - 1], text };
+  return { file, line, text };
 };
 
 // Comments, strings and character literals of Kotlin and Swift, in source order.
@@ -82,16 +76,9 @@ function typescriptCopies(file) {
   return copies;
 }
 
-// Fails on every copy except each exception's single, still-present literal.
-function assertNoCopies(copies, exceptions, message) {
-  const excepted = exception => copy => copy.file === exception.file
-    && copy.text === exception.literal && copy.lineText.includes(exception.declaration);
-  for (const exception of exceptions) {
-    assert.equal(copies.filter(excepted(exception)).length, 1,
-      `${exception.name}: expected one ${exception.literal} in ${exception.file}; remove the exception when the value is corrected`);
-  }
-  const unexpected = copies.filter(copy => !exceptions.some(exception => excepted(exception)(copy)));
-  assert.deepEqual(unexpected.map(copy => `${copy.file}:${copy.line} ${copy.text}`), [], message);
+// Fails on every copy.
+function assertNoCopies(copies, message) {
+  assert.deepEqual(copies.map(copy => `${copy.file}:${copy.line} ${copy.text}`), [], message);
 }
 
 // The generated file holds every manifest UUID under its manifest name, and nothing else.
@@ -108,12 +95,7 @@ test('Android SDK source takes GATT UUIDs from the generated ProtocolIdentifiers
   const files = sourceFiles(join(root, 'platforms/android'),
     file => /\/src\/main\/.+\.(?:kt|java)$/.test(file) && file !== generated);
   assert.ok(files.includes('platforms/android/sdk/src/main/kotlin/dev/bota/sdk/internal/bluetooth/BotaBluetoothUUIDs.kt'));
-  assertNoCopies(files.flatMap(nativeCopies), [{
-    name: provisioningResult,
-    file: 'platforms/android/sdk/src/main/kotlin/dev/bota/sdk/FactoryResetManager.kt',
-    declaration: 'val ProvisioningResult: UUID',
-    literal: '"b07a0003-0002-1000-8000-00805f9b34fb"',
-  }], 'Use ProtocolIdentifiers instead of copying the UUID.');
+  assertNoCopies(files.flatMap(nativeCopies), 'Use ProtocolIdentifiers instead of copying the UUID.');
 });
 
 test('Apple SDK source takes GATT UUIDs from the generated ProtocolIdentifiers', () => {
@@ -121,12 +103,7 @@ test('Apple SDK source takes GATT UUIDs from the generated ProtocolIdentifiers',
   assertGenerated(generated, /^ {4}static let (\w+) = "([0-9A-F-]+)"$/gm);
   const files = sourceFiles(join(root, 'platforms'), file => /\/Sources\/.+\.swift$/.test(file) && file !== generated);
   assert.ok(files.includes('platforms/apple/Sources/BotaAppSDK/Bluetooth/BluetoothUUIDs.swift'));
-  assertNoCopies(files.flatMap(nativeCopies), [{
-    name: provisioningResult,
-    file: 'platforms/apple/Sources/BotaAppSDK/Bluetooth/BluetoothUUIDs.swift',
-    declaration: 'static let provisioningResult',
-    literal: '"B07A0003-0002-1000-8000-00805F9B34FB"',
-  }], 'Use ProtocolIdentifiers instead of copying the UUID.');
+  assertNoCopies(files.flatMap(nativeCopies), 'Use ProtocolIdentifiers instead of copying the UUID.');
 });
 
 test('Web SDK source takes GATT UUIDs from the generated protocolIdentifiers.ts', () => {
@@ -135,5 +112,5 @@ test('Web SDK source takes GATT UUIDs from the generated protocolIdentifiers.ts'
   const files = sourceFiles(join(root, 'frameworks/web/src'),
     file => /\.ts$/.test(file) && !/\/(?:__tests__|generated)\//.test(file) && file !== generated);
   assert.ok(files.includes('frameworks/web/src/gatt.ts'));
-  assertNoCopies(files.flatMap(typescriptCopies), [], "Import the UUID from './protocolIdentifiers.ts' instead of copying it.");
+  assertNoCopies(files.flatMap(typescriptCopies), "Import the UUID from './protocolIdentifiers.ts' instead of copying it.");
 });
