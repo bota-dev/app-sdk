@@ -101,6 +101,52 @@ overlap and must not be summed. A successful wait may still yield a rejection,
 which appears on `receipt`. Check the command result for session validation
 and use firmware timestamps to isolate processing on the device.
 
+### Optional Bluetooth diagnostics
+
+The `/runtime` entry exposes `BLE_DIAGNOSTICS_VERSION = 1`, `BleDiagnostics`
+and `BleDiagnosticEvent`. Pass an observer to the generated JS runtime to
+collect local evidence. The SDK does not persist or upload these events.
+
+```ts
+const runtime = createBotaReactNativeJsRuntime(ports, {
+  bleDiagnostics: {
+    level: () => settings.bleDetail, // 'off', 'summary' or 'debug'
+    onEvent: event => localRingBuffer.add(event),
+  },
+})
+```
+
+Omit the observer to leave the original port in place. Level changes apply at
+runtime. Keep both callbacks cheap. Observer exceptions do not retry or cancel
+work. Summary includes failures, disconnects, slow operations (at least
+500 ms) and transfer totals. Debug also includes ordinary operations.
+
+- `operationId` identifies a local executor owner. `control_queue` measures
+  time in the adapter FIFO. `gatt` includes both queueing and execution in
+  the shared GATT lane. Its `queueMs` measures enqueue to execution. A
+  `previousTurn` identifies the last outstanding entry at enqueue, which can
+  itself be queued or later cancelled. Nested port durations overlap.
+- The port records discovery, connection, security, MTU, reads, writes,
+  subscriptions, disconnect and cleanup. First scan/notification time starts
+  at subscription setup and includes waiting for a natural event. Security is
+  timed as one host call. Shared listeners retain the installing owner's ID.
+- To join manual command logs, set a fresh local `recordingTraceId` on that
+  grant fetcher. Only `rec-` plus three hyphen-separated lowercase base36
+  fields (1–16, 1–12 and 1–12 characters) is accepted. Never encode device,
+  user or media identifiers. Other identifiers stay local to the SDK.
+- Both enabled levels aggregate transfer/firmware traffic and notifications.
+  Long runs also aggregate repeated reads and writes after 32 ordinary
+  accesses in one owner. Counters flush on activity after five seconds and
+  on owner completion or unsubscribe. `count` includes failures. `bytes`
+  counts observable successful payload bytes, without assuming opaque lengths
+  or delivery to storage. `durationMs` spans the first through last observation.
+  Use longer windows for approximate rates. `maxMs` is the longest individual
+  operation. Queue fields on a summary describe the longest wait. Error fields
+  describe the last observed failure. Repeated packets alone cannot prove a retry.
+- Characteristic names come from generated protocol metadata. Unknown names,
+  addresses, payloads, credentials, native error messages and raw operation
+  IDs are never forwarded. Numeric platform codes are included when available.
+
 ## Generated JavaScript runtime and app OTA updates
 
 Use `deviceDisconnected` to update connection state after a peripheral reboot.

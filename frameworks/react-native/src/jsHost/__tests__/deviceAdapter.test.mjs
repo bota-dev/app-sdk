@@ -2287,7 +2287,7 @@ for (const outcome of ['confirmed', 'fresh transfer', 'pairing rejected', 'probe
   });
 }
 
-async function activityFixture(t, mtu = 247) {
+async function activityFixture(t, mtu = 247, bleDiagnostics) {
   const f = controlFixture(), watches = [];
   const id = Array.from({ length: 16 }, (_, i) => i + 1);
   const report = (state, duration = 1234, size = 22) => {
@@ -2309,7 +2309,7 @@ async function activityFixture(t, mtu = 247) {
     return { async remove() { watch.removed++; } };
   };
   const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
-  const runtime = createBotaReactNativeJsRuntime(f.ports);
+  const runtime = createBotaReactNativeJsRuntime(f.ports, { bleDiagnostics });
   t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
   await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
   const manager = runtime.client.devices;
@@ -2322,8 +2322,8 @@ const rawGrant = Buffer.alloc(171, 0xa5);
 const grant64 = rawGrant.toString('base64');
 const okReceipt = Buffer.from([1, 0, 0, 0, 0, 0]);
 
-async function transitionFixture(t, mtu) {
-  const f = await activityFixture(t, mtu);
+async function transitionFixture(t, mtu, bleDiagnostics) {
+  const f = await activityFixture(t, mtu, bleDiagnostics);
   f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 7));
   const report = (state, duration, size) => {
     const value = f.report(state, duration, size);
@@ -2433,6 +2433,42 @@ const countNonces = f => f.calls.filter(([op, address]) => op === 'read' &&
 const unchangedBinding = () => {};
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 const grantForNonce = async nonce => nonce === '07'.repeat(16) ? grant64 : renewedGrant;
+
+test('BLE diagnostics link only the owning recording turn and redact identifiers without affecting results', async t => {
+  const rows = [];
+  let level = 'off';
+  const f = await transitionFixture(t, 247, {
+    level: () => level, async onEvent(event) { rows.push(event); throw new Error('observer failure'); },
+  });
+  assert.deepEqual(rows, []);
+  level = 'debug';
+  const traceId = 'rec-m12-3-4abcd';
+  const wait = Promise.withResolvers();
+  f.onControl(notify => { f.report(8, 1500); notify(okReceipt); });
+  const pause = f.pause(Object.assign(async () => { await wait.promise; return grant64; }, { recordingTraceId: traceId }));
+  await nextTurn();
+  const competing = f.manager.getRecordingActivity(f.device);
+  await nextTurn();
+  wait.resolve();
+  assert.equal((await pause).success, true);
+  await competing;
+  const tagged = rows.filter(row => row.traceId === traceId);
+  assert.equal(new Set(tagged.map(row => row.operationId)).size, 1);
+  assert(tagged.every(row => row.operation === 'RecordingControl'));
+  for (const stage of ['control_queue', 'gatt', 'subscribe', 'first_notification', 'unsubscribe']) {
+    assert(tagged.some(row => row.stage === stage), stage);
+  }
+  assert(tagged.some(row => row.stage === 'read' && row.characteristic === 'CHAR_AUTH_NONCE'));
+  assert(tagged.some(row => row.stage === 'write' && row.characteristic === 'CHAR_DEVICE_COMMAND' && row.bytes === 171));
+  const queued = rows.find(row => row.stage === 'control_queue' && row.previousOperation === 'RecordingControl');
+  assert.equal(queued.previousOperationId, tagged[0].operationId);
+  assert.equal(queued.traceId, undefined);
+  assert.equal(queued.queueMs, queued.durationMs);
+  f.report(1);
+  await f.pause(Object.assign(async () => grant64, { recordingTraceId: 'rec-private/device' }));
+  assert.doesNotMatch(JSON.stringify(rows), /private|C8SU2XXWHI|0102030405060708090a0b0c0d0e0f10|0707070707070707|selected/);
+  assert(!JSON.stringify(rows).includes(grant64));
+});
 
 test('recording timings isolate attempts and match the first receipt even during the write', async t => {
   const f = await transitionFixture(t);

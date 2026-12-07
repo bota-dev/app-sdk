@@ -54,7 +54,12 @@ type Subscription = { remove(): void };
 
 export type RecordingGrantFetcher = ((
   nonce: string | null, signal?: AbortSignal
-) => Promise<string>) & { onRecordingTiming?: RecordingTimingObserver };
+) => Promise<string>) & { onRecordingTiming?: RecordingTimingObserver; recordingTraceId?: string };
+
+function recordingTrace(fetch: RecordingGrantFetcher | string) {
+  try { return typeof fetch === 'function' ? fetch.recordingTraceId : undefined; }
+  catch { return undefined; }
+}
 
 export type RadioPriority = 'user' | 'background';
 
@@ -1134,7 +1139,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
 
   private withCommandGrant<T>(
     connected: ConnectedDevice, work: (attempt: AuthorizationAttempt, controls: OwnedCommandControls) => Promise<T>,
-    signal?: AbortSignal, timing?: RecordingTiming
+    signal?: AbortSignal, timing?: RecordingTiming, traceId?: string
   ): Promise<T> {
     const queued = timing?.begin('auth_queue');
     const pending = this.authorization(connected).run(attempt => {
@@ -1145,7 +1150,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         return lease(connected, attempt, controls => {
           waiting?.();
           return work(attempt, controls);
-        });
+        }, traceId);
       }
       // Preserve manual operations on older native adapters without a compound GATT lease.
       const controls = this.client.controls;
@@ -1230,7 +1235,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         }
         return { success: true, activity };
       }
-    }, undefined, timing);
+    }, undefined, timing, recordingTrace(fetchGrant));
   }
 
   private recordingWithGrant(
@@ -1251,7 +1256,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         grantBlob = await attempt.fetch(() => grantOrFetcher(nonce, attempt.signal));
       }
       return attempt.submit(() => controls.record(command, grantBlob, timing));
-    }, undefined, timing);
+    }, undefined, timing, recordingTrace(grantOrFetcher));
     // Register immediately so reads started alongside the command observe its result.
     void this.refreshRecordingState(connected, operation.then(result => result.success));
     return operation;

@@ -19,7 +19,7 @@ export interface OwnedCommandControls {
 }
 
 export type GrantControlLease = <T>(device: ConnectedDevice, attempt: AuthorizationAttempt,
-  work: (controls: OwnedCommandControls) => Promise<T>) => Promise<T>;
+  work: (controls: OwnedCommandControls) => Promise<T>, recordingTraceId?: string) => Promise<T>;
 
 // Only the generated JS host can reserve the complete low-level GATT lease.
 export const grantControlLeases = new WeakMap<BotaDeviceSDKClient, GrantControlLease>();

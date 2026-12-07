@@ -34,6 +34,8 @@ import { setCompatibilityBluetoothState } from './compatibility/bluetoothState';
 
 export { createBackgroundBleSession } from './backgroundBleSession';
 export { createBlePlxPort } from './jsHost/blePlx';
+export const BLE_DIAGNOSTICS_VERSION = 1;
+export type { BleDiagnostics, BleDiagnosticEvent } from './jsHost/bleDiagnostics';
 export { createSecureBlePlxPort } from './jsHost/bleSecurity';
 export type { BleBondingBridge, BleLinkSecurityOptions } from './jsHost/bleSecurity';
 export { isEmptyLegacyAndroidV2CheckpointCatalog } from './jsHost/legacyStorage';
@@ -76,6 +78,7 @@ export interface BotaReactNativeRuntime {
 }
 
 export interface BotaReactNativeJsRuntimeOptions {
+  bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
   /** Host provides bluetooth-central or a connectedDevice service for the bound session. */
   backgroundBle?: {
     setActive(active: boolean): void;
@@ -126,6 +129,7 @@ export function createBotaReactNativeJsRuntime(
     if (scalarBackend) constructionCleanups.push(() => scalarBackend.dispose());
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
+      bleDiagnostics: options.bleDiagnostics,
       backgroundReconnect: () => options.backgroundBle?.isAvailable?.() ?? !!options.backgroundBle,
       onStatusInterrupted(id, error) {
         if (runtime) for (const notify of statusInterruptions.get(runtime.sdk) ?? []) notify(id, error);
