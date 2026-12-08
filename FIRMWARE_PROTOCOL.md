@@ -626,6 +626,19 @@ read ID. The shared report decoder ignores ACK/capability frames instead of
 treating them as report completion. See the [complete detail and ABI contract](docs/parity/diagnostics-codec.md)
 and [native integration](docs/parity/native-diagnostics.md).
 
+### User-initiated diagnostics (DES-005, candidate)
+
+The React Native runtime supports a separate request and indication pair in the
+diagnostics service. The candidate service is `B07A0007-0000-1000-8000-00805F9B34FB`,
+with `0003` for requests and `0004` for responses in the second UUID group.
+The host checks both properties before subscribing and writing. A board without
+the pair can still provide previously authorized basic status. Device fault
+delivery and cloud acknowledgement keep their existing ownership.
+
+The [active diagnostics contract and qualification checklist](docs/parity/active-diagnostics.md)
+describe framing, authorization, operation payloads, report privacy and rollout.
+
+
 ## Firmware Upload
 
 BLE firmware upload uses legacy STORAGE control `0004/0004`, transfer

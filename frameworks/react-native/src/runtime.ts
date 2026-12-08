@@ -1,3 +1,4 @@
+export type { ActiveDiagnosticSession, DiagnosticAccess, DiagnosticProfile, DiagnosticSnapshot, DiagnosticTest, DiagnosticPrompt } from './activeDiagnostics';
 import { BotaJsHostError } from './jsHost/executor';
 export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
@@ -36,7 +37,7 @@ export { createBackgroundBleSession } from './backgroundBleSession';
 export { createBlePlxPort } from './jsHost/blePlx';
 export const BLE_DIAGNOSTICS_VERSION = 1;
 export type { BleDiagnostics, BleDiagnosticEvent } from './jsHost/bleDiagnostics';
-export { createSecureBlePlxPort } from './jsHost/bleSecurity';
+export { createDiagnosticBlePlxPort, createSecureBlePlxPort } from './jsHost/bleSecurity';
 export type { BleBondingBridge, BleLinkSecurityOptions } from './jsHost/bleSecurity';
 export { isEmptyLegacyAndroidV2CheckpointCatalog } from './jsHost/legacyStorage';
 export { UPLOAD_RECOVERY_VERSION, RECORDING_TRANSFER_RETRY_VERSION } from './uploadRecovery';
@@ -100,6 +101,8 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
+  readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readEncryptedUploadV2AuthNonce(operationId: string): Promise<string>;
   registerEncryptedUploadV2Material(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -201,6 +204,8 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      openActiveDiagnostics: device.openActiveDiagnostics,
+      readDiagnosticModel: device.readDiagnosticModel,
       readInstalledFirmwareVersion: serialNumber => device.readInstalledFirmwareVersion(serialNumber),
       readEncryptedUploadV2AuthNonce: operationId => device.readNonce(operationId),
       registerEncryptedUploadV2Material: (operationId, material) => device.registerMaterial(operationId, material),

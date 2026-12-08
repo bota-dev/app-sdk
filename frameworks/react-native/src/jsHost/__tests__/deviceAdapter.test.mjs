@@ -2965,3 +2965,80 @@ test('recording activity checks admission again after waiting for the GATT lane'
   assert.equal(events.length, 1);
   await watch.remove();
 });
+
+test('DES-005 uses the selected connection, frozen pages and explicit self-test confirmation', async t => {
+  const f = controlFixture();
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const uuid = prefix => prefix+'-ea5f-431e-a833-6a24a9341aa1';
+  const profile={service:uuid('b5050000'),request:uuid('b5050001'),response:uuid('b5050002')};
+  let attached=false,indicate,removeCount=0,ids=0,run,decided=false,subscribed=false,missing=true;
+  const calls=[], packets=new Map();
+  Object.assign(f.ports.ble,{
+    async ensureSecure(){},
+    async hasDiagnosticPair(id,service,request,response){
+      assert.deepEqual([id,service,request,response],['selected',profile.service,profile.request,profile.response]);
+      return !missing;
+    },
+    async subscribe(address,notify) {
+      if(address.characteristicUuid!==profile.response)return {async remove(){}};
+      subscribed=true;indicate=notify;
+      return {async remove(){subscribed=false;removeCount++;}};
+    },
+    async write(address,b,withResponse) {
+      assert.equal(address.characteristicUuid,profile.request);
+      assert.ok(withResponse && subscribed);attached=true;
+      const frame=Buffer.from(b),op=frame[1],tx=frame.readUInt32LE(2),off=frame.readUInt16LE(6),total=frame.readUInt16LE(8);
+      const previous=packets.get(tx)??Buffer.alloc(0);assert.equal(off,previous.length);
+      const bytes=Buffer.concat([previous,frame.subarray(14)]);packets.set(tx,bytes);
+      if(bytes.length!==total)return;
+      assert.equal(crc32(bytes),frame.readUInt32LE(10));const args=JSON.parse(bytes);
+      calls.push(op);
+      const promptId='7'.repeat(32);
+      let data;
+      switch(op) {
+        case 1:data={version:1,challenge:'a'.repeat(32),auth_methods:['local']};break;
+        case 2:assert.equal(args.proof,'test-only-bound-proof');data={scopes:args.scopes};break;
+        case 3:data={groups:['identity','power','events'],checks:['mic_0','display']};break;
+        case 16:data={capture_id:args.capture_id,boot_id:'1'.repeat(16),at_ms:5,pages:2,partial:false};break;
+        case 17:data={capture_id:args.capture_id,page:args.page,pages:2,items:args.page?
+          [{group:'events',at_ms:5,status:'ok',values:{events:[]}}]:
+          [{group:'identity',at_ms:5,status:'ok',values:{model:'bota_pin_pro',serial_number:'PRIVATE-SERIAL'}},
+           {group:'power',at_ms:5,status:'ok',values:{temp_centi_c:3260,current_ma:-120}}]};break;
+        case 18:data={};break;
+        case 32:run=args.run_id;data={run_id:run,state:'running'};break;
+        case 33:data={run_id:run,state:decided?'completed':'waiting_user',page:0,pages:1,revision:decided?2:1,
+          results:[{check_id:'mic_0',status:'failed',judge:'firmware',duration_ms:10},...(decided?[{check_id:'display',status:'passed'}]:[])],
+          ...(!decided?{prompt:{check_id:'display',prompt_id:promptId,instruction:'Confirm red',remaining_ms:9000}}:{})};break;
+        case 34:assert.equal(args.prompt_id,promptId);assert.equal(args.decision,'pass');decided=true;data={};break;
+        case 48:data={};break;
+        default:assert.fail('unexpected operation '+op);
+      }
+      const reply=Buffer.from(JSON.stringify({ok:true,data}));
+      for(let i=0;i<reply.length;i+=6) {
+        const out=Buffer.alloc(14);out[0]=1;out[1]=op|128;out.writeUInt32LE(tx,2);out.writeUInt16LE(i,6);
+        out.writeUInt16LE(reply.length,8);out.writeUInt32LE(crc32(reply),10);
+        const value=Buffer.concat([out,reply.subarray(i,i+6)]);
+        indicate(value); if(i===0)indicate(value);
+      }
+    },
+  });
+  f.ports.randomBytes=n=>new Uint8Array(n).fill(++ids);
+  const runtime=createBotaReactNativeJsRuntime(f.ports);
+  t.after(async()=>{await runtime.client.destroy();await f.adapter.destroy();f.core.dispose();});
+  await runtime.client.configure({logLevel:'NONE'});
+  const device=await runtime.client.devices.connect({id:'selected',rssi:-50,discoveredAt:new Date(0)});
+  const access={profile,async authorize(c){assert.equal(c.challenge,'a'.repeat(32));return {method:'local',proof:'test-only-bound-proof'};}};
+  const signal=new AbortController();
+  await assert.rejects(runtime.openActiveDiagnostics(device,access,signal.signal),{code:'unsupported_firmware'});
+  assert.equal(attached,false);missing=false;
+  const session=await runtime.openActiveDiagnostics(device,access,signal.signal);
+  const snapshot=await session.capture(['identity','power','events']);
+  assert.equal(snapshot.partial,false);assert.deepEqual(snapshot.received_pages,[0,1]);
+  assert.equal(snapshot.items[0].values.model,'bota_pin_pro');assert.ok(session.removed.has('serial_number'));
+  assert.ok(!JSON.stringify(snapshot).includes('PRIVATE-SERIAL'));
+  assert.deepEqual(calls,[1,2,3,16,17,17,18]);
+  await session.start(['mic_0','display']);await session.readTest();
+  assert.equal(decided,false);await assert.rejects(session.confirm('8'.repeat(32),'pass'),{code:'expired_prompt'});
+  await session.confirm(session.prompt.prompt_id,'pass');assert.equal((await session.readTest()).overall,'failed');
+  await session.close();assert.equal(removeCount,1);assert.equal(calls.at(-1),48);
+});
