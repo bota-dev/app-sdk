@@ -11,12 +11,32 @@ pub struct RecordingActivity {
     pub pause_supported: bool,
 }
 
+/// Decode the optional read-only recording capabilities characteristic.
+pub fn recording_pause_capability(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        [protocol::RECORDING_CAPABILITIES_VERSION, flags, ..] => {
+            Some(flags & protocol::RECORDING_CAP_PAUSE_RESUME != 0)
+        }
+        _ => None,
+    }
+}
+
 /// Bracket DEVICE_STATUS with two fresh RECORDING_STATUS reads. A session
 /// transition, malformed snapshot or command result is never pause evidence.
 pub fn match_recording_activity(
     before: &[u8],
     status: &[u8],
     after: &[u8],
+) -> Result<Option<RecordingActivity>, DeviceSdkError> {
+    match_recording_activity_with_capability(before, status, after, false)
+}
+
+/// Include control support discovered on the same physical connection.
+pub fn match_recording_activity_with_capability(
+    before: &[u8],
+    status: &[u8],
+    after: &[u8],
+    pause_supported: bool,
 ) -> Result<Option<RecordingActivity>, DeviceSdkError> {
     if !matches!(before.len(), 18 | 22)
         || before.len() != after.len()
@@ -53,16 +73,49 @@ pub fn match_recording_activity(
             .recording_uuid
             .map(|id| id.to_string().replace('-', "")),
         media_duration_ms: last.media_duration_ms,
-        // parse_device_status already checked the minimum length. An older
-        // snapshot remains observable but cannot authorize either control.
-        pause_supported: after.len() == 22
-            && status[8] & protocol::FLAG_RECORDING_PAUSE_SUPPORTED != 0,
+        pause_supported: after.len() == 22 && pause_supported,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_upload_and_recording_capabilities_are_independent() {
+        for flags in [0, 0x80, 0x90, 0xff] {
+            let mut status = [0; 14];
+            status[8] = flags;
+            let snapshot = [0; 22];
+            assert!(
+                !match_recording_activity(&snapshot, &status, &snapshot)
+                    .unwrap()
+                    .unwrap()
+                    .pause_supported
+            );
+            for (wire, expected) in [
+                (&[][..], None),
+                (&[1][..], None),
+                (&[2, 1][..], None),
+                (&[1, 0][..], Some(false)),
+                (&[1, 2][..], Some(false)),
+                (&[1, 1][..], Some(true)),
+                (&[1, 3, 0][..], Some(true)),
+            ] {
+                let capability = recording_pause_capability(wire);
+                assert_eq!(capability, expected);
+                let activity = match_recording_activity_with_capability(
+                    &snapshot,
+                    &status,
+                    &snapshot,
+                    capability.unwrap_or(false),
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(activity.pause_supported, expected == Some(true));
+            }
+        }
+    }
 
     #[test]
     fn pause_requires_a_stable_session_and_accepts_unknown_duration() {
@@ -93,7 +146,7 @@ mod tests {
         assert!(!activity.pause_supported);
         status[8] = 0xff;
         let supported = |snapshot: &[u8]| {
-            match_recording_activity(snapshot, &status, snapshot)
+            match_recording_activity_with_capability(snapshot, &status, snapshot, true)
                 .unwrap()
                 .unwrap()
                 .pause_supported

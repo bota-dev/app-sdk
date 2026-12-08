@@ -43,13 +43,20 @@ assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 7, 0] }).ok, false
 const sessionUuid = Array.from({ length: 16 }, (_, index) => index + 1);
 const activity = [1, 0, ...sessionUuid, 0x34, 0x12, 0, 0];
 const statusPaused = [80, 0, 8, ...Array(11).fill(0)];
-const matchedActivity = (after, status = statusPaused) => codec('matchRecordingActivity', { before: activity, status, after });
+const matchedActivity = (after, status = statusPaused, pauseSupported = false) => codec('matchRecordingActivity', { before: activity, status, after, pauseSupported });
 assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused }).result.state, 'paused');
 assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused.with(2, 9) }).result.state, 'ota');
 assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused.with(2, 10) }).result.state, 'idle');
 assert.equal(matchedActivity(activity).result.mediaDurationMs, 4660);
 assert.equal(matchedActivity(activity).result.pauseSupported, false);
-assert.equal(matchedActivity(activity, statusPaused.with(8, 0x80)).result.pauseSupported, true);
+for (const flags of [0, 0x80, 0x90]) {
+  for (const wire of [[1, 0], [1, 1]]) {
+    const supported = codec('decodeRecordingPauseCapability', { bytes: wire }).result;
+    assert.equal(supported, wire[1] === 1);
+    assert.equal(matchedActivity(activity, statusPaused.with(8, flags), supported).result.pauseSupported, supported);
+  }
+}
+assert.equal(matchedActivity(activity, statusPaused.with(8, 0x80)).result.pauseSupported, false);
 for (const [action, opcode] of [['pause', 0x12], ['resume', 0x13]]) {
   assert.deepEqual(codec('encodeRecordingControlCommand', { action }).result, [opcode]);
   const receipt = bytes => codec('decodeRecordingControlNotification', { bytes, action });

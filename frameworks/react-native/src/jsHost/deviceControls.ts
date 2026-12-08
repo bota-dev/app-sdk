@@ -73,6 +73,7 @@ export class JsDeviceControls {
     listeners: Set<RecordingListener>;
     subscription: JsHostSubscription;
   };
+  private pauseCapability?: { generation: string; supported: boolean };
   private lastActivity?: { generation: string; value: RecordingActivity };
   private readonly metadata: Record<string, JsValue>;
   private readonly observers = new Map<string, Observer>();
@@ -648,11 +649,13 @@ export class JsDeviceControls {
     if (!allowed()) return null;
     const before = await read('CHAR_RECORDING_STATUS');
     if (!allowed()) return null;
+    const pauseSupported = before.length === 22 && await this.readPauseCapability(connection, context);
+    if (!allowed()) return null;
     const status = await read('CHAR_DEVICE_STATUS');
     if (!allowed()) return null;
     const after = await read('CHAR_RECORDING_STATUS');
     if (!allowed()) return null;
-    const next = this.codec('matchRecordingActivity', { before, status, after }) as RecordingActivity | null;
+    const next = this.codec('matchRecordingActivity', { before, status, after, pauseSupported }) as RecordingActivity | null;
     if (!next) return null;
     const previous = this.lastActivity?.generation === connection.generation ? this.lastActivity.value : null;
     if (previous && next.recordingUuid === previous.recordingUuid && previous.mediaDurationMs !== null) {
@@ -661,6 +664,26 @@ export class JsDeviceControls {
     }
     this.lastActivity = { generation: connection.generation, value: { ...next } };
     return next;
+  }
+
+  private async readPauseCapability(connection: JsControlConnection, context: JsHostContext): Promise<boolean> {
+    if (this.pauseCapability?.generation === connection.generation) return this.pauseCapability.supported;
+    const address = this.address('SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CAPABILITIES', connection);
+    let supported: boolean;
+    try {
+      const value = await this.step(connection, context, () => this.options.ports.ble.read(address, context));
+      const decoded = this.codec('decodeRecordingPauseCapability', { bytes: publicBytes(value) });
+      if (typeof decoded !== 'boolean') return false;
+      supported = decoded;
+    } catch (error) {
+      this.requireOwner(connection, context);
+      const failure = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+      if (failure.code !== 'characteristic_not_found' || failure.characteristicUuid !== address.characteristicUuid ||
+          failure.peripheralId !== address.peripheralId) throw error;
+      supported = false;
+    }
+    this.pauseCapability = { generation: connection.generation, supported };
+    return supported;
   }
 
   private async watchActivity(connection: JsControlConnection, context: JsHostContext,
