@@ -17,6 +17,7 @@ const MAX_LOG_PENDING_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct CodecState {
+    active_diagnostics: crate::active_diagnostics::Codec,
     wifi_provisioning: crate::wifi_provisioning::WifiProvisioningCodecs,
     local_wifi: crate::local_wifi::LocalWifiCodecs,
     regulatory: crate::regulatory::RegulatoryCodecs,
@@ -288,6 +289,9 @@ impl CodecState {
         }
         if name == "wifiProvisioning" {
             return self.wifi_provisioning.call(value);
+        }
+        if name == "activeDiagnostics" {
+            return self.active_diagnostics.call(value);
         }
         if name == "localWifiTransfer" {
             return self.local_wifi.call(value);
