@@ -2508,6 +2508,8 @@ test('pause admission uses only the connection-scoped recording capability', asy
     f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = direct;
     if (value) f.values.set(cap, Uint8Array.from(value));
     else f.values.delete(cap);
+    const status = await f.manager.getStatus(device);
+    assert.equal(status.flags.supportsDirectUpload === true, (direct & 0x80) !== 0);
     const activity = await f.manager.getRecordingActivity(device);
     assert.equal(activity.pauseSupported, supported);
     if (!supported) {
