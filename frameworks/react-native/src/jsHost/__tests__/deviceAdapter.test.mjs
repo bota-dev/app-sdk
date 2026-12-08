@@ -2294,7 +2294,8 @@ async function activityFixture(t, mtu = 247, bleDiagnostics) {
     const bytes = Buffer.alloc(size);
     if (state) {
       bytes.set([1, 0, ...id]);
-      if (size === 22) bytes.writeUInt32LE(duration, 18);
+      if (size === 22 || size === 23) bytes.writeUInt32LE(duration, 18);
+      if (size === 23) bytes[22] = state === 8 ? 1 : 0;
     }
     f.values.set(f.metadata.CHAR_DEVICE_STATUS, Buffer.from([80, 0, state, ...Array(11).fill(0)]));
     f.values.set(f.metadata.CHAR_RECORDING_STATUS, bytes);
@@ -2347,6 +2348,118 @@ async function transitionFixture(t, mtu, bleDiagnostics) {
     pause: (fetch = async () => grant64, check) => f.manager.requestPauseRecording(f.device, liveUuid, fetch, check),
     resume: (fetch = async () => grant64, check) => f.manager.requestResumeRecording(f.device, liveUuid, fetch, check) };
 }
+
+function trackActivityReads(f) {
+  const reads = [];
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, ...args) => {
+    if ([f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS].includes(address.characteristicUuid)) {
+      reads.push(address.characteristicUuid);
+    }
+    return read(address, ...args);
+  };
+  return reads;
+}
+
+test('atomic Pause and Resume confirm three fresh snapshots and learn capability once per connection', async t => {
+  const f = await transitionFixture(t);
+  f.report(1, 1300, 23);
+  const reads = trackActivityReads(f);
+  const recording = f.metadata.CHAR_RECORDING_STATUS, status = f.metadata.CHAR_DEVICE_STATUS;
+  for (const [command, state, duration, expectedReads] of [
+    [f.pause, 8, 1400, [recording, status, recording, recording]],
+    [f.resume, 1, 1400, [recording, recording, recording]],
+  ]) {
+    f.onControl(notify => {
+      const snapshot = f.report(state, duration, 23);
+      notify(okReceipt);
+      notify(snapshot);
+    });
+    const result = await command();
+    assert.equal(result.success, true);
+    assert.equal(result.activity.state, state === 8 ? 'paused' : 'recording');
+    assert.equal(result.activity.recordingUuid, liveUuid);
+    assert.deepEqual(reads.splice(0), expectedReads);
+  }
+});
+
+test('22-byte Pause retains two recording reads around a status read at each of the three checkpoints', async t => {
+  const f = await transitionFixture(t);
+  const reads = trackActivityReads(f);
+  f.onControl(notify => {
+    f.report(8, 1500, 22);
+    notify(okReceipt);
+  });
+  assert.equal((await f.pause()).success, true);
+  const checkpoint = [f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_STATUS];
+  assert.deepEqual(reads, [...checkpoint, ...checkpoint, ...checkpoint]);
+});
+
+test('atomic activity reuses a status read, including false, and obtains a new capability on reconnect', async t => {
+  const f = await activityFixture(t);
+  const recording = f.metadata.CHAR_RECORDING_STATUS, status = f.metadata.CHAR_DEVICE_STATUS;
+  const reads = trackActivityReads(f);
+  f.report(8, 500, 23);
+  await f.manager.getStatus(f.device);
+  f.values.get(status)[2] = 1;
+  const paused = await f.manager.getRecordingActivity(f.device);
+  assert.deepEqual(paused, { state: 'paused', recordingUuid: liveUuid, mediaDurationMs: 500, pauseSupported: false });
+  assert.deepEqual(reads.splice(0), [status, recording]);
+  f.report(1, 499, 23);
+  assert.equal(await f.manager.getRecordingActivity(f.device), null);
+  await f.manager.disconnect(f.device);
+  const current = await f.connect();
+  f.values.get(status)[8] = 0x80;
+  reads.length = 0;
+  assert.equal((await f.manager.getRecordingActivity(current)).pauseSupported, true);
+  assert.deepEqual(reads, [recording, status]);
+});
+
+test('an MTU 23 atomic device answers an 18-byte hint with the full recording value', async t => {
+  const f = await activityFixture(t, 23);
+  const events = [], reads = trackActivityReads(f);
+  f.report(1, 700, 23);
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  reads.length = 0;
+  f.watches[0].notify(f.report(8, 800, 23).subarray(0, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).state, 'paused');
+  assert.equal(events.at(-1).mediaDurationMs, 800);
+  assert.deepEqual(reads, [f.metadata.CHAR_RECORDING_STATUS]);
+  await watch.remove();
+});
+
+test('short hints and full atomic hints reread the snapshot while result frames leave observers alone', async t => {
+  const f = await activityFixture(t, 26);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  f.report(1, 800, 23);
+  const reads = trackActivityReads(f), events = [], legacy = [];
+  const release = await f.manager.subscribeToRecordingState(f.device, state => legacy.push(state));
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, state => events.push(state));
+  reads.length = 0;
+  const capture = f.report(8, 900, 23);
+  const notify = f.watches[0].notify;
+  notify(okReceipt);
+  await tick();
+  assert.deepEqual(reads, []);
+  for (const length of [18, 22, 23]) {
+    notify(capture.subarray(0, length));
+    await tick();
+    assert.equal(events.at(-1).state, 'paused');
+    assert.deepEqual(reads.splice(0), [f.metadata.CHAR_RECORDING_STATUS]);
+  }
+  const previous = legacy.length;
+  const invalid = Buffer.from(capture);
+  invalid[22] = 2;
+  notify(invalid);
+  await tick();
+  assert.equal(legacy.length, previous);
+  notify(capture);
+  await tick();
+  assert.equal(legacy.length, previous + 1);
+  release();
+  await watch.remove();
+});
 
 test('manual Pause and Resume use fresh grants, exact one-byte writes and verified activity on the shared monitor', async t => {
   const f = await transitionFixture(t);

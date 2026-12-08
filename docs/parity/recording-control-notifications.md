@@ -90,3 +90,19 @@ The Rust and generated JavaScript comparison includes both new opcodes,
 strict replies, capability detection and legacy snapshots. These checks
 cover software behavior. Firmware implementation and physical qualification
 remain separate.
+
+## Atomic recording snapshot qualification
+
+One successful Pause or Resume checks activity before authorization, before the
+write and after the result. The 22-byte path makes nine status reads. The
+23-byte path makes three, plus one device-status read if the connection has
+yet to report its pause capability. These counts exclude nonce reads, writes
+and independent observer refreshes.
+
+Track the 23-byte rollout against the [firmware contract](../../FIRMWARE_PROTOCOL.md#atomic-recording-snapshot-23-bytes-unreleased).
+
+- [x] Specify the atomic READ, short notification hints, command-result ordering and compatibility policy in the SDK contract and the [firmware integration protocol](https://app.notion.com/p/3f3fb1290ea0816d93c8d3b1193bdffb#430fb1290ea080cd8d57e4079abdf5e4).
+- [x] Route generated React Native activity queries, subscriptions and manual control checkpoints through the same reader. Preserve the 18- and 22-byte path and refresh the capability on reconnection.
+- [ ] Integrate the audio-owned snapshot and latched ATT long reads in the external firmware. Verify the source, identity and clock commit with the phase under concurrent button and BLE controls.
+- [ ] Compare Start, Pause, Resume and Stop on matched hardware and SDK builds. Record GATT reads, connection MTU, validation times and command-to-confirmation latency. Include Stop while paused, reconnect and small-MTU notification hints.
+- [ ] Qualify mixed client versions before a wider firmware rollout. Keep the legacy layout for unselected clients.

@@ -1,4 +1,8 @@
-use crate::{error::DeviceSdkError, generated::protocol, model::RecordingUuid};
+use crate::{
+    error::{DeviceSdkError, ErrorCode, Operation},
+    generated::protocol,
+    model::RecordingUuid,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecordingState {
@@ -58,6 +62,18 @@ impl RecordingControlError {
 
 pub fn parse_recording_state(bytes: &[u8]) -> Result<RecordingState, DeviceSdkError> {
     let active = bytes.first() == Some(&1);
+    if bytes.len() == 23
+        && (bytes[0] > 1
+            || bytes[1] > 1
+            || bytes[22] > 1
+            || (active && bytes[2..18] == [0; 16])
+            || (!active && bytes[2..23] != [0; 21]))
+    {
+        return Err(
+            DeviceSdkError::new(ErrorCode::ProtocolRejected, Operation::Decode, false)
+                .with_detail("inconsistent atomic recording snapshot"),
+        );
+    }
     let initiated_remotely = bytes.get(1) == Some(&1);
     let recording_uuid = if active && bytes.len() >= 18 {
         let mut uuid = [0_u8; 16];
@@ -71,10 +87,8 @@ pub fn parse_recording_state(bytes: &[u8]) -> Result<RecordingState, DeviceSdkEr
         active,
         initiated_remotely,
         recording_uuid,
-        media_duration_ms: bytes
-            .get(18..)
-            .and_then(|tail| tail.try_into().ok())
-            .map(u32::from_le_bytes),
+        media_duration_ms: matches!(bytes.len(), 22 | 23)
+            .then(|| u32::from_le_bytes(bytes[18..22].try_into().unwrap())),
     })
 }
 

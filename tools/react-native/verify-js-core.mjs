@@ -50,13 +50,21 @@ assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused.with(2, 10) }).re
 assert.equal(matchedActivity(activity).result.mediaDurationMs, 4660);
 assert.equal(matchedActivity(activity).result.pauseSupported, false);
 assert.equal(matchedActivity(activity, statusPaused.with(8, 0x80)).result.pauseSupported, true);
+const atomic = [...activity, 1];
+assert.equal(codec('decodeRecordingPauseCapability', { bytes: statusPaused.with(8, 0x80) }).result, true);
+assert.deepEqual(codec('decodeAtomicRecordingActivity', { bytes: atomic, pauseSupported: false }).result,
+  matchedActivity(activity).result);
+assert.equal(codec('decodeAtomicRecordingActivity', { bytes: atomic.with(22, 2), pauseSupported: true }).result, null);
+for (const action of ['start', 'stop']) {
+  assert.equal(codec('decodeRecordingControlNotification', { bytes: atomic, action }).result, null);
+}
 for (const [action, opcode] of [['pause', 0x12], ['resume', 0x13]]) {
   assert.deepEqual(codec('encodeRecordingControlCommand', { action }).result, [opcode]);
   const receipt = bytes => codec('decodeRecordingControlNotification', { bytes, action });
   assert.equal(receipt([1, 0, 0, 0, 0, 0]).result.success, true);
   assert.equal(receipt([0, 0, 0, 0, 0, 4]).result.error, 'invalid_grant');
   assert.equal(receipt([0, 0, 0, 0, 0, 0]).ok, false);
-  for (const hint of [[1], [1, 0, 0, 1, 0, 0], activity.slice(0, 18), activity]) {
+  for (const hint of [[1], [1, 0, 0, 1, 0, 0], activity.slice(0, 18), activity, atomic]) {
     assert.equal(receipt(hint).result, null);
   }
 }

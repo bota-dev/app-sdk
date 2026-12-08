@@ -8,6 +8,10 @@ import type {
   JsValue, RawJsCoreFactory,
 } from './contracts';
 
+function isRecordingSnapshotLength(length: number): boolean {
+  return length === 18 || length === 22 || length === 23;
+}
+
 export interface JsControlConnection {
   readonly device: NativeConnectedDevice;
   /** Changes on every physical connection, including reconnects to the same serial. */
@@ -74,6 +78,7 @@ export class JsDeviceControls {
     subscription: JsHostSubscription;
   };
   private lastActivity?: { generation: string; value: RecordingActivity };
+  private pauseCapability?: { generation: string; supported: boolean };
   private readonly metadata: Record<string, JsValue>;
   private readonly observers = new Map<string, Observer>();
   private readonly operations = new Set<AbortController>();
@@ -370,7 +375,11 @@ export class JsDeviceControls {
       check?.();
       return this.options.ports.ble.read(this.address(service, characteristic, connection), context);
     });
-    return this.codec(name, { ...input, bytes: publicBytes(value) });
+    const bytes = publicBytes(value);
+    const decoded = this.codec(name, { ...input, bytes });
+    if (name === 'decodeRecordingState' && decoded === null) throw controlError('invalid_response', 'readRecordingState');
+    if (name === 'decodeDeviceStatus') this.rememberPauseCapability(connection, bytes);
+    return decoded;
   }
 
   private capacity(connection: JsControlConnection): number { return connection.device.mtu - 3; }
@@ -647,12 +656,23 @@ export class JsDeviceControls {
       () => this.options.ports.ble.read(this.address('SERVICE_BOTA_CONTROL', characteristic, connection), context)));
     if (!allowed()) return null;
     const before = await read('CHAR_RECORDING_STATUS');
-    if (!allowed()) return null;
-    const status = await read('CHAR_DEVICE_STATUS');
-    if (!allowed()) return null;
-    const after = await read('CHAR_RECORDING_STATUS');
-    if (!allowed()) return null;
-    const next = this.codec('matchRecordingActivity', { before, status, after }) as RecordingActivity | null;
+    if (!allowed() || !isRecordingSnapshotLength(before.length)) return null;
+    let next: RecordingActivity | null;
+    if (before.length === 23) {
+      let pauseSupported = this.pauseCapability?.generation === connection.generation ? this.pauseCapability.supported : undefined;
+      if (pauseSupported === undefined) {
+        const status = await read('CHAR_DEVICE_STATUS');
+        if (!allowed()) return null;
+        pauseSupported = this.rememberPauseCapability(connection, status);
+      }
+      next = this.codec('decodeAtomicRecordingActivity', { bytes: before, pauseSupported }) as RecordingActivity | null;
+    } else {
+      const status = await read('CHAR_DEVICE_STATUS');
+      if (!allowed()) return null;
+      const after = await read('CHAR_RECORDING_STATUS');
+      if (!allowed()) return null;
+      next = this.codec('matchRecordingActivity', { before, status, after }) as RecordingActivity | null;
+    }
     if (!next) return null;
     const previous = this.lastActivity?.generation === connection.generation ? this.lastActivity.value : null;
     if (previous && next.recordingUuid === previous.recordingUuid && previous.mediaDurationMs !== null) {
@@ -663,11 +683,19 @@ export class JsDeviceControls {
     return next;
   }
 
+  private rememberPauseCapability(connection: JsControlConnection, status: number[]): boolean {
+    if (this.pauseCapability?.generation === connection.generation) return this.pauseCapability.supported;
+    const supported = this.codec('decodeRecordingPauseCapability', { bytes: status });
+    if (typeof supported !== 'boolean') throw controlError('invalid_response', 'readRecordingActivity');
+    this.pauseCapability = { generation: connection.generation, supported };
+    return supported;
+  }
+
   private async watchActivity(connection: JsControlConnection, context: JsHostContext,
     listener: RecordingActivityListener, refresh: (current: () => boolean) => Promise<RecordingActivity | null>, allowed: () => boolean) {
     if (!allowed()) return null;
     // Notifications only invalidate the snapshot. Coalesce bursts and reacquire the
-    // shared GATT lane for both reads. Never publish a delayed notification payload.
+    // shared GATT lane for a fresh observation. Never publish a delayed notification payload.
     let owner: Observer | undefined;
     let reading = false;
     let dirty = false;
@@ -690,7 +718,7 @@ export class JsDeviceControls {
     owner = await this.observe('activity', 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS',
       connection, context, value => {
         const length = publicBytes(value).length;
-        if (length === 18 || length === 22) changed();
+        if (isRecordingSnapshotLength(length)) changed();
       }, () => listener(null));
     try {
       const initial = await this.readActivity(connection, context, () => current() && allowed());
@@ -713,8 +741,9 @@ export class JsDeviceControls {
     decoder: string, event: string, connection: JsControlConnection, context: JsHostContext): Promise<void> {
     await this.observe(key, service, characteristic, connection, context, value => {
       const bytes = publicBytes(value);
-      if (key === 'recording' && bytes.length !== 18 && bytes.length !== 22) return;
+      if (key === 'recording' && !isRecordingSnapshotLength(bytes.length)) return;
       const decoded = this.codec(decoder, { bytes, timestampMs: Date.now() });
+      if (key === 'status' && decoded !== null) this.rememberPauseCapability(connection, bytes);
       if (decoded !== null) this.options.emit(event, decoded);
     });
   }

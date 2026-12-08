@@ -25,7 +25,7 @@ returned by the manager. A result contains `state` (idle, recording or
 paused), `recordingUuid` (32 lowercase hex digits, null when idle),
 `mediaDurationMs` (unsigned milliseconds or null for an 18-byte read) and
 `pauseSupported`. Only offer Pause or Resume when the matching active
-session advertises support and has a full 22-byte snapshot. Keep Stop
+session advertises support and has a full 22- or 23-byte snapshot. Keep Stop
 available while paused, including on devices that only report pause.
 
 ```ts
@@ -38,8 +38,11 @@ await watch?.remove()
 There is one activity observer per connection. Subscribing replaces it and
 reads the initial snapshot. Legacy recording observers and Start/Stop share
 the underlying monitor. A six-byte command result never changes the activity
-display. An 18- or 22-byte notification triggers a fresh session check, even
-at ATT MTU 23. The synchronous `canRefresh` gate can suspend notification
+display. An 18-, 22- or 23-byte snapshot notification triggers a fresh session check.
+With the atomic 23-byte format, each check uses one recording read after the SDK
+has learned the manual-control capability for this connection. Older devices
+use two recording reads around a device-status read. Low-MTU links can send
+a short notification and still return the full snapshot on read. The synchronous `canRefresh` gate can suspend notification
 reads during exclusive work. Refresh explicitly afterwards.
 
 Discard stale results on a link, binding or account change. Reconnect with a
