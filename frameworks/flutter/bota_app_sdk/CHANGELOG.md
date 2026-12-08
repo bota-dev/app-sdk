@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Expose a device-reported firmware update as `BotaDeviceState.ota` with
+  matching native SDKs. Use the firmware workflow to track progress and
+  completion. Unknown device states still retain their numeric value.
+
 - Add native-owned speech sessions with typed Dart controls, captions and state,
   independent input/listening, source finish and caption recovery.
 - Bound native event delivery and retire sessions on engine teardown; retain

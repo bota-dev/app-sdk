@@ -280,7 +280,7 @@ test('v2 catalog rejects changed physical ownership and preserves exact decoder 
   assert.equal(f.calls.at(-1)[2].decoderId, initialized[2].decoderId);
 });
 
-function protectedFixture({ repair = false, blockSave = false, blockAppend = false, timeout = 1000, requestFields = {} } = {}) {
+function protectedFixture({ repair = false, blockSave = false, blockAppend = false, timeout = 1000, restartFrom = false, requestFields = {} } = {}) {
   const calls = [];
   const cleanupFailures = [];
   const saved = deferred(), saveRelease = deferred(), appended = deferred(), appendRelease = deferred();
@@ -311,6 +311,7 @@ function protectedFixture({ repair = false, blockSave = false, blockAppend = fal
       case 'protocolMetadata': return { SERVICE_BOTA_STORAGE: 'storage', CHAR_TRANSFER_CONTROL_V2: 'control',
         CHAR_RECORDING_TRANSFER_V2: 'data', CHAR_TRANSFER_SIGNED_BLOB_V2: 'signed', CHAR_UPLOAD_CONTEXT_V2: 'context', operationTimeoutMs: timeout };
       case 'validateEncryptedUploadV2HostIdentity': return null;
+      case 'localWifiTransfer': assert.equal(input.op, 'ValidateBleRestart'); return null;
       case 'normalizeEncryptedUploadV2Checkpoint': return input.checkpoint;
       case 'validateEncryptedUploadV2Authorization': return { blobKind: 1, markersRequired: false, sha256: Array(32).fill(7) };
       case 'validateEncryptedUploadV2Receipt': return { blobKind: 2, sha256: Array(32).fill(8) };
@@ -332,6 +333,7 @@ function protectedFixture({ repair = false, blockSave = false, blockAppend = fal
         return 'None';
       case 'applyEncryptedUploadV2Receiver': {
         const fields = Object.values(input.event)[0];
+        if (restartFrom && fields.request_id === '1' && fields.byte_length === '3') return { TruncateSink: { request_id: '0', length: '0' } };
         if (fields.request_id === '2') return { InspectSink: { request_id: '3', prefix_length: '4', flush: true } };
         if (fields.request_id === '3') return { PersistCheckpoint: { request_id: '4', checkpoint: native } };
         if (fields.request_id === '4') return { Control: { frame: [42] } };
@@ -403,7 +405,16 @@ function protectedFixture({ repair = false, blockSave = false, blockAppend = fal
       if (value.EncryptedUploadV2?.TransferCompleted) completed.resolve(value.EncryptedUploadV2.TransferCompleted);
       if (value.EncryptedUploadV2?.Failed) completed.resolve(value);
     } };
-  host = new JsEncryptedUploadV2Host({ core, ports, request, sink, journalKey: 'exact-session', material,
+  let savedTransfer;
+  if (restartFrom) {
+    journal = { scope, sinkId: sink.id, checkpoint: { owner_revision: 6 } };
+    savedTransfer = { transport: restartFrom === 'ble' ? 'ble' : 'local_wifi', journal, checkpoint: journal.checkpoint, native: null };
+    material.transfer = { transport: 'ble', published: false,
+      previousOwner: { sessionId: '03030303-0303-0303-0303-030303030303', ownerRevision: 6 } };
+    buffers.set(sink.id, Buffer.from('old'));
+  }
+  host = new JsEncryptedUploadV2Host({ core, ports, request, sink, journalKey: 'exact-session', material, savedTransfer,
+    priorCheckpoint: savedTransfer?.transport === 'ble' ? savedTransfer.checkpoint : null,
     peripheralId: 'peripheral', maximumWriteBytes: 244, gatt: (_context, body) => body(),
     checkOwner(ctx) { if (ctx.signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); },
     onCleanupFailure(error) { cleanupFailures.push(error); } });
@@ -973,4 +984,38 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback } of [
   assert.equal(calls.includes('cancel'), Boolean(interrupt || rollback === 'interrupted'));
   assert.equal(listeners.size, 0);
   await executor.destroy();
+});
+
+for (const origin of ['local_wifi', 'ble']) for (const fault of ['lost start', 'failed retirement', 'none']) test(`${origin} to new BLE owner waits for accepted START before replacing the file (${fault})`, async () => {
+  const f = protectedFixture({ restartFrom: origin });
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (...args) => {
+    if (args[1][0] === 20) {
+      assert.deepEqual(f.buffers.get('sink'), Buffer.from('old'));
+      assert.ok(await f.ports.persistence.load());
+      if (fault === 'lost start') throw new Error('lost start');
+    }
+    return write(...args);
+  };
+  if (fault === 'failed retirement') f.ports.persistence.remove = async () => {};
+  try {
+    await f.host.handle({ LoadCheckpoint: {} }, f.context);
+    await f.host.handle({ TruncateSink: { next_ciphertext_offset: '0' } }, f.context);
+    const prepared = await f.host.handle({ PrepareSession: { material_id: 'material' } }, f.context);
+    const opening = f.host.handle({ StartTransfer: { request: f.request, checkpoint: null,
+      authorization_sha256: prepared.EncryptedUploadV2.SessionPrepared.authorization_sha256 } }, f.context);
+    if (fault !== 'none') {
+      await assert.rejects(opening);
+      assert.ok(await f.ports.persistence.load());
+      assert.deepEqual(f.buffers.get('sink'), Buffer.from('old'));
+      assert.ok(!f.calls.some(([kind]) => kind === 'truncate' || kind === 'append'));
+    } else {
+      await opening;
+      assert.deepEqual(await f.completed.promise, f.evidence);
+      await f.settled();
+      assert.deepEqual(f.buffers.get('sink'), Buffer.from('abcd'));
+      const order = f.calls.map(([kind]) => kind);
+      assert.ok(order.indexOf('remove-checkpoint') > 0 && order.indexOf('truncate') > order.indexOf('remove-checkpoint'));
+    }
+  } finally { await f.host.close(); }
 });

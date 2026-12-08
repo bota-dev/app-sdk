@@ -28,7 +28,7 @@ function core() {
     if(!result.ok)throw Object.assign(new Error(result.error.code),result.error);return result.result;},
     createEngine(){const engine=core();return {request:input=>engine.invoke(input),dispose(){}};},invoke };
 }
-function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest }={}) {
+function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest, prepareReplies }={}) {
   const peer=localWifiControlPeer();
   const rust=core(), calls=[], saved=new Map(journal ? [['encrypted-upload-v2/test/local-wifi',journal]]:[]), callbacks=new Map();
   const codec=rust.codec.bind(rust);rust.codec=(name,input)=>{if(name==='localWifiTransfer'&&input.op==='ControlFree')calls.push('control-free');const result=codec(name,input);return name==='protocolMetadata'&&closeTimeout ? {...result,operationTimeoutMs:closeTimeout} : result;};
@@ -48,10 +48,27 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
   function evidence(kind) {const b=common(kind,128);b.set(request.upload_session_uuid,12);b.fill(2,28,44);b.writeUInt32LE(3,44);b.writeUInt32LE(request.owner_revision,48);b.writeBigUInt64LE(330n,52);b.set(hash(data),60);b.set(hash(manifest),92);b.writeUInt32LE(1,124);return b;}
   function emit(characteristic,frame) {const wire=characteristic==='CHAR_LOCAL_WIFI_EVENT'?peer.seal(frame):frame;if(tamperReady&&frame[0]===0x90&&frame[14]===2)wire[wire.length-1]^=1;callbacks.get(metadata[characteristic])?.(new Uint8Array(wire));}
   const ble={async read(){calls.push('caps');return Uint8Array.from([2,2,16,0,31,0,0,0,3,0,185,0,182,0,182,0]);},
-    async subscribe(address,accept){callbacks.set(address.characteristicUuid,accept);return {async remove(){calls.push('unsubscribe');callbacks.delete(address.characteristicUuid);}};},
+    async subscribe(address,accept,context){
+      // BLE PLX stops delivering a monitor's notifications as soon as its signal aborts.
+      callbacks.set(address.characteristicUuid,value=>{if(!context.signal.aborted)accept(value);});
+      return {async remove(){calls.push('unsubscribe');callbacks.delete(address.characteristicUuid);}};
+    },
     async write(address,bytes){if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_CONTROL)bytes=peer.open(bytes);calls.push(`write:${bytes[0]}`);
       if(bytes[0]===0x11){const frame=common(0x90,16);frame[15]=0x11;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
-      if(bytes[0]===0x30){request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();if(losePrepared){controller.abort();return;}emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb0));for(let offset=0;offset<manifest.length;offset+=130){const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);frame.writeUInt16LE(manifest.length,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);frame.set(hash(manifest),20);frame.set(part,52);emit('CHAR_RECORDING_TRANSFER_V2',frame);}}
+      if(bytes[0]===0x30){
+        request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();
+        if(losePrepared){controller.abort();return;}
+        const chunks=[];
+        for(let offset=0;offset<manifest.length;offset+=130){
+          const part=manifest.subarray(offset,offset+130),frame=common(0x43,52+part.length);
+          frame.writeUInt16LE(manifest.length,12);frame.writeUInt16LE(offset,14);frame.writeUInt16LE(part.length,16);
+          frame.set(hash(manifest),20);frame.set(part,52);chunks.push(frame);
+        }
+        const control=frame=>emit('CHAR_LOCAL_WIFI_EVENT',frame),storage=frame=>emit('CHAR_RECORDING_TRANSFER_V2',frame);
+        const prepared=evidence(0xb0);
+        if(prepareReplies)prepareReplies({control,storage,prepared,chunks,controller});
+        else {control(prepared);chunks.forEach(storage);}
+      }
       if(bytes[0]===0x10){const frame=common(0x90,131);frame[14]=2;frame[15]=0x10;frame[16]=2;frame.writeUInt16LE(36,17);frame.set([192,168,4,1],19);frame.writeUInt16LE(443,23);frame.writeUInt32LE(60,25);frame[29]=4;frame.set(Buffer.from('BOTA'),30);frame[34]=32;frame.fill(65,35,67);frame.fill(3,67,99);frame.fill(4,99,131);emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x12){const frame=common(0x90,16);frame[15]=0x12;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x31){if(loseFinish)controller.abort();else emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb1));}
@@ -87,6 +104,112 @@ test('real Rust host path joins, downloads, persists, FINISHes and restores netw
   const restored=fixture({initialFile:f.file(),journal:saved});await restored.host.preflight(restored.context);await restored.host.run(restored.context,Array(32).fill(4));
   assert.ok(!restored.calls.includes('join'));assert.ok(!restored.calls.includes('get'));assert.ok(!restored.calls.includes('truncate'));await restored.host.close();
 });
+for (const early of [1, 5]) test(`local WiFi buffers early manifest chunks (count ${early}) until authenticated PREPARED`, native, async () => {
+  const f = fixture({ prepareReplies({ control, storage, prepared, chunks }) {
+    chunks.slice(0, early).forEach(storage);
+    setImmediate(() => {
+      f.calls.push('prepared');
+      control(prepared);
+      chunks.slice(early).forEach(storage);
+    });
+  } });
+  await f.host.preflight(f.context);
+  try {
+    const result = await f.host.run(f.context, Array(32).fill(4));
+    assert.ok(f.calls.indexOf('prepared') < f.calls.indexOf('write:16'));
+    assert.deepEqual(Buffer.from(result.manifest), Buffer.alloc(580, 6));
+    assert.deepEqual(f.file(), Buffer.alloc(330, 9));
+  } finally { await f.host.close(); }
+  assert.equal(f.calls.filter(x => x === 'write:18').length, 1);
+});
+
+test('early manifest rejection survives cancellation of the pending PREPARE write', native, async () => {
+  const f = fixture({ prepareReplies({ storage, chunks }) {
+    chunks[0][4] ^= 1;
+    storage(chunks[0]);
+  } });
+  const ble = f.options.ports.ble, write = ble.write;
+  ble.write = async (address, frame, response, context) => {
+    await write(address, frame, response, context);
+    if (context.signal.aborted) throw Error('GATT write cancelled');
+  };
+  await f.host.preflight(f.context);
+  try {
+    await assert.rejects(f.host.run(f.context, Array(32).fill(4)), { code: 'invalid_input' });
+  } finally { await f.host.close(); }
+  assert.ok(!f.calls.includes('write:16'));
+});
+
+for (const [name, code, prepareReplies] of [
+  ['missing PREPARED', 'timeout', ({ storage, chunks }) => chunks.forEach(storage)],
+  ['cancelled wait', 'operation_cancelled', ({ storage, chunks, controller }) => {
+    chunks.forEach(storage);
+    setImmediate(() => controller.abort());
+  }],
+  ['shared queue overflow', 'payload_too_large', ({ storage, chunks, control, prepared }) => {
+    for (let i = 0; i < 32; i++) storage(chunks[0]);
+    setImmediate(() => control(prepared));
+  }],
+  ['duplicate PREPARED', 'unexpected_event', ({ storage, chunks, control, prepared }) => {
+    storage(chunks[0]); control(prepared); control(prepared); chunks.slice(1).forEach(storage);
+  }],
+  ['duplicate PREPARED after all chunks', 'unexpected_event', ({ storage, chunks, control, prepared }) => {
+    chunks.forEach(storage); control(prepared); control(prepared);
+  }],
+  ['stale manifest session', 'invalid_input', ({ storage, chunks, control, prepared }) => {
+    chunks[0][4] ^= 1; chunks.forEach(storage); control(prepared);
+  }],
+  ['plaintext PREPARED on storage', 'unexpected_event', ({ storage, prepared, chunks }) => {
+    storage(prepared); chunks.forEach(storage);
+  }],
+  ['out-of-order offsets', 'integrity_failed', ({ storage, chunks, control, prepared }) => {
+    storage(chunks[1]); control(prepared); storage(chunks[0]);
+  }],
+  ['changed manifest bytes', 'integrity_failed', ({ storage, chunks, control, prepared }) => {
+    chunks[0][52] ^= 1; chunks.forEach(storage); control(prepared);
+  }],
+  ['wrong PREPARED owner', 'integrity_failed', ({ storage, chunks, control, prepared }) => {
+    prepared[48] ^= 1; chunks.forEach(storage); control(prepared);
+  }],
+]) test(`local WiFi early manifest rejects ${name} before OPEN`, native, async () => {
+  const f = fixture({ prepareReplies, closeTimeout: name === 'missing PREPARED' ? 50 : 1000 });
+  await f.host.preflight(f.context);
+  try {
+    await assert.rejects(f.host.run(f.context, Array(32).fill(4)), { code });
+  } finally { await f.host.close(); }
+  assert.ok(!f.calls.includes('write:16'));
+  assert.equal(f.calls.filter(x => x === 'write:18').length, 1);
+  assert.equal(f.calls.filter(x => x === 'unsubscribe').length, 2);
+});
+
+test('event order diagnostics expose only labels and a throwing log handler cannot change the outcome', native, async () => {
+  const { logger } = loadSource('../utils/logger.ts');
+  const level = logger.getLevel(), events = [];
+  logger.setLevel('warn');
+  logger.setHandler(entry => {
+    if (entry.message === '[LocalWiFi] Event order') events.push(entry.context);
+    throw Error('host log sink unavailable');
+  });
+  try {
+    for (const duplicate of [false, true]) {
+      const f = fixture({ prepareReplies({ storage, control, chunks, prepared }) {
+        chunks.forEach(storage);
+        control(prepared);
+        if (duplicate) control(prepared);
+      } });
+      try {
+        await f.host.preflight(f.context);
+        const run = f.host.run(f.context, Array(32).fill(4));
+        if (duplicate) await assert.rejects(run, { code: 'unexpected_event' });
+        else await run;
+      } finally { await f.host.close(); }
+    }
+  } finally { logger.setHandler(null); logger.setLevel(level); }
+  const early = { action: 'buffered', expected: 'prepared', received: 'manifest', source: 'storage' };
+  assert.deepEqual(events, [early, early,
+    { action: 'rejected', expected: 'end of manifest', received: 'prepared', source: 'control' }]);
+});
+
 test('bad HTTP and journal readback cannot emit FINISH; source is retained',native,async()=>{
   for(const config of [{httpStatus:206},{badReadback:true},{failJoin:true}]){
     const f=fixture(config);await f.host.preflight(f.context);await assert.rejects(f.host.run(f.context,Array(32).fill(4)));
@@ -98,6 +221,85 @@ test('cancel joins the active reader and network lease before releasing subscrip
   while(!f.reads())await Promise.race([run,new Promise(resolve=>setTimeout(resolve,1))]);f.controller.abort();await assert.rejects(run);await f.host.close();
   assert.ok(!f.calls.includes('write:49'));assert.ok(f.calls.indexOf('reader-close')<f.calls.indexOf('lease-close'));
   assert.ok(f.calls.indexOf('lease-close')<f.calls.indexOf('unsubscribe'));
+});
+
+test('Stop can cancel an in-flight control monitor installation before PREPARE',native,async()=>{
+  const f=fixture();
+  let entered;
+  const installing=new Promise(resolve=>{entered=resolve;});
+  f.options.ports.ble.subscribe=async (_address,_accept,context)=>{
+    entered();
+    return new Promise((_,reject)=>context.signal.addEventListener('abort',()=>reject(Error('monitor cancelled')),{once:true}));
+  };
+  await f.host.preflight(f.context);
+  const running=f.host.run(f.context,Array(32).fill(4));
+  const stopped=assert.rejects(running,/monitor cancelled/);
+  await installing;
+  f.controller.abort();
+  await stopped;
+  await f.host.close();
+  assert.ok(!f.calls.includes('write:48'));
+});
+
+test('Stop during the system Wi-Fi chooser receives the device OFF acknowledgement and releases both monitors',native,async()=>{
+  const f=fixture({closeTimeout:100}),{createNativeLocalWifiPort}=loadSource('nativeLocalWifi.ts');
+  let enteredJoin,failJoin;
+  const joining=new Promise(resolve=>{enteredJoin=resolve;});
+  f.options.ports.localWifi=createNativeLocalWifiPort({
+    async preflight(){},async createLease(){return 'pending-lease';},
+    join(){return new Promise((_,reject)=>{failJoin=reject;enteredJoin();});},
+    async closeLease(handle){assert.equal(handle,'pending-lease');f.calls.push('native-close');failJoin(Error('chooser cancelled'));},
+    async open(){assert.fail('cancelled join opened a reader');},async read(){assert.fail('cancelled join read data');},async closeReader(){},
+  },{async assertOwner(){}});
+  await f.host.preflight(f.context);
+  const running=f.host.run(f.context,Array(32).fill(4));
+  const outcome=running.then(()=>null,error=>error);
+  await Promise.race([joining,running.then(()=>assert.fail('transfer ended before join'))]);
+  f.controller.abort();
+  try {
+    assert.match((await outcome).message,/chooser cancelled/);
+  } finally {
+    await f.host.close();
+  }
+  assert.equal(f.calls.filter(x=>x==='native-close').length,1);
+  assert.equal(f.calls.filter(x=>x==='write:18').length,1);
+  assert.equal(f.calls.filter(x=>x==='unsubscribe').length,2);
+  assert.ok(!f.calls.includes('cleanup-failed'));
+});
+
+for (const deliverOff of [true, false]) test(`Stop before READY drains the late reply and still requires OFF (OFF delivered: ${deliverOff})`,native,async()=>{
+  const f=fixture({closeTimeout:100}), ble=f.options.ports.ble;
+  const metadata=f.options.core.codec('protocolMetadata',{}), {subscribe,write}=ble;
+  let opening=false, closing=false, delayed;
+  ble.subscribe=(address,accept,...rest)=>subscribe(address,frame=>{
+    if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_EVENT) {
+      if(opening) {
+        delayed=()=>accept(frame);
+        f.controller.abort();
+        return;
+      }
+      if(closing && !deliverOff)return;
+    }
+    accept(frame);
+  },...rest);
+  ble.write=async(address,frame,...rest)=>{
+    opening=frame[0]===metadata.LOCAL_WIFI_LINK_OPEN;
+    closing=frame[0]===metadata.LOCAL_WIFI_LINK_CLOSE;
+    if(closing && delayed){delayed();delayed=undefined;}
+    return write(address,frame,...rest);
+  };
+  await f.host.preflight(f.context);
+  const run=f.host.run(f.context,Array(32).fill(4));
+  if(deliverOff) {
+    await assert.rejects(run,{code:'operation_cancelled'});
+    await f.host.close();
+    assert.equal(f.calls.filter(x=>x==='write:18').length,1);
+    assert.ok(!f.calls.includes('cleanup-failed'));
+  } else {
+    await assert.rejects(run,{code:'cleanup_incomplete'});
+    await assert.rejects(f.host.close(),{code:'cleanup_incomplete'});
+  }
+  assert.ok(!f.calls.includes('join'));
 });
 
 test('CLOSE timeout cancels and joins a submitted BLE write while the phone lease is released',native,async()=>{
@@ -134,8 +336,9 @@ test('CLOSE timeout cancels and joins a submitted BLE write while the phone leas
   }
 });
 
-for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
-  const f=fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
+for (const publicEntry of [false, true, 'native-bridge', 'ble-handoff']) test(`existing ${publicEntry === 'ble-handoff' ? 'public SDK switching from BLE' : publicEntry === 'native-bridge' ? 'public SDK with native OS bridge' : publicEntry ? 'public SDK entry' : 'Rust workflow'} keeps cloud reconciliation and receipt as the only CONFIRM gate`,native,async()=>{
+  const switching = publicEntry === 'ble-handoff';
+  const f=switching ? fromBle(150) : fixture(), {request,core:rust,sink}=f.options, ports=f.options.ports;
   if (publicEntry === 'native-bridge') {
     const { createNativeLocalWifiPort } = loadSource('nativeLocalWifi.ts');
     const source = ports.localWifi;
@@ -163,6 +366,7 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     document.writeUInt32LE(request.owner_revision,offset(`${prefix}_UPLOAD_OWNER_REVISION_OFFSET`));
     document.set(request.ciphertext_sha256,offset(`${prefix}_CIPHERTEXT_SHA256_OFFSET`));
   }
+  if (switching) authorization[offset('UPLOAD_AUTHORIZATION_V2_FLAGS_OFFSET')] |= 8;
   authorization[offset('UPLOAD_AUTHORIZATION_V2_ALLOWED_CHANNEL_MASK_OFFSET')]=8;
   authorization[offset('UPLOAD_AUTHORIZATION_V2_EFFECTIVE_POLICY_OFFSET')]=1;
   authorization.writeBigUInt64LE(330n,offset('UPLOAD_AUTHORIZATION_V2_MINIMUM_CIPHERTEXT_LENGTH_OFFSET'));
@@ -201,6 +405,10 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
       [metadata.CHAR_PAIRING_STATE, Uint8Array.of(2)],
       [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2, Uint8Array.from([1,2,24,0,127,1,0,0,0,4,0,4,244,0,16,0,8,0,0,0,16,0,0,0])],
     ]);
+    if (switching) {
+      values.get(metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2)[5] |= 2;
+      material.transfer = f.options.transfer;
+    }
     const priorRead=ports.ble.read;
     Object.assign(ports, { apiVersion:1, platform:'test' });
     Object.assign(ports.ble, { async scan(){return {async remove(){}};},async connect(){},async discoverServices(){},async disconnect(){},async getMtu(){return 185;},
@@ -218,14 +426,33 @@ for (const publicEntry of [false, true, 'native-bridge']) test(`existing ${publi
     const recording={uuid:uuid(request.recording),generation:3,storageFormat:3,
       ciphertextLength:'330',ciphertextSha256:Buffer.from(request.ciphertext_sha256).toString('hex')};
     const identity=rust.codec('encryptedUploadV2LocalIdentity',{scope:ports.persistence.namespace,serialNumber:request.device,recording});
-    retainedBleKey=`encrypted-upload-v2/${identity.journalKey}`;
+    // The two transports now share a capture. Invalid state for this capture
+    // must fail closed, while a different recording stays untouched.
+    const key=`encrypted-upload-v2/${identity.journalKey}`;
+    const invalid={sentinel:'invalid checkpoint'};
+    f.saved.set(key,invalid);
+    let admitted=false;
+    await assert.rejects(sdk.recordings.syncEncryptedRecordingV2(connected,recording,async()=>{
+      admitted=true;throw new Error('unexpected admission');
+    },undefined,{transport:'local_wifi'}));
+    assert.equal(admitted,false);
+    assert.deepEqual(f.saved.get(key),invalid);
+    f.saved.delete(key);
+    if (switching) {
+      const checkpoint = f.options.savedTransfer.checkpoint;
+      f.saved.delete(bleKey);
+      f.saved.set(key, { version: 1, scope: ports.persistence.namespace, sinkRegistrationId: identity.sinkId, checkpoint,
+        receiverCheckpoint: { revision: 2, highest_contiguous_sequence: 1, next_ciphertext_offset: '150', prefix_sha256: checkpoint.prefix_sha256 } });
+    }
+    retainedBleKey=key+'-different-recording';
     f.saved.set(retainedBleKey,{sentinel:'BLE checkpoint must remain untouched'});
     await sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
       assert.equal(context.capability.localWifiRawValueHex,'020210001f0000000300b900b600b600');
       assert.equal(context.checkpoint,undefined);
-      return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:5,securityPolicy:'v2_preferred',
+      return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:request.owner_revision,securityPolicy:'v2_preferred',
         materialRegistrationId:adapter.registerMaterial(context.operationId,material)};
     },undefined,{transport:'local_wifi'});
+    if (switching) assert.ok(f.calls.includes('range:150'));
     destroy=()=>adapter.destroy();
   } else {
     const executor=new BotaJsHostExecutor(rust,ports);
@@ -315,9 +542,9 @@ for (const [retained, failure] of [[200,null],[330,null],[330,'save'],[200,'corr
   const sessionId=n=>Array(16).fill(n).map(x=>x.toString(16).padStart(2,'0')).join('').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/,'$1-$2-$3-$4-$5');
   const durable=new Map(), materials=new Map(), requests=[];
   let nonce='01'.repeat(16), backend;
-  const authorization=Buffer.alloc(408,7);
+  const authorization=n=>Buffer.alloc(408,7).fill(n===1?1:2,136,152);
   const session=n=>({profile:'encrypted_upload_v2',session_id:sessionId(n),owner_revision:n===1?5:6,
-    policy:'v2_required',authorization_base64:authorization.toString('base64'),authorization_sha256:Buffer.from(hash(authorization)).toString('hex'),
+    policy:'v2_required',authorization_base64:authorization(n).toString('base64'),authorization_sha256:Buffer.from(hash(authorization(n))).toString('hex'),
     expires_at:'2030-01-01T00:00:00Z',state:'staging',channel:'local_wifi',ciphertext_length:330,ciphertext_sha256:Buffer.from(hash(first.file())).toString('hex')});
   const input=operationId=>({operationId,scope:{apiOrigin:'https://api.example.com',apiBasePath:'/v1',accountId:'a',projectId:'p',organizationId:'org',environment:'production',endUserId:'eu_1',deviceId:'dev_1',bindingGeneration:2,serialNumber:'BOTA1',nativeDeviceId:'ble-id',scopeKey:'account/project/binding'},
     recording:{uuid:sessionId(2),generation:3,ciphertextLength:'330',ciphertextSha256:session(1).ciphertext_sha256,startedAtMs:'1704067200123',durationMs:'1000',plaintextLength:'38',storageFormat:3},
@@ -378,4 +605,83 @@ test('local WiFi accepts the negotiated ordinary manifest through PREPARED, tran
       assert.deepEqual(Buffer.from(result.manifest), recipientManifest);
     } finally { await f.host.close(); }
   }
+});
+
+const { readTransferCheckpoint, handoffProof } = loadSource('transferCheckpoint.ts');
+test('only published owners can redirect confirmation and a missing WiFi prefix requires consent', () => {
+  const { useWifiForTransfer } = loadSource('transferCheckpoint.ts');
+  const wifi = { transport: 'local_wifi', published: true };
+  assert.equal(useWifiForTransfer(true, { transport: 'ble', published: true }, undefined, '330'), false);
+  assert.throws(() => useWifiForTransfer(true, { transport: 'ble', published: false }, undefined, '330'),
+    e => e.code === 'BOTA_UPLOAD_IDENTITY_CONFLICT');
+  assert.throws(() => useWifiForTransfer(false, wifi, undefined, '330'),
+    e => e.code === 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+  assert.equal(useWifiForTransfer(false, wifi, { checkpoint: { next_ciphertext_offset: '330' } }, '330'), true);
+});
+const bleKey = 'encrypted-upload-v2/test';
+const wifiKey = bleKey + '/local-wifi';
+const previousOwner = { sessionId: '01010101-0101-0101-0101-010101010101', ownerRevision: 5 };
+function fromBle(length) {
+  const initialFile = Buffer.alloc(length, 9);
+  const f = fixture({ initialFile, successor: true });
+  const checkpoint = { device: 'EVFXXW67KP', recording: Array(16).fill(2), recording_generation: 3,
+    upload_session_uuid: Array(16).fill(1), owner_revision: 5, transport_session_id: '19',
+    checkpoint_revision: 2, next_ciphertext_offset: String(length), prefix_sha256: hash(initialFile),
+    window_packets: 8, data_payload_bytes: 120 };
+  const journal = { scope: f.options.sink.scope, checkpoint };
+  f.saved.set(bleKey, journal);
+  f.options.savedTransfer = { transport: 'ble', journal, checkpoint, native: null };
+  f.options.transfer = { transport: 'local_wifi', published: false, previousOwner };
+  return f;
+}
+async function runTransfer(f) {
+  try {
+    await f.host.preflight(f.context);
+    await f.host.run(f.context, Array(32).fill(4));
+  } finally { await f.host.close(); }
+}
+for (const length of [150, 330]) test(`BLE to WiFi verifies and reuses ${length} bytes`, native, async () => {
+  const f = fromBle(length);
+  await runTransfer(f);
+  assert.deepEqual(f.file(), Buffer.alloc(330, 9));
+  assert.deepEqual(f.calls.filter(x => x.startsWith('range:')), length === 330 ? [] : ['range:150']);
+  assert.ok(f.saved.has(wifiKey) && !f.saved.has(bleKey));
+});
+for (const fault of ['prefix', 'parent', 'save']) test(`failed BLE handoff preserves data on ${fault} failure`, native, async () => {
+  const f = fromBle(150);
+  if (fault === 'prefix') f.options.savedTransfer.checkpoint.prefix_sha256.fill(0);
+  if (fault === 'parent') f.options.transfer.previousOwner = { ...previousOwner, ownerRevision: 3 };
+  if (fault === 'save') f.options.ports.persistence.save = async () => {};
+  await assert.rejects(runTransfer(f));
+  assert.ok(f.saved.has(bleKey) && !f.calls.includes('join'));
+  assert.deepEqual(f.file(), Buffer.alloc(150, 9));
+});
+test('interruption between WiFi commit and BLE retirement preserves the verified prefix on restart', native, async () => {
+  const f = fromBle(150);
+  f.options.ports.persistence.remove = async () => {};
+  await assert.rejects(runTransfer(f), e => e.code === 'checkpoint_commit_mismatch');
+  assert.ok(f.saved.has(bleKey) && f.saved.has(wifiKey));
+  const next = fixture({ initialFile: f.file(), successor: true, journal: f.saved.get(wifiKey) });
+  next.saved.set(bleKey, f.saved.get(bleKey));
+  const identity = { codec: name => name === 'encryptedUploadV2LocalIdentity' ? { journalKey: 'test' } : { ownerRevision: 5 } };
+  next.options.savedTransfer = await readTransferCheckpoint(identity, next.options.ports.persistence,
+    { scope: next.options.sink.scope }, next.context);
+  await runTransfer(next);
+  assert.ok(next.calls.includes('range:150') && !next.saved.has(bleKey));
+});
+test('a published WiFi receipt never silently joins a hotspot on BLE retry', native, async () => {
+  const f = fixture();
+  f.options.allowHotspotJoin = false;
+  await assert.rejects(runTransfer(f), e => e.code === 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+  assert.ok(!f.calls.includes('join'));
+});
+test('a BLE restart requires the owner of the actual WiFi checkpoint', native, async () => {
+  const f = fixture();
+  await runTransfer(f);
+  const checkpoint = f.saved.get(wifiKey).checkpoint;
+  const request = { ...f.options.request, local_wifi: false, upload_session_uuid: Array(16).fill(3), owner_revision: 6 };
+  const recovery = handoffProof({ previousOwner }, request);
+  const check = point => f.options.core.codec('localWifiTransfer', { op: 'ValidateBleRestart', request, checkpoint: point, recovery });
+  check(checkpoint);
+  assert.throws(() => check({ ...checkpoint, owner_revision: 4 }));
 });

@@ -207,6 +207,7 @@ export class RecordingManager extends EventEmitter<RecordingManagerEvents> {
       deviceId: device.id,
       recordingUuid: recording.uuid,
       recoveryScope: uploadInfo.recoveryScope,
+      ...(uploadInfo.recoveryScope ? { transferPending: true } : {}),
       fileSizeBytes: recording.fileSizeBytes,
       localPath: '',
       uploadUrl: uploadInfo.uploadUrl,
@@ -296,6 +297,8 @@ export class RecordingManager extends EventEmitter<RecordingManagerEvents> {
       // Route selection comes from native transfer metadata, never list flags.
       uploadInfo = { ...uploadInfo, relay: transferResult.e2eEncrypted ? uploadInfo.relay : undefined };
       await this.queue.update(task.id, {
+        // One journal write moves the task from device transfer to upload.
+        transferPending: undefined,
         localPath: transferResult.localPath,
         fileSizeBytes: nativeSize ?? (transferResult.e2eEncrypted ? undefined : recording.fileSizeBytes),
         contentSha256: transferResult.contentSha256,

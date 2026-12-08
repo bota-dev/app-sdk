@@ -22,6 +22,15 @@ automatic channel takeover or second upload queue.
 | Native IO port | Captured-owner hotspot lease, TLS 1.3 with exact SPKI pin, bounded reads and joined cancellation |
 | App host | Permissions, physical-connection owner fencing, explicit UI and background/Stop cancellation |
 
+Android hosts can pass `onSystemNetworkChooserChange(pending)` to
+`createNativeLocalWifiPort`. It reports the native join interval, even when
+Android remembers the network and shows no dialog. During that interval, let
+the native module handle Activity stop and destruction. A pause alone can mean
+the system hotspot dialog is visible. Once the network is available, the module
+waits up to 30 seconds for resume, subject to the lease deadline, then rechecks
+foreground status and permissions. Stop still cancels a pending join. Normal
+foreground checks apply once joined. Rebuild the Android app with this module.
+
 The [control contract](../../protocol/local-wifi-control-v1.md) reuses the enrolled
 P-256 identity, current binding and backend signed HPKE. The App's `assertOwner`
 callback fences lifecycle only; authenticated encrypted QUERY supplies protocol
@@ -37,14 +46,26 @@ tests reject a different key or transcript, reflected frames and replayed counte
 
 ## Receive, shutdown and completion
 
-Fresh authenticated PREPARED/manifest evidence precedes network IO. HTTP validates
+After PREPARE, storage notifications can reach the JS host before the control
+monitor delivers PREPARED. Both share a 32-frame queue. The host waits for
+authenticated PREPARED under the original deadline, then passes same-session
+manifest chunks to Rust in arrival order. Rust verifies the recording identity,
+chunk offsets and manifest hash before the host opens the hotspot. HTTP validates
 status, exact object/ETag, Content-Range and content length. File bytes and prefix
 checkpoints must be durably persisted/read back before FINISH. A verified complete
 file skips another GET; cloud completion reconciliation skips duplicate staging.
 Only the original signed receipt followed by device CONFIRM authorizes deletion.
 
+At warning level, `[LocalWiFi] Event order` records when the host buffers an
+early manifest or rejects an unexpected event. The fields identify the action,
+expected and received event types, and source characteristic. They omit frame
+contents and connection identifiers.
+
 Cancellation closes the phone lease and joins active IO before another owner can
-start. Both CLOSE write and OFF wait are bounded. Failed shutdown reports
+start. Once both BLE monitors are installed, the control monitor stays active
+through authenticated CLOSE and OFF even when the transfer signal is cancelled.
+The control monitor still checks connection ownership. Both CLOSE write and OFF
+wait are bounded. Failed shutdown reports
 `cleanup_incomplete` and retains the uncertain-owner fence and durable evidence;
 it cannot be relabelled success. The App stops the remaining local batch after a
 failure. Current managed scheduling closes the AP per recording before cloud

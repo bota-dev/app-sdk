@@ -52,6 +52,41 @@ test('unpreflighted or replaced operation cannot join or use a captured lease',a
   await assert.rejects(lease.open(request,{...f.context,generation:'2'}),{code:'stale_host_owner'});
   assert.equal(f.calls.filter(c=>c[0]==='open').length,0); await lease.close();
 });
+test('the system chooser covers only native join, including rejection', async () => {
+  for (const approved of [true, false]) {
+    const f = fixture();
+    const transitions = [];
+    const port = createNativeLocalWifiPort(f.native, {
+      async assertOwner() {},
+      onSystemNetworkChooserChange(pending) { transitions.push(pending); },
+    });
+    f.native.join = async () => {
+      assert.deepEqual(transitions, [true]);
+      if (!approved) throw new Error('association rejected');
+    };
+    await port.preflight('device', f.context);
+    assert.deepEqual(transitions, []);
+    const joining = port.join(f.material, f.context);
+    if (approved) await (await joining).close();
+    else await assert.rejects(joining, /association rejected/);
+    assert.deepEqual(transitions, [true, false]);
+  }
+});
+test('Stop from the chooser observer clears pending state without submitting a cancelled join', async () => {
+  const f = fixture(), transitions = [];
+  const port = createNativeLocalWifiPort(f.native, {
+    async assertOwner() {},
+    onSystemNetworkChooserChange(pending) {
+      transitions.push(pending);
+      if (pending) f.controller.abort();
+    },
+  });
+  await port.preflight('device', f.context);
+  await assert.rejects(port.join(f.material, f.context), {code:'cancelled'});
+  assert.deepEqual(transitions, [true, false]);
+  assert.equal(f.calls.some(([name]) => name === 'join'), false);
+  assert.deepEqual(f.calls.filter(([name]) => name === 'closeLease'), [['closeLease','lease-1']]);
+});
 test('cancelled late lease acquisition releases that exact handle without joining AP',async()=>{
   const f=fixture(), acquired=deferred(); f.native.createLease=()=>acquired.promise;
   await f.port.preflight('device',f.context); const pending=f.port.join(f.material,f.context);
@@ -62,11 +97,18 @@ test('cancelled late lease acquisition releases that exact handle without joinin
 });
 test('cancellation joins both native close and the submitted join before rejecting',async()=>{
   const f=fixture(), joined=deferred(), closed=deferred(), started=deferred();
-  f.native.join=()=>{started.resolve();return joined.promise;}; f.native.closeLease=()=>closed.promise;
+  f.native.join=()=>{started.resolve();return joined.promise;};
+  f.native.closeLease=handle=>{
+    f.calls.push(['closeLease',handle]);
+    return closed.promise;
+  };
   await f.port.preflight('device',f.context);
   let settled=false; const pending=f.port.join(f.material,f.context).finally(()=>{settled=true;});
   const rejection=assert.rejects(pending,{code:'cancelled'});
-  await started.promise; f.controller.abort(); closed.resolve();
+  await started.promise; f.controller.abort();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.calls.filter(c=>c[0]==='closeLease'),[['closeLease','lease-1']]);
+  closed.resolve();
   await new Promise(setImmediate); assert.equal(settled,false);
   joined.resolve(); await rejection;
 });

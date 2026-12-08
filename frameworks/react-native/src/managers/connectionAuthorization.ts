@@ -1,16 +1,25 @@
+import type { RecordingActivity } from '../recordingActivity';
+import type { RecordingTiming } from './recordingTiming';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { BotaDeviceSDKClient, BotaDeviceSDKControlClient } from '../client';
 import type { ConnectedDevice } from '../models/Device';
 import { DeviceError } from '../utils/errors';
 
+export type TransitionReceipt = { success: boolean; error?: string; rejectedGrant?: true };
+
 export interface OwnedCommandControls {
-  nonce(): Promise<string | null>;
-  record(action: 'start' | 'stop', grant: string): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
+  nonce(check?: () => void): Promise<string | null>;
+  record(action: 'start' | 'stop', grant: string, timing?: RecordingTiming): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
+  // Only available while holding the generated runtime's exclusive GATT lease.
+  transitions?: {
+    activity(): Promise<RecordingActivity | null>;
+    send(action: 'pause' | 'resume', grant: string, check: () => void, timing?: RecordingTiming): Promise<TransitionReceipt>;
+  };
   relay(envelope: CloudCommandEnvelope): Promise<void>;
 }
 
 export type GrantControlLease = <T>(device: ConnectedDevice, attempt: AuthorizationAttempt,
-  work: (controls: OwnedCommandControls) => Promise<T>) => Promise<T>;
+  work: (controls: OwnedCommandControls) => Promise<T>, recordingTraceId?: string) => Promise<T>;
 
 // Only the generated JS host can reserve the complete low-level GATT lease.
 export const grantControlLeases = new WeakMap<BotaDeviceSDKClient, GrantControlLease>();
@@ -18,6 +27,8 @@ export const grantControlLeases = new WeakMap<BotaDeviceSDKClient, GrantControlL
 export interface AuthorizationAttempt {
   readonly signal: AbortSignal;
   cancel(): void;
+  check(): void;
+  renewAfterRejection(): void;
   fetch<T>(request: () => Promise<T>): Promise<T>;
   submit<T>(write: () => Promise<T>): Promise<T>;
 }
@@ -61,6 +72,12 @@ export class ConnectionAuthorization {
     };
     // Includes time waiting for the preceding command and its RESULT.
     let timer = setTimeout(timeout, 15_000);
+    const resetDeadline = (milliseconds: number) => {
+      check();
+      clearTimeout(timer);
+      deadline = Date.now() + milliseconds;
+      timer = setTimeout(timeout, milliseconds);
+    };
     this.pending.add(cancel);
     parent?.addEventListener('abort', cancel, { once: true });
     if (parent?.aborted) cancel();
@@ -68,19 +85,19 @@ export class ConnectionAuthorization {
     const work = this.tail.then(() => {
       check();
       return task({
-        signal: controller.signal, cancel,
+        signal: controller.signal, cancel, check,
+        // A definitive rejection ends that write. Keep the same link lease and
+        // cancellation signal, with a fresh bounded window for authorization.
+        renewAfterRejection: () => resetDeadline(15_000),
         fetch: request => {
           check();
           // An HTTP client can ignore abort. It must never resume a write.
           return Promise.race([request(), cancelled]);
         },
         submit: write => {
-          check();
-          clearTimeout(timer);
           // A pending platform effect keeps the physical turn through cleanup even
           // if the caller has timed out. The signed-blob exchange has its own RESULT deadline.
-          deadline = Date.now() + 60_000;
-          timer = setTimeout(timeout, 60_000);
+          resetDeadline(60_000);
           return write();
         },
       });

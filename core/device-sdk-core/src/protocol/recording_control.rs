@@ -5,6 +5,7 @@ pub struct RecordingState {
     pub active: bool,
     pub initiated_remotely: bool,
     pub recording_uuid: Option<RecordingUuid>,
+    pub media_duration_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,12 +29,16 @@ pub enum RecordingControlError {
 pub enum RecordingControlCommand {
     Start,
     Stop,
+    Pause,
+    Resume,
 }
 
 pub const fn encode_recording_control_command(command: RecordingControlCommand) -> [u8; 1] {
     [match command {
         RecordingControlCommand::Start => protocol::RECORDING_CMD_GRANT_START,
         RecordingControlCommand::Stop => protocol::RECORDING_CMD_GRANT_STOP,
+        RecordingControlCommand::Pause => protocol::RECORDING_CMD_GRANT_PAUSE,
+        RecordingControlCommand::Resume => protocol::RECORDING_CMD_GRANT_RESUME,
     }]
 }
 
@@ -66,6 +71,10 @@ pub fn parse_recording_state(bytes: &[u8]) -> Result<RecordingState, DeviceSdkEr
         active,
         initiated_remotely,
         recording_uuid,
+        media_duration_ms: bytes
+            .get(18..)
+            .and_then(|tail| tail.try_into().ok())
+            .map(u32::from_le_bytes),
     })
 }
 
@@ -83,6 +92,9 @@ pub fn parse_recording_control_result(
         } else {
             failure(RecordingControlError::InvalidResponse)
         });
+    }
+    if bytes.len() > 6 {
+        return Ok(failure(RecordingControlError::InvalidResponse));
     }
     let result = if bytes.len() >= 6 { bytes[5] } else { state };
 
@@ -128,6 +140,14 @@ mod tests {
             encode_recording_control_command(RecordingControlCommand::Stop),
             [0x11]
         );
+        assert_eq!(
+            encode_recording_control_command(RecordingControlCommand::Pause),
+            [0x12]
+        );
+        assert_eq!(
+            encode_recording_control_command(RecordingControlCommand::Resume),
+            [0x13]
+        );
     }
 
     #[test]
@@ -139,6 +159,12 @@ mod tests {
                 state[1] = 0;
                 state[5] = uuid_byte;
                 assert_eq!(parse_recording_control_result(&state).unwrap(), success());
+                let mut extended = state.to_vec();
+                extended.extend_from_slice(&500_u32.to_le_bytes());
+                assert_eq!(
+                    parse_recording_control_result(&extended).unwrap(),
+                    failure(RecordingControlError::InvalidResponse)
+                );
             }
         }
     }

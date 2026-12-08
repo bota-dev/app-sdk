@@ -249,6 +249,18 @@ test('internal DeviceManager recovers ALREADY_PAIRED with nonce-bound deprovisio
   ]);
 });
 
+test('older adapters cannot fall through to another command for Pause or Resume', async () => {
+  const fake = createFakeClient();
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new DeviceManager();
+  const device = await manager.connect(discoveredDevice);
+  for (const action of ['Pause', 'Resume']) {
+    const result = await manager[`request${action}Recording`](device, '01'.repeat(16), () => assert.fail('unexpected grant'));
+    assert.deepEqual(result, { success: false, error: 'unsupported_capability' });
+  }
+  assert.deepEqual(fake.recordingControlCalls, []);
+});
+
 test('internal DeviceManager preserves recording grant overloads and pending state precedence', async () => {
   const fake = createFakeClient();
   const command = deferred();

@@ -60,6 +60,8 @@ final class BotaDeviceState {
 
   static const idle = BotaDeviceState._('idle');
   static const recording = BotaDeviceState._('recording');
+  static const paused = BotaDeviceState._('paused');
+  static const ota = BotaDeviceState._('ota');
   static const syncing = BotaDeviceState._('syncing');
   static const uploading = BotaDeviceState._('uploading');
   static const charging = BotaDeviceState._('charging');

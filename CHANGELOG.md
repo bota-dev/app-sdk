@@ -24,9 +24,35 @@ tracked separately.
   An uncertain reply keeps the batch pending to avoid a competing BLE transfer.
   Rebuild native consumers when upgrading the device status model.
 
+- Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
+  `0x09` as OTA across the SDKs. Legacy firmware can still update without
+  advertising this mode. Existing transfer and installation checks remain
+  in effect. Rebuild the matching native platform SDKs for their bridges.
+
+- The generated React Native runtime supports [manual BLE Pause and Resume](FIRMWARE_PROTOCOL.md#manual-ble-pause-and-resume).
+  Recording activity exposes `pauseSupported`. Each operation uses the ordinary
+  recording grant and confirms the same session after the device replies.
+
+- The generated React Native Dashboard adapter prepares uploads by device recording, recovers lost responses and supports switching between BLE and local Wi-Fi with a signed replacement owner. Published recordings retain the original receipt for device confirmation. Deploy the matching Dashboard preparation endpoint first. Customer proxy routes remain unchanged.
+- The legacy recording queue now distinguishes an interrupted device transfer from an ambiguous pending upload after restart.
+
+- React Native encrypted uploads retry temporary failures when renewing the
+  cloud upload URL. Retries keep the original session and stop on cancellation
+  or expiry. An uncertain file upload still requires reconciliation.
+
+- Keep Android local Wi-Fi joins active while the system network dialog pauses
+  the Activity. React Native hosts can track the join interval and still stop
+  explicitly. Cancellation keeps BLE control notifications until the device
+  acknowledges shutdown or cleanup times out. Rebuild the Android app to adopt.
+
 - Decode the device-reported Wi-Fi no-Internet flag for connected networks
   in the Android, Apple, React Native and Web SDKs. Older firmware and
   unverified Internet reachability keep existing Wi-Fi connection behavior.
+
+- Recognize paused recordings across SDK bindings. React Native apps using
+  the generated JavaScript runtime can read or observe the active session
+  and its captured media duration. Legacy snapshots retain an unknown
+  duration. See the [recording activity contract](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased).
 
 - Ordinary encrypted uploads can relay customer P-256, P-384 and RSA-2048
   recording-key envelopes when firmware advertises the profiles and both

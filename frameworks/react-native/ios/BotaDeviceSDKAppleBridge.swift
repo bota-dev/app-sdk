@@ -2337,6 +2337,8 @@ public final class BotaDeviceSDKAppleBridge: NSObject, @unchecked Sendable {
         return switch state {
         case .idle: "idle"
         case .recording: "recording"
+        case .paused: "paused"
+        case .ota: "ota"
         case .syncing: "syncing"
         case .uploading: "uploading"
         case .charging: "charging"

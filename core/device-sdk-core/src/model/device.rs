@@ -73,6 +73,8 @@ pub enum DeviceState {
     StorageFull,
     Error,
     Unknown(u8),
+    Paused,
+    Ota,
 }
 
 impl DeviceState {
@@ -86,6 +88,8 @@ impl DeviceState {
             protocol::DEVICE_STATE_LOW_BATTERY => Self::LowBattery,
             protocol::DEVICE_STATE_STORAGE_FULL => Self::StorageFull,
             protocol::DEVICE_STATE_ERROR => Self::Error,
+            protocol::DEVICE_STATE_PAUSED => Self::Paused,
+            protocol::DEVICE_STATE_OTA => Self::Ota,
             value => Self::Unknown(value),
         }
     }
@@ -100,6 +104,8 @@ impl DeviceState {
             Self::LowBattery => protocol::DEVICE_STATE_LOW_BATTERY,
             Self::StorageFull => protocol::DEVICE_STATE_STORAGE_FULL,
             Self::Error => protocol::DEVICE_STATE_ERROR,
+            Self::Paused => protocol::DEVICE_STATE_PAUSED,
+            Self::Ota => protocol::DEVICE_STATE_OTA,
             Self::Unknown(value) => value,
         }
     }

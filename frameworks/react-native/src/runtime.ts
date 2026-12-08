@@ -34,6 +34,8 @@ import { setCompatibilityBluetoothState } from './compatibility/bluetoothState';
 
 export { createBackgroundBleSession } from './backgroundBleSession';
 export { createBlePlxPort } from './jsHost/blePlx';
+export const BLE_DIAGNOSTICS_VERSION = 1;
+export type { BleDiagnostics, BleDiagnosticEvent } from './jsHost/bleDiagnostics';
 export { createSecureBlePlxPort } from './jsHost/bleSecurity';
 export type { BleBondingBridge, BleLinkSecurityOptions } from './jsHost/bleSecurity';
 export { isEmptyLegacyAndroidV2CheckpointCatalog } from './jsHost/legacyStorage';
@@ -56,6 +58,8 @@ export type { BotaJsHostPorts, JsBlePort, JsFilePort, JsHostContext, JsPersisten
   JsNetworkPort, JsLifecyclePort, OpaqueHostHandle } from './jsHost/contracts';
 
 export { BOTA_RUNTIME_API_VERSION, BotaRuntimeCompatibilityError } from './runtimeAdapter';
+export { MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
+export type { EncryptedUploadV2RecoveryState, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 export type { BotaDeviceAdapter, BotaNativeOperation, BotaUploadBackendAdapter } from './runtimeAdapter';
 export type { BotaReconnectPolicy } from './reconnectPolicy';
 export type { BotaFirmwareRecoveryPolicy } from './firmwareRecovery';
@@ -75,6 +79,7 @@ export interface BotaReactNativeRuntime {
 }
 
 export interface BotaReactNativeJsRuntimeOptions {
+  bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
   /** Host provides bluetooth-central or a connectedDevice service for the bound session. */
   backgroundBle?: {
     setActive(active: boolean): void;
@@ -125,6 +130,7 @@ export function createBotaReactNativeJsRuntime(
     if (scalarBackend) constructionCleanups.push(() => scalarBackend.dispose());
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
+      bleDiagnostics: options.bleDiagnostics,
       backgroundReconnect: () => options.backgroundBle?.isAvailable?.() ?? !!options.backgroundBle,
       onStatusInterrupted(id, error) {
         if (runtime) for (const notify of statusInterruptions.get(runtime.sdk) ?? []) notify(id, error);
@@ -243,3 +249,5 @@ export type { NativeLocalWifiTransport, NativeLocalWifiOptions } from './jsHost/
 export const LOCAL_WIFI_CONTROL_PROFILE = 2;
 export { createRecordingEditClient } from './recordingEdits';
 export type { RecordingEditFile, RecordingEditSource, RecordingEditRequest, RecordingEditStatus, RecordingEditJournal, RecordingEditHost } from './recordingEdits';
+
+export type { RecordingActivity, RecordingActivityListener, RecordingActivitySubscription } from './recordingActivity';

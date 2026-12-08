@@ -8,8 +8,9 @@ use bota_device_sdk_core::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol as wire,
     model::{
-        DeviceSerialNumber, HostMaterialId, ManagedUploadRequest, RecordingSinkId,
-        RecordingUploadProfile, RecordingUuid, UploadProfileSelection, UploadSecurityPolicy,
+        DeviceSerialNumber, HostMaterialId, ManagedUploadLookup, ManagedUploadRequest,
+        RecordingSinkId, RecordingUploadProfile, RecordingUuid, UploadProfileSelection,
+        UploadSecurityPolicy,
     },
     protocol::{
         CommonHeaderV2, EncryptedUploadV2ReceiverCheckpoint, EncryptedUploadV2Transfer,
@@ -327,6 +328,15 @@ fn pending_recordings(input: PendingInput) -> Result<Vec<u8>, DeviceSdkError> {
     public_output(Value::Array(pending))
 }
 fn reduce_managed(mut value: Value) -> Result<Vec<u8>, DeviceSdkError> {
+    if let Some(lookup) = value.get_mut("lookup") {
+        let result = serde_json::from_value::<ManagedUploadLookup>(lookup.take())
+            .map_err(|_| invalid("invalid managed lookup"))?
+            .inspect();
+        return match result {
+            Ok(reply) => output(&reply),
+            Err(error) => public_output(object!({"error":{"code":error.code()}})),
+        };
+    }
     // Internally tagged serde enums buffer their contents. Normalize only declared
     // u64 fields in Rust, preserving exact decimal strings across the JS boundary.
     let parsed = (|| {
@@ -351,7 +361,10 @@ fn reduce_managed(mut value: Value) -> Result<Vec<u8>, DeviceSdkError> {
             if let Some(now) = event.get_mut("nowMs") {
                 integer(now)?;
             }
-            if event.get("type").and_then(Value::as_str) == Some("LocalWifiRecovery") {
+            if matches!(
+                event.get("type").and_then(Value::as_str),
+                Some("LocalWifiRecovery" | "CheckLocalCapture")
+            ) {
                 let checkpoint = event.get_mut("checkpoint")?;
                 integer(checkpoint.get_mut("ciphertext_length")?)?;
                 integer(checkpoint.get_mut("next_ciphertext_offset")?)?;

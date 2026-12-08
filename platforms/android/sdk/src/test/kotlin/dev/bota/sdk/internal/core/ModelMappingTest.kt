@@ -1,10 +1,13 @@
 package dev.bota.sdk.internal.core
 
+import com.bota.sdk.toLegacy
 import dev.bota.sdk.BotaErrorCode
 import dev.bota.sdk.BotaOperation
 import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.model.DeviceConnectionSettings
+import dev.bota.sdk.model.DeviceState
 import dev.bota.sdk.model.DeviceType
+import dev.bota.sdk.model.WireValue
 import dev.bota.sdk.model.TransferPacket
 import dev.bota.sdk.model.TransferPacketType
 import org.junit.Assert.assertArrayEquals
@@ -13,6 +16,27 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class ModelMappingTest {
+    @Suppress("DEPRECATION")
+    @Test
+    fun otaAndPausedSurviveBothStatusAdapters() {
+        CoreModelMapper().use { mapper ->
+            fun read(mode: Byte) = mapper.parseDeviceStatus(ByteArray(14).apply {
+                this[2] = mode
+                this[8] = 1
+            })
+            val paused = read(8)
+            val ota = read(9)
+            val unknown = read(10)
+            assertEquals(WireValue.Known(DeviceState.Paused), paused.state)
+            assertEquals(WireValue.Known(DeviceState.Ota), ota.state)
+            assertEquals(true, ota.flags.charging)
+            assertEquals(WireValue.Unknown(10uL), unknown.state)
+            assertEquals(com.bota.sdk.DeviceState.PAUSED, paused.toLegacy().state)
+            assertEquals(com.bota.sdk.DeviceState.OTA, ota.toLegacy().state)
+            assertEquals(com.bota.sdk.DeviceState.ERROR, unknown.toLegacy().state)
+        }
+    }
+
     @Test
     fun botaNoteNormalizationRemovesCellularEverywhere() {
         val settings = DeviceConnectionSettings(

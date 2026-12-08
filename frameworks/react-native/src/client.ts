@@ -4,6 +4,7 @@ import type { CountryConfigurationDelivery, CountryConfigurationResult } from '.
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 import type { FindDeviceCapabilities, FindDeviceStatus, FindDeviceRequest } from './findDevice';
+import type { RecordingActivity, RecordingActivityListener } from './recordingActivity';
 import type { BotaRuntimeSpec } from './runtimeAdapter';
 import { Buffer } from 'buffer';
 import type {
@@ -185,6 +186,9 @@ export type BotaDeviceSDKControlClient = {
     device: ConnectedDevice,
     grantBlob: string
   ): Promise<BotaRecordingControlResult>;
+  readRecordingActivity?(device: ConnectedDevice): Promise<RecordingActivity | null>;
+  subscribeToRecordingActivity?(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean):
+    Promise<BotaAsyncEventSubscription | null>;
   readRecordingState(device: ConnectedDevice): Promise<RecordingState>;
   subscribeToRecordingState(
     device: ConnectedDevice,
@@ -1138,6 +1142,14 @@ export const createBotaDeviceSDK = (
           grantBlob
         )
       );
+    },
+
+    async readRecordingActivity(device) {
+      return nativeModule?.readRecordingActivity?.(toNativeConnectedDevice(device)) ?? null;
+    },
+
+    async subscribeToRecordingActivity(device, listener, shouldRefresh) {
+      return nativeModule?.subscribeToRecordingActivity?.(toNativeConnectedDevice(device), listener, shouldRefresh) ?? null;
     },
 
     async readRecordingState(device) {

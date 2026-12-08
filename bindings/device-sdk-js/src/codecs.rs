@@ -320,6 +320,8 @@ impl CodecState {
             | "encodeRecordingControlCommand"
             | "decodeRecordingControlResult"
             | "decodeRecordingControlNotification"
+            | "decodeRecordingPauseCapability"
+            | "matchRecordingActivity"
             | "decodeRecordingState"
             | "encodeWiFiGrant"
             | "encodeWiFiCredentials"
@@ -466,8 +468,23 @@ impl CodecState {
             )?),
             "decodeRecordingControlNotification" => {
                 let request: RecordingNotification = input(value)?;
+                if matches!(request.action.as_str(), "pause" | "resume") {
+                    // Only the six-byte command result belongs to this operation.
+                    // Both target states keep the same active recording open.
+                    let [active @ (0 | 1), 0, 0, 0, 0, code] = request.bytes.as_slice() else {
+                        return output(&Option::<dto::WebResult>::None);
+                    };
+                    if *code == 0 && *active != 1 {
+                        return Err(invalid("inactive recording transition result"));
+                    }
+                    return output(&dto::decode_recording_control_result_dto(&request.bytes)?);
+                }
                 if !matches!(request.action.as_str(), "start" | "stop") {
                     return Err(invalid("invalid recording control action"));
+                }
+                // Only legacy 18-byte state reports can acknowledge a matching action.
+                if request.bytes.len() == 22 {
+                    return output(&Option::<dto::WebResult>::None);
                 }
                 if request.bytes.len() == 18 {
                     let state = parse_recording_state(&request.bytes)?;
@@ -476,6 +493,26 @@ impl CodecState {
                     }
                 }
                 output(&dto::decode_recording_control_result_dto(&request.bytes)?)
+            }
+            "decodeRecordingPauseCapability" => {
+                output(&recording_pause_capability(&input::<Bytes>(value)?.bytes))
+            }
+            "matchRecordingActivity" => {
+                #[derive(Deserialize)]
+                struct Snapshots {
+                    before: Vec<u8>,
+                    status: Vec<u8>,
+                    after: Vec<u8>,
+                    #[serde(default, rename = "pauseSupported")]
+                    pause_supported: bool,
+                }
+                let frames = input::<Snapshots>(value)?;
+                output(&match_recording_activity_with_capability(
+                    &frames.before,
+                    &frames.status,
+                    &frames.after,
+                    frames.pause_supported,
+                )?)
             }
             "decodeRecordingState" => {
                 let state = parse_recording_state(&input::<Bytes>(value)?.bytes)?;
@@ -1067,6 +1104,8 @@ fn native_status(status: DeviceStatus) -> Value {
     let state = match status.state {
         DeviceState::Idle => "idle",
         DeviceState::Recording => "recording",
+        DeviceState::Paused => "paused",
+        DeviceState::Ota => "ota",
         DeviceState::Syncing => "syncing",
         DeviceState::Uploading => "uploading",
         DeviceState::Charging => "charging",
@@ -1177,6 +1216,7 @@ fn metadata() -> Value {
         CHAR_DEVICE_STATUS,
         CHAR_RECORDING_CONTROL,
         CHAR_RECORDING_STATUS,
+        CHAR_RECORDING_CAPABILITIES,
         CHAR_TIME_SYNC,
         CHAR_DEVICE_COMMAND,
         SERVICE_BOTA_REGULATORY,

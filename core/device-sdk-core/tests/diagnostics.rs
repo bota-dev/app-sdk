@@ -275,3 +275,32 @@ fn unknown_transport_messages_are_ignored_without_leaking_partial_events() {
     assert_eq!(decoder.push(&[0, 0, 0, b'a']).unwrap(), None);
     assert!(decoder.push(&[0x92, 0]).unwrap().unwrap().events.is_empty());
 }
+
+#[test]
+fn nonfatal_reasons_preserve_categories_and_omit_crash_report() {
+    for (code, kind, category, expected) in [
+        (13_u16, 4, "storage", "storage_read_failed"),
+        (14, 4, "storage", "storage_write_failed"),
+        (15, 6, "radio", "radio_init_failed"),
+        (16, 7, "security", "security_check_failed"),
+        (17, 1, "reset", "abnormal_reset"),
+        (18, 4, "storage", "unknown_storage_fault"),
+        (19, 5, "power", "unknown_power_fault"),
+        (20, 6, "radio", "unknown_radio_fault"),
+        (21, 7, "security", "unknown_security_fault"),
+    ] {
+        let mut decoder = DeviceDiagnosticsDecoder::default();
+        let mut metadata = meta(0);
+        metadata[2] = kind;
+        metadata[3..5].copy_from_slice(&code.to_le_bytes());
+        decoder.push(&metadata).unwrap();
+        decoder.push(&signature(0)).unwrap();
+        let mut bytes = detail();
+        bytes[1] = 0;
+        feed_detail(&mut decoder, 0, &bytes);
+        let batch = decoder.push(&[0x92, 1]).unwrap().unwrap();
+        assert_eq!(batch.events[0].event_type, category);
+        assert_eq!(batch.events[0].reason_code, expected);
+        assert!(batch.events[0].report.is_none());
+    }
+}

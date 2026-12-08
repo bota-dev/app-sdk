@@ -1,3 +1,5 @@
+import type { RecordingActivity, RecordingActivityListener } from '../recordingActivity';
+import { timed, type RecordingTiming } from '../managers/recordingTiming';
 import type { NativeConnectedDevice } from '../specs/NativeBotaDeviceSDK';
 import { normalizeConnectedDeviceType } from '../deviceModel';
 import { JsUploadContextExchange } from './encryptedUploadV2';
@@ -35,6 +37,11 @@ export interface JsDeviceControlsOptions {
   readonly resolveBoundDeviceModel?: ResolveBoundDeviceModel;
 }
 
+interface RecordingListener {
+  value: (value: JsGattValue) => void;
+  error: (error: unknown) => void;
+}
+
 interface Observer {
   readonly connection: JsControlConnection;
   readonly context: JsHostContext;
@@ -61,6 +68,13 @@ const PASSIVE_STOPS: Readonly<Record<string, string>> = {
 
 /** BLE integration only. Packet formats and Bota response policy are supplied by Rust. */
 export class JsDeviceControls {
+  private recordingMonitor?: {
+    generation: string;
+    listeners: Set<RecordingListener>;
+    subscription: JsHostSubscription;
+  };
+  private pauseCapability?: { generation: string; supported: boolean };
+  private lastActivity?: { generation: string; value: RecordingActivity };
   private readonly metadata: Record<string, JsValue>;
   private readonly observers = new Map<string, Observer>();
   private readonly operations = new Set<AbortController>();
@@ -89,7 +103,7 @@ export class JsDeviceControls {
   }
 
   /** Run within the executor's direct lease so workflows share the same owner. */
-  execute(operation: string, args: readonly unknown[], context: JsHostContext): Promise<unknown> {
+  execute(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming): Promise<unknown> {
     if (this.ownershipUncertain) return Promise.reject(this.poisonedError);
     if (this.closed) return Promise.reject(controlError('cancelled', operation));
     const controller = new AbortController();
@@ -101,7 +115,7 @@ export class JsDeviceControls {
     const task = this.tail.catch(() => undefined).then(async () => {
       if (this.ownershipUncertain) throw this.poisonedError;
       throwIfAborted(local);
-      return this.perform(operation, args, local);
+      return this.perform(operation, args, local, timing);
     });
     this.tail = task;
     return task.finally(() => {
@@ -157,7 +171,7 @@ export class JsDeviceControls {
     return this.closePromise;
   }
 
-  private async perform(operation: string, args: readonly unknown[], context: JsHostContext): Promise<unknown> {
+  private async perform(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming): Promise<unknown> {
     if (['readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration'].includes(operation)) {
       throw controlError('unsupported_capability', operation);
     }
@@ -198,7 +212,8 @@ export class JsDeviceControls {
       case 'readPublicKey':
         return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_PK_D', connection, context, { length: 64 });
       case 'readAuthNonce':
-        return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context, { length: 16 });
+        return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context,
+          { length: 16 }, args[1] as (() => void) | undefined);
       case 'readIdentity': {
         const serialNumber = await this.decodeRead('decodeText', 'SERVICE_DEVICE_INFO', 'CHAR_SERIAL_NUMBER', connection, context, { required: true });
         const deviceType = await this.decodeRead('decodeText', 'SERVICE_DEVICE_INFO', 'CHAR_MODEL_NUMBER', connection, context, { required: true });
@@ -229,6 +244,11 @@ export class JsDeviceControls {
           timezoneOffsetMinutes: -now.getTimezoneOffset() },
         'SERVICE_BOTA_CONTROL', 'CHAR_TIME_SYNC', connection, context);
       }
+      case 'readRecordingActivity':
+        return this.readActivity(connection, context, args[1] as (() => boolean) | undefined);
+      case 'subscribeToRecordingActivity':
+        return this.watchActivity(connection, context, args[1] as RecordingActivityListener,
+          args[2] as (current: () => boolean) => Promise<RecordingActivity | null>, args[3] as () => boolean);
       case 'readRecordingState':
         return this.decodeRead('decodeRecordingState', 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS', connection, context);
       case 'readFindChallenge':
@@ -264,9 +284,14 @@ export class JsDeviceControls {
             }, this.numberMetadata('findAckTimeoutMs'));
         } finally { command.fill(0); grant.fill(0); }
       }
+      // Reached only through the manager's compound authorization lease.
+      case 'requestPauseRecording':
+      case 'requestResumeRecording':
+        return this.recordingControl(operation === 'requestPauseRecording' ? 'pause' : 'resume', args[1], connection, context,
+          timing, args[2] as (() => void) | undefined);
       case 'requestStartRecording':
       case 'requestStopRecording':
-        return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context);
+        return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context, timing);
       case 'configureSecureWiFi':
       case 'configureWiFi':
         return this.configureWiFi(json(args[1]), json(args[2]), json(args[3]), connection, context);
@@ -341,8 +366,11 @@ export class JsDeviceControls {
   }
 
   private async decodeRead(name: string, service: string, characteristic: string,
-    connection: JsControlConnection, context: JsHostContext, input: Record<string, JsValue> = {}): Promise<JsValue> {
-    const value = await this.step(connection, context, () => this.options.ports.ble.read(this.address(service, characteristic, connection), context));
+    connection: JsControlConnection, context: JsHostContext, input: Record<string, JsValue> = {}, check?: () => void): Promise<JsValue> {
+    const value = await this.step(connection, context, () => {
+      check?.();
+      return this.options.ports.ble.read(this.address(service, characteristic, connection), context);
+    });
     return this.codec(name, { ...input, bytes: publicBytes(value) });
   }
 
@@ -356,9 +384,13 @@ export class JsDeviceControls {
   }
 
   private async writeBytes(value: Uint8Array, service: string, characteristic: string,
-    connection: JsControlConnection, context: JsHostContext): Promise<void> {
+    connection: JsControlConnection, context: JsHostContext, beforeWrite?: () => void, timing?: RecordingTiming): Promise<void> {
     try {
-      await this.step(connection, context, () => this.options.ports.ble.write(this.address(service, characteristic, connection), value, true, context));
+      await this.step(connection, context, () => {
+        beforeWrite?.();
+        const write = () => this.options.ports.ble.write(this.address(service, characteristic, connection), value, true, context);
+        return timed(timing, characteristic === 'CHAR_RECORDING_CONTROL' ? 'opcode_write' : 'grant_write', write);
+      });
     } finally { value.fill(0); }
   }
 
@@ -414,19 +446,34 @@ export class JsDeviceControls {
     }
   }
 
-  private async recordingControl(action: 'start' | 'stop', grant: unknown,
-    connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
+  private async recordingControl(action: 'start' | 'stop' | 'pause' | 'resume', grant: unknown,
+    connection: JsControlConnection, context: JsHostContext, timing?: RecordingTiming, check?: () => void): Promise<JsValue> {
     const encodedGrant = bytes(this.codec('encodeGrant', { grantBlob: json(grant), capacity: this.capacity(connection) }));
     const command = bytes(this.codec('encodeRecordingControlCommand', { action }));
+    const transition = action === 'pause' || action === 'resume';
     try {
       return await this.withResult('SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS', connection, context,
-        value => this.codec('decodeRecordingControlNotification', { bytes: publicBytes(value), action }),
-        async beginResults => {
-          await this.writeBytes(encodedGrant, 'SERVICE_BOTA_CONTROL', 'CHAR_DEVICE_COMMAND', connection, context);
-          if (action === 'stop') await this.delay(this.numberMetadata('recordingStopDelayMs'), context);
-          beginResults();
-          await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context);
-        });
+        value => {
+          const frame = publicBytes(value);
+          const result = this.codec('decodeRecordingControlNotification', { bytes: frame, action });
+          // Rust admits only exact six-byte transition receipts with zero reserved
+          // bytes. Only an active device's explicit grant rejection permits renewal.
+          if (transition && result !== null && frame[0] === 1 && (frame[5] === 0x04 || frame[5] === 0x05)) {
+            return { ...record(result), rejectedGrant: true };
+          }
+          return result;
+        },
+        async (beginResults, dispatched) => {
+          await this.writeBytes(encodedGrant, 'SERVICE_BOTA_CONTROL', 'CHAR_DEVICE_COMMAND', connection, context, check, timing);
+          if (action === 'stop') await timed(timing, 'stop_delay', () => this.delay(this.numberMetadata('recordingStopDelayMs'), context));
+          // Keep the existing Start/Stop admission point. For transitions, accept
+          // receipts only once the binding check passes inside the actual GATT turn.
+          if (!transition) beginResults();
+          await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context, () => {
+            if (transition) { check?.(); beginResults(); }
+            dispatched();
+          }, timing);
+        }, undefined, timing);
     } finally { encodedGrant.fill(0); command.fill(0); }
   }
 
@@ -526,46 +573,188 @@ export class JsDeviceControls {
   }
 
   private async withResult(service: string, characteristic: string, connection: JsControlConnection,
-    context: JsHostContext, decode: (value: JsGattValue) => JsValue | null, command: (beginResults: () => void) => Promise<void>, timeoutMs = this.numberMetadata('operationTimeoutMs')): Promise<JsValue> {
+    context: JsHostContext, decode: (value: JsGattValue) => JsValue | null,
+    command: (beginResults: () => void, dispatched: () => void) => Promise<void>,
+    timeoutMs = this.numberMetadata('operationTimeoutMs'), timing?: RecordingTiming): Promise<JsValue> {
     let accepting = false;
+    const receipt = timing?.receipt();
     let resolve!: (value: JsValue) => void;
     let reject!: (error: unknown) => void;
-    const result = new Promise<JsValue>((yes, no) => { resolve = yes; reject = no; });
+    const result = new Promise<JsValue>((yes, no) => {
+      resolve = yes;
+      reject = receipt ? error => { receipt.failed(error); no(error); } : no;
+    });
     // A synchronous callback may fail before a submitted command has settled.
     void result.catch(() => undefined);
     // Subscribe may synchronously deliver a stale snapshot. Ignore until command starts.
     this.requireOwner(connection, context);
-    const subscription = await this.options.gatt(context, () => this.options.ports.ble.subscribe(this.address(service, characteristic, connection), value => {
+    const onValue = (value: JsGattValue) => {
       if (!accepting) return;
       try {
         this.requireOwner(connection, context);
         const decoded = decode(value);
-        if (decoded !== null) resolve(decoded);
+        if (decoded !== null) {
+          receipt?.received(decoded);
+          resolve(decoded);
+        }
       } catch (error) { reject(error); }
-    }, context, reject));
+    };
+    const subscription = await timed(timing, 'subscribe', () => this.options.gatt(context, () =>
+      this.subscribeControl(service, characteristic, connection, onValue, context, reject)));
     try {
       this.requireOwner(connection, context);
-      await command(() => { accepting = true; });
-      return await waitResult(result, timeoutMs, context);
+      await command(() => { accepting = true; }, () => receipt?.dispatched());
+      return await timed(timing, 'receipt_wait', () => waitResult(result, timeoutMs, context));
+    } catch (error) {
+      receipt?.failed(error);
+      throw error;
     } finally {
       accepting = false;
-      await this.removeSubscription(subscription, context);
+      await timed(timing, 'unsubscribe', () => this.removeSubscription(subscription, context));
+    }
+  }
+
+  // Recording commands, legacy observers and activity observers all use the same CCC.
+  // Give the physical monitor its own lifetime until the last listener leaves.
+  private async subscribeControl(service: string, characteristic: string, connection: JsControlConnection,
+    value: RecordingListener['value'], context: JsHostContext, error: RecordingListener['error']): Promise<JsHostSubscription> {
+    const address = this.address(service, characteristic, connection);
+    const ble = this.options.ports.ble;
+    if (characteristic !== 'CHAR_RECORDING_STATUS') return ble.subscribe(address, value, context, error);
+    const listener = { value, error };
+    let monitor = this.recordingMonitor;
+    if (monitor && monitor.generation !== connection.generation) throw controlError('cancelled', context.operation);
+    if (!monitor) {
+      const listeners = new Set([listener]);
+      const subscription = await ble.subscribe(address, bytes => {
+        for (const target of [...listeners]) target.value(bytes);
+      }, { ...context, signal: new AbortController().signal }, failure => {
+        for (const target of [...listeners]) target.error(failure);
+      });
+      monitor = this.recordingMonitor = { generation: connection.generation, listeners, subscription };
+    } else monitor.listeners.add(listener);
+    const current = monitor;
+    return { remove: async () => {
+      current.listeners.delete(listener);
+      if (current.listeners.size || this.recordingMonitor !== current) return;
+      this.recordingMonitor = undefined;
+      try { await current.subscription.remove(); }
+      catch (failure) { this.recordingMonitor = current; throw failure; }
+    } };
+  }
+
+  private async readActivity(connection: JsControlConnection, context: JsHostContext, allowed = () => true): Promise<RecordingActivity | null> {
+    const read = async (characteristic: string) => publicBytes(await this.step(connection, context,
+      () => this.options.ports.ble.read(this.address('SERVICE_BOTA_CONTROL', characteristic, connection), context)));
+    if (!allowed()) return null;
+    const before = await read('CHAR_RECORDING_STATUS');
+    if (!allowed()) return null;
+    const pauseSupported = before.length === 22 && await this.readPauseCapability(connection, context);
+    if (!allowed()) return null;
+    const status = await read('CHAR_DEVICE_STATUS');
+    if (!allowed()) return null;
+    const after = await read('CHAR_RECORDING_STATUS');
+    if (!allowed()) return null;
+    const next = this.codec('matchRecordingActivity', { before, status, after, pauseSupported }) as RecordingActivity | null;
+    if (!next) return null;
+    const previous = this.lastActivity?.generation === connection.generation ? this.lastActivity.value : null;
+    if (previous && next.recordingUuid === previous.recordingUuid && previous.mediaDurationMs !== null) {
+      if (next.mediaDurationMs === null) return next; // Keep the last measured lower bound.
+      if (next.mediaDurationMs < previous.mediaDurationMs) return null;
+    }
+    this.lastActivity = { generation: connection.generation, value: { ...next } };
+    return next;
+  }
+
+  private async readPauseCapability(connection: JsControlConnection, context: JsHostContext): Promise<boolean> {
+    if (this.pauseCapability?.generation === connection.generation) return this.pauseCapability.supported;
+    const address = this.address('SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CAPABILITIES', connection);
+    let supported: boolean;
+    try {
+      const value = await this.step(connection, context, () => this.options.ports.ble.read(address, context));
+      const decoded = this.codec('decodeRecordingPauseCapability', { bytes: publicBytes(value) });
+      if (typeof decoded !== 'boolean') return false;
+      supported = decoded;
+    } catch (error) {
+      this.requireOwner(connection, context);
+      const failure = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+      if (failure.code !== 'characteristic_not_found' || failure.characteristicUuid !== address.characteristicUuid ||
+          failure.peripheralId !== address.peripheralId) throw error;
+      supported = false;
+    }
+    this.pauseCapability = { generation: connection.generation, supported };
+    return supported;
+  }
+
+  private async watchActivity(connection: JsControlConnection, context: JsHostContext,
+    listener: RecordingActivityListener, refresh: (current: () => boolean) => Promise<RecordingActivity | null>, allowed: () => boolean) {
+    if (!allowed()) return null;
+    // Notifications only invalidate the snapshot. Coalesce bursts and reacquire the
+    // shared GATT lane for both reads. Never publish a delayed notification payload.
+    let owner: Observer | undefined;
+    let reading = false;
+    let dirty = false;
+    const current = () => !!owner && !owner.closing && !this.closed && this.observers.get('activity') === owner;
+    const changed = () => {
+      if (!current() || !allowed()) return;
+      dirty = true;
+      if (reading) return;
+      reading = true;
+      void (async () => {
+        try {
+          while (dirty && current()) {
+            dirty = false;
+            const value = await refresh(current).catch(() => null);
+            if (current() && !dirty && allowed()) listener(value);
+          }
+        } finally { reading = false; }
+      })().catch(() => undefined);
+    };
+    owner = await this.observe('activity', 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS',
+      connection, context, value => {
+        const length = publicBytes(value).length;
+        if (length === 18 || length === 22) changed();
+      }, () => listener(null));
+    try {
+      const initial = await this.readActivity(connection, context, () => current() && allowed());
+      if (!current()) return null;
+      if (!reading && allowed()) listener(initial);
+      const captured = owner;
+      return { remove: () => {
+        captured.closing = true;
+        const removal = this.tail.catch(() => undefined).then(() => this.closeObserver('activity', captured));
+        this.tail = removal;
+        return removal;
+      } };
+    } catch (error) {
+      await this.closeObserver('activity', owner);
+      throw error;
     }
   }
 
   private async startObserver(key: string, service: string, characteristic: string,
     decoder: string, event: string, connection: JsControlConnection, context: JsHostContext): Promise<void> {
+    await this.observe(key, service, characteristic, connection, context, value => {
+      const bytes = publicBytes(value);
+      if (key === 'recording' && bytes.length !== 18 && bytes.length !== 22) return;
+      const decoded = this.codec(decoder, { bytes, timestampMs: Date.now() });
+      if (decoded !== null) this.options.emit(event, decoded);
+    });
+  }
+
+  private async observe(key: string, service: string, characteristic: string,
+    connection: JsControlConnection, context: JsHostContext, deliver: (value: JsGattValue) => void,
+    interrupted?: () => void): Promise<Observer> {
     const prior = this.observers.get(key);
     if (prior) await this.closeObserver(key, prior, context);
     let owner: Observer | null = null;
     let earlyFailure: { error: unknown } | undefined;
     this.requireOwner(connection, context);
-    const subscription = await this.options.gatt(context, () => this.options.ports.ble.subscribe(this.address(service, characteristic, connection), value => {
+    const subscription = await this.options.gatt(context, () => this.subscribeControl(service, characteristic, connection, value => {
       if (!owner || owner.closing || this.closed) return;
       try {
         this.requireOwner(connection, context);
-        const decoded = this.codec(decoder, { bytes: publicBytes(value), timestampMs: Date.now() });
-        if (decoded !== null) this.options.emit(event, decoded);
+        deliver(value);
       } catch { void this.closeObserver(key, owner).catch(() => undefined); }
     }, context, error => {
       if (!owner) { earlyFailure = { error }; return; }
@@ -575,6 +764,7 @@ export class JsDeviceControls {
           this.options.onStatusInterrupted?.(connection.device.id, error);
         }
       }).catch(() => undefined);
+      interrupted?.();
     }));
     owner = { connection, context, subscription, closing: false, cleanup: null, releaseSignal: () => undefined, cleanupFailed: false };
     try {
@@ -585,6 +775,7 @@ export class JsDeviceControls {
       context.signal.addEventListener('abort', () => {
         if (!captured.closing) void this.closeObserver(key, captured).catch(() => undefined);
       }, { once: true });
+      return owner;
     } catch (error) { await this.removeSubscription(subscription, context); throw error; }
   }
 

@@ -520,6 +520,8 @@ pub fn encode_recording_control_command_dto(action: &str) -> Result<Vec<u8>, Dev
     let command = match action {
         "start" => RecordingControlCommand::Start,
         "stop" => RecordingControlCommand::Stop,
+        "pause" => RecordingControlCommand::Pause,
+        "resume" => RecordingControlCommand::Resume,
         _ => return Err(invalid_input("unknown recording control action")),
     };
     Ok(encode_recording_control_command(command).to_vec())

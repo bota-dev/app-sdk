@@ -319,3 +319,48 @@ fn ordinary_recipient_wifi_binds_exact_manifest_before_download_and_eof() {
         assert_eq!(completed.manifest_sha256, digest(&document));
     }
 }
+
+#[test]
+fn ble_prefix_moves_only_to_the_authorized_wifi_successor_and_requires_real_bytes() {
+    use bota_device_sdk_core::{
+        model::{DeviceSerialNumber, RecordingUuid},
+        workflow::EncryptedUploadV2Checkpoint,
+    };
+    for length in [150, 330] {
+        let point = EncryptedUploadV2Checkpoint {
+            device: DeviceSerialNumber::new("EVFXXW67KP").unwrap(),
+            recording: RecordingUuid::from_bytes([2; 16]),
+            recording_generation: 3,
+            upload_session_uuid: [1; 16],
+            owner_revision: 5,
+            transport_session_id: 19,
+            checkpoint_revision: 2,
+            next_ciphertext_offset: length as u64,
+            prefix_sha256: digest(&vec![9; length]),
+            window_packets: 8,
+            data_payload_bytes: 120,
+        };
+        let (mut receiver, lineage) = successor();
+        let mut wrong = point.clone();
+        wrong.recording_generation += 1;
+        assert!(receiver.import_ble_prefix(&wrong, &lineage).is_err());
+        wrong = point.clone();
+        wrong.upload_session_uuid = [4; 16];
+        assert!(receiver.import_ble_prefix(&wrong, &lineage).is_err());
+        let migrated = receiver.import_ble_prefix(&point, &lineage).unwrap();
+        assert_eq!(migrated.manifest_sha256, digest(&[8; 580]));
+        assert!(
+            receiver
+                .resume(
+                    Some(migrated.clone()),
+                    proof(length as u64, &vec![0; length])
+                )
+                .is_err()
+        );
+        let plan = receiver
+            .resume(Some(migrated), proof(length as u64, &vec![9; length]))
+            .unwrap();
+        assert_eq!(plan.offset, length as u64);
+        assert_eq!(plan.download, length != 330);
+    }
+}

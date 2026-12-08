@@ -56,7 +56,8 @@ def main():
             cache = Path(os.environ.get('GRADLE_USER_HOME', str(Path.home() / '.gradle'))) / 'caches/modules-2/files-2.1'
 
             def jar(path):
-                files = sorted(glob.glob(str(cache / path / '*' / '*.jar')))
+                artifact, version = Path(path).parts[-2:]
+                files = sorted(glob.glob(str(cache / path / '*' / f'{artifact}-{version}.jar')))
                 if not files:
                     raise RuntimeError('Missing cached dependency: ' + path)
                 return files[0]
@@ -100,13 +101,19 @@ def main():
                 classes.mkdir()
                 javac = Path(java).with_name('javac')
                 run([javac, '-Werror', '-cp', os.pathsep.join(bridge_cp), '-d', classes,
-                     work / 'codegen/android/java/dev/bota/sdk/reactnative/NativeBotaLocalWifiTransportSpec.java'])
+                     work / 'codegen/android/java/dev/bota/sdk/reactnative/NativeBotaLocalWifiTransportSpec.java',
+                     work / 'codegen/android/java/dev/bota/sdk/reactnative/NativeBotaBleSecuritySpec.java'])
                 bridge_cp.insert(0, str(classes))
                 run([java, '-cp', os.pathsep.join(compiler), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
                      '-no-stdlib', '-no-reflect', '-Werror', '-jvm-target', '17', '-classpath', os.pathsep.join(bridge_cp),
                      '-d', work / 'android-bridge.jar',
                      'frameworks/react-native/native-io/generated/android/BotaLocalWifiTransportModule.kt',
-                     'frameworks/react-native/native-io/android/src/main/java/dev/bota/sdk/reactnative/localwifi/BotaLocalWifiPackage.kt'])
+                     'frameworks/react-native/native-io/generated/android/BleBonding.kt',
+                     'frameworks/react-native/native-io/generated/android/BotaBleSecurityModule.kt',
+                     *sorted((ROOT / 'frameworks/react-native/native-io/android/src/main/java').rglob('*.kt')),
+                     'tools/local-wifi/AndroidBridgeChecks.kt'])
+                run([java, '-cp', os.pathsep.join([str(work / 'android-bridge.jar')] + bridge_cp),
+                     'dev.bota.sdk.reactnative.localwifi.AndroidBridgeChecksKt'])
                 print('Generated RN spec and Android module compile passed against React Android 0.86.3 and API 36')
         for algorithm in ['ec', 'rsa']:
             cert = work / (algorithm + '.pem')

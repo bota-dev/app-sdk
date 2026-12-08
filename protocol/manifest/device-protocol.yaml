@@ -35,6 +35,7 @@ services:
       - { name: CHAR_RECORDING_STATUS, uuid: B07A0002-0003-1000-8000-00805F9B34FB }
       - { name: CHAR_TIME_SYNC, uuid: B07A0002-0004-1000-8000-00805F9B34FB }
       - { name: CHAR_DEVICE_COMMAND, uuid: B07A0002-0005-1000-8000-00805F9B34FB }
+      - { name: CHAR_RECORDING_CAPABILITIES, uuid: B07A0002-0006-1000-8000-00805F9B34FB, introduced: recording-capabilities-v1 }
   - name: SERVICE_BOTA_PROVISIONING
     uuid: B07A0003-0000-1000-8000-00805F9B34FB
     characteristics:
@@ -263,6 +264,8 @@ constantGroups:
     RECORDING_CMD_LOCAL_STOP: 2
     RECORDING_CMD_GRANT_START: 16
     RECORDING_CMD_GRANT_STOP: 17
+    RECORDING_CMD_GRANT_PAUSE: 18
+    RECORDING_CMD_GRANT_RESUME: 19
   recording_results:
     RECORDING_RESULT_SUCCESS: 0
     RECORDING_RESULT_ERROR: 1
@@ -280,6 +283,8 @@ constantGroups:
     DEVICE_STATE_LOW_BATTERY: 5
     DEVICE_STATE_STORAGE_FULL: 6
     DEVICE_STATE_ERROR: 7
+    DEVICE_STATE_PAUSED: 8
+    DEVICE_STATE_OTA: 9
   device_status_flags:
     FLAG_CHARGING: 1
     FLAG_LOW_BATTERY: 2
@@ -289,6 +294,9 @@ constantGroups:
     FLAG_SYNC_ACTIVE: 32
     FLAG_WIFI_NO_INTERNET: 64
     FLAG_SUPPORTS_DIRECT_UPLOAD: 128
+  recording_capabilities:
+    RECORDING_CAPABILITIES_VERSION: 1
+    RECORDING_CAP_PAUSE_RESUME: 1
   lte_status:
     LTE_STATUS_OFF: 0
     LTE_STATUS_SEARCHING: 1
@@ -479,6 +487,15 @@ wordConstantGroups:
     DIAGNOSTIC_REASON_WIRELESS_SUBSYSTEM_FAULT: 10
     DIAGNOSTIC_REASON_FLASH_MMU_FAULT: 11
     DIAGNOSTIC_REASON_LOW_VOLTAGE_RESET: 12
+    DIAGNOSTIC_REASON_STORAGE_READ_FAILED: 13
+    DIAGNOSTIC_REASON_STORAGE_WRITE_FAILED: 14
+    DIAGNOSTIC_REASON_RADIO_INIT_FAILED: 15
+    DIAGNOSTIC_REASON_SECURITY_CHECK_FAILED: 16
+    DIAGNOSTIC_REASON_ABNORMAL_RESET: 17
+    DIAGNOSTIC_REASON_UNKNOWN_STORAGE_FAULT: 18
+    DIAGNOSTIC_REASON_UNKNOWN_POWER_FAULT: 19
+    DIAGNOSTIC_REASON_UNKNOWN_RADIO_FAULT: 20
+    DIAGNOSTIC_REASON_UNKNOWN_SECURITY_FAULT: 21
     DIAGNOSTIC_REASON_UNKNOWN_CPU_EXCEPTION: 255
   diagnostic_breadcrumbs:
     DIAGNOSTIC_BREADCRUMB_BOOT: 1
@@ -822,6 +839,11 @@ layouts:
       - { name: wifi_status, offset: 14, width: 1, encoding: enum_u8, optional: true }
       - { name: battery_mv, offset: 15, width: 2, encoding: u16_le, optional: true }
       - { name: modem_info, offset: 17, width: 0, encoding: utf8_tail, optional: true }
+  RECORDING_CAPABILITIES:
+    minimumLength: 2
+    fields:
+      - { name: version, offset: 0, width: 1, encoding: u8 }
+      - { name: flags, offset: 1, width: 1, encoding: bitmask_u8 }
   STORAGE_INFO:
     minimumLength: 12
     fields:

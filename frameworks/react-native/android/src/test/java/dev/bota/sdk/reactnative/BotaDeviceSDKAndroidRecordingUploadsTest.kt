@@ -105,6 +105,12 @@ class BotaDeviceSDKAndroidRecordingUploadsTest {
         // This metadata test injects the directory barrier so it also runs on
         // Windows; separate durability tests exercise the real POSIX barrier.
         val journal = fixture.journal("pending").replace(fixture.recordingFile.path, fixture.recordingFile.path.replace("\\", "\\\\"))
+        val pending = JSONArray(journal)
+        pending.getJSONObject(0).put("localPath", "").put("transferPending", true)
+        uploads.saveQueue(pending.toString())
+        assertTrue(JSONArray(uploads.loadQueue()).getJSONObject(0).getBoolean("transferPending"))
+        pending.getJSONObject(0).put("transferPending", 1)
+        assertTrue(runCatching { uploads.saveQueue(pending.toString()) }.isFailure)
         uploads.saveQueue(journal.replace("\"status\":\"pending\"", "\"status\":\"pending\",\"completionPending\":true"))
         val stored = JSONArray(uploads.loadQueue()).getJSONObject(0)
         assertTrue(stored.getBoolean("completionPending"))

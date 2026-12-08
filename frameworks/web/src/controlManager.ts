@@ -215,6 +215,10 @@ export class ControlManager {
           || resultReceived
           || !isCharacteristic(notification, RECORDING_STATUS_CHARACTERISTIC)
         ) return
+        // Extended reports carry no command result. Older firmware can
+        // acknowledge with an 18-byte state matching the pending direction.
+        const bytes = notification.value
+        if (bytes.length === 22 || (bytes.length === 18 && bytes[0] !== (action === 'start' ? 1 : 0))) return
         try {
           const decoded = publicControlResult(
             this.core.decodeRecordingControlResult(notification.value),
