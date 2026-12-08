@@ -42,6 +42,7 @@ function fixture(overrides = {}, scope = {}, gatt = (_context, body) => body()) 
       case 'decodeFindStatus': return input.bytes[0] === 1 ? null : { active: false, success: true, requestId: input.requestId, remainingMs: 0 };
       case 'decodeText': return input.bytes[0] === 255 ? 'OTHER-DEVICE' : device.serialNumber;
       case 'decodeDeviceStatus': return { batteryLevel: 91, timestamp: input.timestampMs };
+      case 'decodeRecordingPauseCapability': return false;
       case 'decodeProvisioningState': return true;
       case 'decodeHex': return input.length === 64 ? 'rust-public-key' : 'rust-nonce';
       case 'decodeConnectionSettings': return { streamingEnabled: false };
@@ -125,7 +126,9 @@ test('passive callbacks are fenced and joined on logout with no active direct op
 
 test('public metadata reads go through the Rust bridge after physical serial verification', async () => {
   const f = fixture();
-  assert.deepEqual(await f.controls.execute('readStatus', [], f.context), { batteryLevel: 91, timestamp: f.codecCalls.at(-1).input.timestampMs });
+  const status = await f.controls.execute('readStatus', [], f.context);
+  const decoding = f.codecCalls.find(call => call.name === 'decodeDeviceStatus');
+  assert.deepEqual(status, { batteryLevel: 91, timestamp: decoding.input.timestampMs });
   assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [['read', 'SERIAL_NUMBER'], ['read', 'DEVICE_STATUS']]);
   assert.equal(f.calls[0][2], device.id);
   assert.equal(await f.controls.execute('isProvisioned', [device], f.context), true);
