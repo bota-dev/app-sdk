@@ -420,6 +420,15 @@ fn reason(value: u16) -> &'static str {
         DIAGNOSTIC_REASON_WIRELESS_SUBSYSTEM_FAULT => "wireless_subsystem_fault",
         DIAGNOSTIC_REASON_FLASH_MMU_FAULT => "flash_mmu_fault",
         DIAGNOSTIC_REASON_LOW_VOLTAGE_RESET => "low_voltage_reset",
+        DIAGNOSTIC_REASON_STORAGE_READ_FAILED => "storage_read_failed",
+        DIAGNOSTIC_REASON_STORAGE_WRITE_FAILED => "storage_write_failed",
+        DIAGNOSTIC_REASON_RADIO_INIT_FAILED => "radio_init_failed",
+        DIAGNOSTIC_REASON_SECURITY_CHECK_FAILED => "security_check_failed",
+        DIAGNOSTIC_REASON_ABNORMAL_RESET => "abnormal_reset",
+        DIAGNOSTIC_REASON_UNKNOWN_STORAGE_FAULT => "unknown_storage_fault",
+        DIAGNOSTIC_REASON_UNKNOWN_POWER_FAULT => "unknown_power_fault",
+        DIAGNOSTIC_REASON_UNKNOWN_RADIO_FAULT => "unknown_radio_fault",
+        DIAGNOSTIC_REASON_UNKNOWN_SECURITY_FAULT => "unknown_security_fault",
         _ => "unknown_cpu_exception",
     }
 }

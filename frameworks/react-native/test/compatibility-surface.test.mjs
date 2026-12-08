@@ -28,6 +28,12 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   // Keep the historical source inventory immutable; enumerate the current
   // facade's supported additions separately.
   const additions = structuredClone(maintenance.additions);
+  const faultReasons = additions.exports.find(entry => entry.name === 'DeviceDiagnosticReasonCode');
+  for (const reason of [
+    'storage_read_failed', 'storage_write_failed', 'radio_init_failed',
+    'security_check_failed', 'abnormal_reset', 'unknown_storage_fault',
+    'unknown_power_fault', 'unknown_radio_fault', 'unknown_security_fault',
+  ]) faultReasons.declaredType += ` | "${reason}"`;
   additions.members.DeviceManager.push({ name: 'pauseAutoReconnect', optional: false,
     readonly: false, declarationKinds: ['MethodDeclaration'], type: '() => Promise<void>' });
   for (const [name, type] of [
