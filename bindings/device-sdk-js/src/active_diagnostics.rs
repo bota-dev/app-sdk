@@ -1,5 +1,5 @@
 use crate::{
-    codecs::{input, output},
+    codecs::{input, output, public_output},
     engine::invalid,
 };
 use bota_device_sdk_core::{
@@ -52,7 +52,11 @@ impl Codec {
                 if *id != tx {
                     return Err(invalid("stale diagnostic transaction"));
                 }
-                output(&reply.push(*op, tx, &bytes)?)
+                let value = reply.push(*op, tx, &bytes)?.unwrap_or(Value::Null);
+                if !safe_numbers(&value) {
+                    return Err(invalid("unsafe diagnostics number"));
+                }
+                public_output(value)
             }
             Request::End { tx } => {
                 if self.pending.as_ref().is_some_and(|(_, id, _)| *id == tx) {
@@ -61,5 +65,16 @@ impl Codec {
                 output(&Value::Null)
             }
         }
+    }
+}
+
+fn safe_numbers(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .is_some_and(|v| v.abs() <= 9_007_199_254_740_991.0),
+        Value::Array(items) => items.iter().all(safe_numbers),
+        Value::Object(fields) => fields.values().all(safe_numbers),
+        _ => true,
     }
 }
