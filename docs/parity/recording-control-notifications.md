@@ -82,7 +82,7 @@ Start and Stop and return unsupported for these new controls.
 
 | Requirement | Local checks | Device acceptance |
 | --- | --- | --- |
-| Protect older devices | The manager refuses a missing capability, 18-byte reads and adapters without a compound lease. Start and Stop retain legacy acknowledgments. | Confirm bit 7 of status flags is free on each firmware line before advertising support. Exercise old clients and devices. |
+| Protect older devices | The manager refuses a missing capability, 18-byte reads and adapters without a compound lease. Start and Stop retain legacy acknowledgments. | Exercise direct-only, pause-only and combined firmware. Read v1 flag bit 0 on `B07A0002/0006` before enabling Pause or Resume. |
 | Preserve the current session | Generated runtime tests check the ordinary 171-byte grant write, one-byte command, fresh nonce, source recheck and frozen pause duration. | Invalidate both pending nonces and admitted grants when Stop replaces the session. Race physical controls, disconnect and rebind against a delayed grant. |
 | Confirm a real transition | The runtime ignores snapshots for acknowledgment, preserves explicit rejection and requires matching readback. A lost result cannot trigger an automatic resend. | Capture 30 seconds, pause for 10, resume for 20 and stop. Verify one playable recording of about 50 seconds. Separately exercise Stop while paused and lost notifications. |
 
@@ -95,8 +95,8 @@ remain separate.
 
 One successful Pause or Resume checks activity before authorization, before the
 write and after the result. The 22-byte path makes nine status reads. The
-23-byte path makes three, plus one device-status read if the connection has
-yet to report its pause capability. These counts exclude nonce reads, writes
+23-byte path makes three. Both paths additionally read `RECORDING_CAPABILITIES`
+on first use per physical connection. These counts exclude nonce reads, writes
 and independent observer refreshes.
 
 Track the 23-byte rollout against the [firmware contract](../../FIRMWARE_PROTOCOL.md#atomic-recording-snapshot-23-bytes-unreleased).

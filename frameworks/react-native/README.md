@@ -37,7 +37,7 @@ await watch?.remove()
 
 There is one activity observer per connection. Subscribing replaces it and
 reads the initial snapshot. Legacy recording observers and Start/Stop share
-the underlying monitor. A six-byte command result never changes the activity
+the underlying monitor. The SDK reads the optional recording capability on first use per physical connection. A six-byte command result never changes the activity
 display. An 18-, 22- or 23-byte snapshot notification triggers a fresh session check.
 With the atomic 23-byte format, each check uses one recording read after the SDK
 has learned the manual-control capability for this connection. Older devices
