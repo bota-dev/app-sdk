@@ -24,8 +24,9 @@ from the existing status characteristics. Pass the exact connected handle
 returned by the manager. A result contains `state` (idle, recording or
 paused), `recordingUuid` (32 lowercase hex digits, null when idle),
 `mediaDurationMs` (unsigned milliseconds or null for an 18-byte read) and
-`pauseSupported`. Only offer Pause or Resume when the matching active
-session advertises support and has a full 22- or 23-byte snapshot. Keep Stop
+`pauseSupported`. The flag requires a current 22- or 23-byte snapshot,
+explicit firmware support and enough write capacity for the 171-byte grant.
+Only offer Pause or Resume for the matching active session. Keep Stop
 available while paused, including on devices that only report pause.
 
 ```ts
@@ -41,8 +42,11 @@ the underlying monitor. The SDK reads the optional recording capability on first
 display. An 18-, 22- or 23-byte snapshot notification triggers a fresh session check.
 With the atomic 23-byte format, each check uses one recording read after the SDK
 has learned the manual-control capability for this connection. Older devices
-use two recording reads around a device-status read. Low-MTU links can send
-a short notification and still return the full snapshot on read. The synchronous `canRefresh` gate can suspend notification
+use two recording reads around a device-status read. Recording queries,
+subscriptions and controls share one format selection per physical connection.
+On selectable BES firmware, the SDK writes `03 01` to settings at MTU ≥25
+and reads back the choice. At MTU 25 a 22-byte hint triggers a 23-byte read.
+At MTU 23 or 24 the link uses legacy reads. The synchronous `canRefresh` gate can suspend notification
 reads during exclusive work. Refresh explicitly afterwards.
 
 Discard stale results on a link, binding or account change. Reconnect with a

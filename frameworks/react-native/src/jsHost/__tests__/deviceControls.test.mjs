@@ -37,7 +37,8 @@ function fixture(overrides = {}, scope = {}, gatt = (_context, body) => body()) 
   const core = { codec(name, input) {
     codecCalls.push({ name, input });
     switch (name) {
-      case 'protocolMetadata': return { ...metadata, ...overrides };
+      case 'protocolMetadata': return { ...metadata, RECORDING_FORMAT_MIN_MTU: 25, RECORDING_GRANT_LENGTH: 171, ...overrides };
+      case 'decodeRecordingFormat': return 'legacy';
       case 'decodeFindCapabilities': return { supported: input.bytes[0] !== 9 };
       case 'decodeFindStatus': return input.bytes[0] === 1 ? null : { active: false, success: true, requestId: input.requestId, remainingMs: 0 };
       case 'decodeText': return input.bytes[0] === 255 ? 'OTHER-DEVICE' : device.serialNumber;
@@ -270,11 +271,13 @@ test('logs use Rust decoder state, subscribe before start, and stop before remov
   await f.controls.close();
 });
 
-test('result timeout removes the captured subscription and keeps Rust rejection details', async () => {
+test('result timeout removes the subscription, fences the old link and preserves rejection details on reconnect', async () => {
   const f = fixture({ operationTimeoutMs: 25 });
   f.ble.write = async address => { f.calls.push(['write', address.characteristicUuid]); };
   await assert.rejects(f.controls.execute('requestStartRecording', [device, 'grant'], f.context), { code: 'timeout' });
   assert.equal(f.calls.filter(call => call[0] === 'remove').length, 1);
+  await assert.rejects(f.controls.execute('requestStartRecording', [device, 'grant'], f.context), { code: 'unconfirmed_transition' });
+  f.setConnection({ device, generation: 'reconnected' });
   f.ble.write = async address => {
     if (address.characteristicUuid === 'RECORDING_CONTROL') f.subscribers.get('RECORDING_STATUS')(Uint8Array.of(9));
   };

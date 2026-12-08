@@ -323,6 +323,7 @@ impl CodecState {
             | "matchRecordingActivity"
             | "decodeAtomicRecordingActivity"
             | "decodeRecordingPauseCapability"
+            | "decodeRecordingFormat"
             | "decodeRecordingState"
             | "encodeWiFiGrant"
             | "encodeWiFiCredentials"
@@ -498,6 +499,7 @@ impl CodecState {
             "decodeRecordingPauseCapability" => {
                 output(&recording_pause_capability(&input::<Bytes>(value)?.bytes))
             }
+            "decodeRecordingFormat" => output(&recording_format(&input::<Bytes>(value)?.bytes)),
             "decodeAtomicRecordingActivity" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -1214,6 +1216,8 @@ fn metadata() -> Value {
         "operationTimeoutMs":30000,"contextTimeoutMs":30000,"contextPollIntervalMs":150,"protocolRevision":wire::PROTOCOL_REVISION,"firmwareRecoveryTimeoutMs":bota_device_sdk_core::workflow::RECONNECT_TIMEOUT_MS,"mtuObservationAttempts":crate::host_policy::BLE_MTU_OBSERVATION_ATTEMPTS,"mtuObservationDelayMs":crate::host_policy::BLE_MTU_OBSERVATION_DELAY_MS});
     macro_rules! constants { ($($name:ident),* $(,)?) => { $(result[stringify!($name)]=object!(wire::$name);)* }; }
     constants!(
+        RECORDING_FORMAT_MIN_MTU,
+        RECORDING_GRANT_LENGTH,
         DEFAULT_MTU,
         MAX_MTU,
         SERVICE_DEVICE_INFO,
@@ -1302,6 +1306,7 @@ fn metadata() -> Value {
         SERVICE_BOTA_IDENTITY,
         CHAR_BOTA_SERIAL_NUMBER
     );
+    result["recordingAtomicSelection"] = object!(recording_format_selection(true));
     result
 }
 

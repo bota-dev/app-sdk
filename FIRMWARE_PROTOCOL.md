@@ -246,7 +246,8 @@ Scan starts with `01` on `0006/0004`. Ordinary connection status values remain
 | 7 | Streaming enabled | Boolean byte |
 | 8 | Streaming flush interval | Seconds; encoder caps at 128 |
 | 9 | Heartbeat mask | Bit7 explicit, bit0 WiFi, bit1 cellular |
-| 10..11 | Unset extension bytes | Current shared settings encoder writes zero |
+| 10 | Reserved on BES1700 | The SDK writes zero |
+| 11 | Recording format on READ | Bit0 advertises selection, bit1 is the current connection's selection. Ordinary settings writes send zero here. |
 
 Idle timeout 0 is immediate, 1..254 means 10..2540 seconds, and 255 means
 always on. A positive input below ten seconds encodes as 1. Without heartbeat
@@ -794,7 +795,7 @@ matching 18-byte legacy acknowledgment for Start or Stop only. Avoid
 interleaving unrelated snapshots ahead of a result. A command result never
 supplies a session UUID or elapsed time.
 
-Firmware using the 22-byte format exposes a coherent read, including ATT Read
+Earlier firmware using the fixed 22-byte format exposes a coherent read, including ATT Read
 Blob at nonzero offsets. Latch one snapshot for the sequence. At negotiated
 ATT MTU 25 or higher, notify the full 22 bytes. At MTU 23 or 24, notify the
 18-byte prefix and let the host read the full value. Never send 19–21 bytes.
@@ -853,20 +854,47 @@ connection, including one to the same device, obtains its own capability.
 Each subsequent checkpoint needs one fresh recording READ. A device can publish
 the atomic format with manual control disabled.
 
-Keep the six-byte result first. A later snapshot notification is a refresh hint.
-An atomic-format link can notify the full 23 bytes at ATT MTU 26 or greater.
-It can also use the existing 22-byte hint at MTU 25 or greater, or the 18-byte
-hint at MTU 23 or greater. Always read the complete value after a hint.
-Read Blob offsets must serve one latched observation even if recording changes
-between fragments.
+#### Recording format selection on BES1700
 
-Roll out the SDK reader first. Controlled firmware/App pairs may enable the
-23-byte format together. Older activity readers accept exactly 18 or 22 bytes.
-Mixed-client firmware must default to the legacy layout until the current
-client has explicitly selected the atomic profile. This revision defines the
-read layout; it allocates no selector command. Keep the legacy default on
-mixed fleets until a selection mechanism is agreed and implemented. Pairing,
-MTU and subscription alone do not identify a compatible client.
+Start every physical connection in legacy format. In a complete 12-byte v2
+`DEVICE_SETTINGS` READ, byte 11 is `00` for firmware without selection,
+`01` for selectable legacy, or `03` for selected atomic format. Bit1 requires
+bit0. Reserve all other bits and ignore them when reading. A valid v1 packet
+or confirmed absence of the settings characteristic uses the legacy reader.
+A malformed v2 value, permission failure or timeout cannot establish support.
+
+On a provisioned, protected connection with actual ATT MTU ≥25, the SDK
+selects on first recording use. Read settings, then on `01` write exactly
+`03 01` with response to `DEVICE_SETTINGS` (PROVISIONING `0003/0006`).
+Read settings again on the same connection. `03` enables atomic reads.
+`01` retains legacy for this connection. Writing `03 00` restores legacy.
+Both selections are idempotent. The independent CONTROL characteristic
+`0002/0006` advertises manual recording commands.
+
+The BES public stack may acknowledge a write before dispatching its business
+callback. Serialize each selector with subsequent settings reads. Return `03`
+only after the recording service can serve 23 bytes. A read returning `01`
+must observe the final disposition of every preceding write. Ignore invalid
+values, malformed selection frames and enable requests below MTU 25. Dispatch
+the selector only for exactly two bytes starting with `03`. Keep the choice
+in the connection context. Overlay byte 11 on reads and exclude it from
+persistent settings, including after ordinary configuration writes.
+
+| Actual ATT MTU | Unselected READ / notification | Selected READ / notification |
+| --- | --- | --- |
+| 23 | 18 / 18 | Unavailable |
+| 24 | 22 / 18 | Unavailable |
+| 25 | 22 / 22 | 23 / 22 |
+| ≥26 | 22 / 22 | 23 / 23 |
+
+Each BES read in this table fits one response without a Read Blob terminator.
+An activity notification requests a fresh READ. On a short READ after verified
+selection, check settings once. If it reports `01`, discard those bytes and
+take a fresh legacy observation. A contradictory or missing confirmation
+leaves the format uncertain until reconnect. A write whose ATT completion
+cannot be established also requires a fresh connection. Disconnect releases
+the selection. A recording active across disconnect retains its UUID and
+media clock, including a frozen clock while paused.
 
 ### Manual BLE Pause and Resume
 
@@ -878,6 +906,10 @@ session checks, six-byte results and coherent 22- or 23-byte recording reads wor
 Otherwise return `01 00` or omit the characteristic. Readers ignore other flag
 bits and appended flag bytes. Unknown versions and short values grant no controls.
 A successful v1 read or confirmed absence is stable for that physical connection.
+A generated RN client enables manual controls only when the link can also
+write the complete 171-byte grant (ATT MTU ≥174). It can display a verified
+pause below that threshold. A lost command receipt on an issued write
+requires a fresh connection before another recording command can use a receipt.
 A reconnect discovers capabilities again. Keep `DEVICE_STATUS[8] & 0x80`
 exclusively for device-direct batch upload; status reports cannot grant recording controls.
 Old firmware keeps its existing Start and Stop behavior. Clients can still
