@@ -626,18 +626,51 @@ read ID. The shared report decoder ignores ACK/capability frames instead of
 treating them as report completion. See the [complete detail and ABI contract](docs/parity/diagnostics-codec.md)
 and [native integration](docs/parity/native-diagnostics.md).
 
+### Nonfatal fault reasons (unreleased)
+
+[DES-003](https://app.notion.com/p/DES-003-Heartbeat-3defb1290ea080f692e8ca5f307b9ab9)
+uses the existing type and u16LE reason fields. This additive mapping keeps
+META, SIGNATURE and the 176-byte V1 DETAIL layout unchanged:
+
+| Reason | Code | Event type |
+| --- | --- | --- |
+| `storage_read_failed` | 13 | storage |
+| `storage_write_failed` | 14 | storage |
+| `radio_init_failed` | 15 | radio |
+| `security_check_failed` | 16 | security |
+| `abnormal_reset` | 17 | reset |
+| `unknown_storage_fault` | 18 | storage |
+| `unknown_power_fault` | 19 | power |
+| `unknown_radio_fault` | 20 | radio |
+| `unknown_security_fault` | 21 | security |
+
+Codes 1–12 and 255 retain their previous meanings. A supported reason does not
+establish that a particular board collects it. Nonfatal events omit the crash
+report. Runtime mask bit 1 admits `task_stack_remaining_bytes` only when measured
+for the named task; allocated stack size is not a remaining-space measurement.
+`fault_address`, `access_type` and breadcrumb `arg1` have no V1 wire position.
+
+Firmware may retain an acknowledged event locally. Legacy LIST still returns
+only pending events, and ACK still requires exact durable backend acceptance.
+Reading or exporting local history must never generate ACK.
+
 ### User-initiated diagnostics (DES-005, candidate)
 
-The React Native runtime supports a separate request and indication pair in the
-diagnostics service. The candidate service is `B07A0007-0000-1000-8000-00805F9B34FB`,
-with `0003` for requests and `0004` for responses in the second UUID group.
-The host checks both properties before subscribing and writing. A board without
-the pair can still provide previously authorized basic status. Device fault
-delivery and cloud acknowledgement keep their existing ownership.
+The React Native runtime implements the candidate
+[DES-005](https://app.notion.com/p/DES-005-42ffb1290ea081d8b6a4f3375c425a2c)
+request and indication pair in the diagnostics service. The candidate service
+is `B07A0007-0000-1000-8000-00805F9B34FB`, with `0003` for requests and
+`0004` for responses in the second UUID group. The host checks both properties
+before subscribing and writing. A board without the pair can still provide
+previously authorized basic status.
 
-The [active diagnostics contract and qualification checklist](docs/parity/active-diagnostics.md)
-describe framing, authorization, operation payloads, report privacy and rollout.
-
+Active sessions require diagnostic authorization independent of recording, Find
+and reset credentials. Reading or exporting a report leaves fault acknowledgement
+to the existing delivery flow. Production UUIDs and the proof format still
+require confirmation. The [active diagnostics contract and qualification checklist](docs/parity/active-diagnostics.md)
+covers framing, report generation and App rollout. The
+[firmware completion checklist](https://github.com/bota-dev/firmware/blob/main/docs/device-active-diagnostics.md)
+tracks GATT registration, DSNP mapping, self-test adapters and Note/Pin validation.
 
 ## Firmware Upload
 
