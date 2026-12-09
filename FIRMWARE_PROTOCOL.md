@@ -369,6 +369,11 @@ the device admitted work, not that cloud verification or cleanup finished.
 Canonical encrypted storage keeps audio ciphertext and authenticated manifests
 unchanged through the SDK. It is independent of legacy plaintext and P10 relay.
 
+The environment byte in upload-context challenges/results, audio authorization
+and completion receipts is `DEV=0`, `PROD=1`, `GAMMA=2`, matching BOTATOK1
+and Highlight. Use the matching backend and device implementation. The
+separate Find binding confirmation retains its existing encoding.
+
 | STORAGE characteristic | Suffix | Use |
 | --- | --- | --- |
 | CAPABILITIES_V2 | `0006` | Fresh 24-byte capability read |
