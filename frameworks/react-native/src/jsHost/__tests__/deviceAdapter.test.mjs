@@ -33,7 +33,7 @@ function fixture(options = {}) {
       async connect(id) { calls.push(['connect', id]); }, async discoverServices(id) { calls.push(['discover', id]); },
       async disconnect(id) { calls.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) { calls.push(['read', address]); const value = values.get(address.characteristicUuid);
-        if (!value && address.characteristicUuid === metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT) {
+        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES].includes(address.characteristicUuid)) {
           throw Object.assign(new Error('Optional extension is absent'), { code: 'characteristic_not_found', ...address });
         }
         if (!value) throw new Error(`No fixture for ${address.characteristicUuid}`); return Uint8Array.from(value); },
@@ -2325,11 +2325,8 @@ const okReceipt = Buffer.from([1, 0, 0, 0, 0, 0]);
 async function transitionFixture(t, mtu, bleDiagnostics) {
   const f = await activityFixture(t, mtu, bleDiagnostics);
   f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 7));
-  const report = (state, duration, size) => {
-    const value = f.report(state, duration, size);
-    f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0x81;
-    return value;
-  };
+  f.values.set(f.metadata.CHAR_RECORDING_CAPABILITIES, Uint8Array.of(1, 1));
+  const report = f.report;
   report(1);
   const write = f.ports.ble.write;
   const onControl = notify => {
@@ -2380,12 +2377,50 @@ test('manual Pause and Resume use fresh grants, exact one-byte writes and verifi
   await watch.remove();
 });
 
-test('manual transitions refuse missing capability, short snapshots, wrong source, stale handles and absent nonce', async t => {
+test('pause admission uses only the connection-scoped recording capability', async t => {
+  const f = await transitionFixture(t);
+  const cap = f.metadata.CHAR_RECORDING_CAPABILITIES;
+  assert.equal(cap.toUpperCase(), 'B07A0002-0006-1000-8000-00805F9B34FB');
+  let device = f.device;
+  for (const [direct, value, supported] of [
+    [0, null, false], [0x80, null, false], [0x90, [1, 0], false],
+    [0, [1, 1], true], [0x80, [1, 1], true], [0x80, [2, 1], false], [0, [1], false],
+  ]) {
+    f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = direct;
+    if (value) f.values.set(cap, Uint8Array.from(value));
+    else f.values.delete(cap);
+    const activity = await f.manager.getRecordingActivity(device);
+    assert.equal(activity.pauseSupported, supported);
+    if (!supported) {
+      const denied = await f.manager.requestPauseRecording(device, liveUuid, async () => assert.fail('unexpected grant'));
+      assert.equal(denied.error, 'unsupported_capability');
+      assert.deepEqual(writesBeyondTimeSync(f), []);
+    }
+    await f.manager.disconnect(device);
+    device = await f.connect();
+  }
+});
+
+test('a temporary capability read failure is retried on the same physical connection', async t => {
+  const f = await transitionFixture(t);
+  const read = f.ports.ble.read;
+  let attempts = 0;
+  f.ports.ble.read = (address, ...args) => {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CAPABILITIES && ++attempts === 1) {
+      throw new Error('temporary read error');
+    }
+    return read(address, ...args);
+  };
+  await assert.rejects(f.manager.getRecordingActivity(f.device));
+  assert.equal((await f.manager.getRecordingActivity(f.device)).pauseSupported, true);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).pauseSupported, true);
+  assert.equal(attempts, 2);
+});
+
+test('manual transitions refuse short snapshots, wrong source, stale handles and absent nonce', async t => {
   const f = await transitionFixture(t);
   let fetched = 0;
   const grant = async () => { fetched++; return grant64; };
-  f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0x7f;
-  assert.equal((await f.pause(grant)).error, 'unsupported_capability');
   f.report(1, 0, 18);
   assert.equal((await f.pause(grant)).error, 'unsupported_capability');
   f.report(1);
@@ -2399,12 +2434,11 @@ test('manual transitions refuse missing capability, short snapshots, wrong sourc
   assert.deepEqual(writesBeyondTimeSync(f), []);
 });
 
-test('manual transitions recheck the session, capability and paused clock after fetching the grant', async t => {
+test('manual transitions recheck the session and paused clock after fetching the grant', async t => {
   const f = await transitionFixture(t);
   for (const change of [
     () => { f.report(1)[17] ^= 1; },
     () => f.report(8),
-    () => { f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0; },
   ]) {
     f.report(1);
     assert.equal((await f.pause(async () => { change(); return grant64; })).success, false);
@@ -2654,15 +2688,14 @@ test('manual transitions fail closed if the binding guard returns a promise', as
   assert.deepEqual(writesBeyondTimeSync(f), []);
 });
 
-test('manual retries recheck binding, capability, source, UUID and clock before reading a second nonce', async t => {
-  for (const change of ['binding', 'capability', 'source', 'uuid', 'duration', 'legacy']) {
+test('manual retries recheck binding, source, UUID and clock before reading a second nonce', async t => {
+  for (const change of ['binding', 'source', 'uuid', 'duration', 'legacy']) {
     const f = await transitionFixture(t);
     f.report(8);
     let current = true;
     f.onControl(notify => {
       rotateNonce(f);
       if (change === 'binding') current = false;
-      if (change === 'capability') f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0;
       if (change === 'source') f.report(1);
       if (change === 'uuid') f.report(8)[17] ^= 1;
       if (change === 'duration') f.report(8, 1400);
@@ -2793,11 +2826,11 @@ test('manual retry retires the original timer and ignores its old notification c
   assert.equal((await pending).success, true);
 });
 
-test('manual transition success requires the requested state, UUID, capability and monotone duration after the receipt', async t => {
+test('manual transition success requires the requested state, UUID and monotone duration after the receipt', async t => {
   const f = await transitionFixture(t);
   for (const change of [
     () => f.report(1), () => { f.report(8)[17] ^= 1; }, () => f.report(8, 1200),
-    () => f.report(8, 0, 18), () => { f.report(8); f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = 0; },
+    () => f.report(8, 0, 18),
   ]) {
     f.report(1);
     f.onControl(notify => { change(); notify(okReceipt); });

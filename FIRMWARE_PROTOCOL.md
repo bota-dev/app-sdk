@@ -161,7 +161,7 @@ Characteristic shorthand `xxxx/yyyy` expands to
 | Device Information | Standard `180A` | Manufacturer `2A29`, model `2A24`, serial `2A25`, hardware `2A27`, firmware `2A26` |
 | Battery | Standard `180F` / `2A19` | Battery level |
 | AUDIO | `0001` | Data `0001`, codec `0002`, control `0003`; allocation alone does not enable a recording relay |
-| CONTROL | `0002` | Device status `0001`, recording control `0002`, recording status `0003`, time sync `0004`, device command `0005` |
+| CONTROL | `0002` | Device status `0001`, recording control `0002`, recording status `0003`, time sync `0004`, device command `0005`, optional recording capabilities `0006` |
 | PROVISIONING | `0003` | Pairing state `0001`, plaintext Token `0002` (compatibility mode), API endpoint `0003`, WiFi config `0004`, result `0005`, settings `0006` |
 | STORAGE | `0004` | Storage info `0001`, legacy list `0002`, legacy transfer `0003`, legacy control `0004`, legacy status `0005`; v2 allocation `0006` through `000C` below |
 | AUTH | `0005` | Device public key `0001`, nonce `0002`, historical backend public key `0003`, device certificate `0004`, link security `0005` |
@@ -268,7 +268,7 @@ See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 | 2 | Device state | u8 |
 | 3 | Pending recordings | u8 |
 | 4..7 | Last time sync | Unix seconds u32LE |
-| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active in bits0..5. Bit6 carries WiFi no-Internet evidence only with bit3 set and connected WiFi status at byte14. Bit7 (`0x80`) advertises [manual Pause and Resume](#manual-ble-pause-and-resume). |
+| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active in bits0..5. Bit6 carries WiFi no-Internet evidence only with bit3 set and connected WiFi status at byte14. Bit7 (`0x80`) advertises support for device-direct batch upload. |
 | 9..10 | Total storage | u16LE MB |
 | 11..12 | Used storage | u16LE MB |
 | 13 | LTE signal quality | u8; 99/255 mean unknown |
@@ -749,6 +749,7 @@ UUIDs below are complete: replace `xxxx` in
 | `B07A0002 / 0002` RECORDING_CONTROL | App → device: one byte in hex after ordinary recording grant admission. Start `10`, Stop `11`, optional Pause `12` or Resume `13` |
 | `B07A0002 / 0003` RECORDING_STATUS | Device → App: read/notify activity snapshot or result notification |
 | `B07A0002 / 0005` DEVICE_COMMAND | App → device, decoded recording grant bytes |
+| `B07A0002 / 0006` RECORDING_CAPABILITIES | Optional device → App read for [manual Pause/Resume](#manual-ble-pause-and-resume) |
 | `B07A0005 / 0002` AUTH_NONCE | Device → App, fresh 16-byte nonce |
 | `B07A0004 / 0006` CAPABILITIES_V2 | Read existing 24-byte transfer capability document and enforce resource ceilings |
 | `B07A0004 / 0007` SIGNED_BLOB_V2 | App → device signed opaque bundle transport; receive result through the existing characteristic mechanism |
@@ -829,9 +830,16 @@ See the [React Native API](frameworks/react-native/README.md#optional-recording-
 
 ### Manual BLE Pause and Resume
 
-Advertise support by setting bit 7 (`0x80`) of `DEVICE_STATUS[8]` alongside
-the existing flags. Enable the bit only when both operations, session checks,
-six-byte results and full 22-byte reads work. Otherwise leave it clear.
+Read the optional `RECORDING_CAPABILITIES` characteristic
+(`B07A0002-0006-1000-8000-00805F9B34FB`) over the same protected connection.
+Version 1 begins with two bytes: version `01`, then capability flags. Bit 0 of
+the flags covers Pause and Resume together. Return `01 01` when both commands,
+session checks, six-byte results and coherent 22-byte recording reads work.
+Otherwise return `01 00` or omit the characteristic. Readers ignore other flag
+bits and appended flag bytes. Unknown versions and short values grant no controls.
+A successful v1 read or confirmed absence is stable for that physical connection.
+A reconnect discovers capabilities again. Keep `DEVICE_STATUS[8] & 0x80`
+exclusively for device-direct batch upload; status reports cannot grant recording controls.
 Old firmware keeps its existing Start and Stop behavior. Clients can still
 display Paused and offer Stop when support is absent. Never probe support by
 writing a command.
