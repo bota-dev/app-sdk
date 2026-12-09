@@ -1,3 +1,7 @@
+use bota_device_sdk_core::generated::protocol::{
+    ENCRYPTED_UPLOAD_ENVIRONMENT_DEVELOPMENT, ENCRYPTED_UPLOAD_ENVIRONMENT_GAMMA,
+    ENCRYPTED_UPLOAD_ENVIRONMENT_PRODUCTION,
+};
 use bota_device_sdk_core::protocol::{
     decode_encrypted_upload_v2_capabilities, decode_encrypted_upload_v2_signed_blob,
     decode_encrypted_upload_v2_status, decode_encrypted_upload_v2_transfer,
@@ -145,7 +149,12 @@ pub fn generated_bundle(_root: &Path) -> Result<Vec<u8>, String> {
         .collect();
     let partial = build_storage(&partial_plaintext)?;
     let multi = build_storage(&multi_plaintext)?;
-    let documents = build_documents(&partial, 2, &signing_key, &hpke_public)?;
+    let documents = build_documents(
+        &partial,
+        ENCRYPTED_UPLOAD_ENVIRONMENT_PRODUCTION,
+        &signing_key,
+        &hpke_public,
+    )?;
 
     // Exercise the reference parsers on every positive cryptographic fixture
     // before serializing the language-neutral expectations.
@@ -931,7 +940,7 @@ fn add_document_cases(
     let hpke_public = HpkeKem::sk_to_pk(&hpke_private);
     let authorization_context = json!({
         "nowSeconds": NOW,
-        "expectedEnvironment": 2,
+        "expectedEnvironment": ENCRYPTED_UPLOAD_ENVIRONMENT_PRODUCTION,
         "backendP256PublicKeySpkiDerHex": hex(public_key_spki),
         "expectedTenantContextDigestHex": hex(&documents.tenant_context_digest),
         "expectedDeviceIdentityDigestHex": hex(&documents.device_identity_digest),
@@ -944,9 +953,15 @@ fn add_document_cases(
         "expectedRecordingUuid": uuid(&RECORDING_UUID),
     });
     for (name, environment) in [
-        ("authorization-development", 0_u8),
-        ("authorization-gamma", 1_u8),
-        ("authorization-production", 2_u8),
+        (
+            "authorization-development",
+            ENCRYPTED_UPLOAD_ENVIRONMENT_DEVELOPMENT,
+        ),
+        ("authorization-gamma", ENCRYPTED_UPLOAD_ENVIRONMENT_GAMMA),
+        (
+            "authorization-production",
+            ENCRYPTED_UPLOAD_ENVIRONMENT_PRODUCTION,
+        ),
     ] {
         let authorization = build_authorization(
             storage,
@@ -999,7 +1014,7 @@ fn add_document_cases(
 
     let receipt_context = json!({
         "nowSeconds": NOW + 180,
-        "expectedEnvironment": 2,
+        "expectedEnvironment": ENCRYPTED_UPLOAD_ENVIRONMENT_PRODUCTION,
         "backendP256PublicKeySpkiDerHex": hex(public_key_spki),
         "expectedTenantContextDigestHex": hex(&documents.tenant_context_digest),
         "expectedDeviceIdentityDigestHex": hex(&documents.device_identity_digest),
@@ -1063,7 +1078,7 @@ fn add_document_cases(
         (
             "authorization-wrong-environment",
             "expectedEnvironment",
-            json!(1),
+            json!(ENCRYPTED_UPLOAD_ENVIRONMENT_GAMMA),
             "environment_mismatch",
         ),
         (
@@ -1267,7 +1282,7 @@ fn manifest_normalized(storage: &StorageFixture, documents: &DocumentFixture) ->
 
 fn receipt_normalized(storage: &StorageFixture, replay: &str) -> Value {
     json!({
-        "environment": 2,
+        "environment": ENCRYPTED_UPLOAD_ENVIRONMENT_PRODUCTION,
         "transportProfile": 3,
         "storageFormat": 3,
         "ownerRevision": OWNER_REVISION,

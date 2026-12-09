@@ -3,4 +3,4 @@
 // Do not edit by hand.
 
 pub const ENCRYPTED_UPLOAD_V2_VECTOR_SHA256: &str =
-    "352b1b042406b5d67f61fd99fdb876f54501aa80ee370dcc15ac756bbfb2583a";
+    "aacc325121fef9e627212a95659fdc8a9af3910284d1f0479077d0cb5c46ed3f";

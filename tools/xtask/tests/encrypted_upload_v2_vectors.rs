@@ -91,6 +91,35 @@ fn bundle_covers_every_required_category() {
 }
 
 #[test]
+fn signed_documents_use_the_encrypted_upload_wire_environment() {
+    let bundle = bundle_json();
+    for (name, expected) in [
+        ("authorization-development", 0),
+        ("authorization-production", 1),
+        ("authorization-gamma", 2),
+        ("completion-receipt", 1),
+    ] {
+        let case = bundle["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap();
+        let wire = case["inputHex"].as_str().unwrap();
+        assert_eq!(
+            u8::from_str_radix(&wire[24..26], 16).unwrap(),
+            expected,
+            "{name}"
+        );
+        assert_eq!(case["context"]["expectedEnvironment"], expected, "{name}");
+        assert_eq!(
+            case["expected"]["normalized"]["environment"], expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn malformed_matrix_covers_structural_and_cryptographic_boundaries() {
     let bundle = bundle_json();
     let names: BTreeSet<_> = bundle["cases"]
