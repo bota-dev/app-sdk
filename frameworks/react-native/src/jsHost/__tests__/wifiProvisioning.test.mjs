@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createDecipheriv, createHash, hkdfSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { loadSource } from './loadSource.mjs';
@@ -8,6 +9,52 @@ const r=v.response;
 const grant={format:r.format,grantBlob:r.envelope_base64,keyBase64:r.key_base64,requestId:r.request_id,
   authNonce:r.auth_nonce,action:r.action,serialNumber:r.serial_number,bindingGeneration:r.binding_generation,expiresAt:r.expires_at};
 const create={Create:{grant,ssid:'Audit-Network',password:'Audit-Only-123',nonce:r.auth_nonce,serial:r.serial_number,capacity:182}};
+
+test('each scan entry reports its own device-saved bit, independent of current and open', () => {
+ const core = createGeneratedJsCore();
+ try {
+  for (const flags of [0, 1, 2, 3, 4, 5, 6, 7, 0x80]) {
+   const scan = core.codec('decodeWiFiScanUpdate', { bytes: [2, 2, 1, 65, 80, flags, 1, 66, 45, 0] });
+   assert.deepEqual(scan.result.networks, [
+    { ssid: 'A', quality: 80, isCurrent: !!(flags & 1), isOpen: !!(flags & 2), isSaved: !!(flags & 4) },
+    { ssid: 'B', quality: 45, isCurrent: false, isOpen: false, isSaved: false },
+   ]);
+  }
+ } finally { core.dispose(); }
+});
+
+test('saved reconnect sends the exact SSID and saved selector under a fresh set grant', async t => {
+ const f = host(t);
+ const ssid = ' Guest 網 ';
+ try {
+  const result = await f.controls.execute('connectSavedWiFi', [f.device, ssid, JSON.stringify(grant)], f.context);
+  assert.equal(result.success, true);
+  const frame = f.writes.at(-1);
+  assert.equal(frame.characteristic, f.meta.CHAR_WIFI_CREDENTIAL);
+  const salt = createHash('sha256').update(Buffer.from(grant.grantBlob, 'base64')).digest();
+  const material = Buffer.from(hkdfSync('sha256', Buffer.from(grant.keyBase64, 'base64'), salt, 'bota/wifi-config/v2/app', 44));
+  const body = frame.bytes;
+  const reader = createDecipheriv('chacha20-poly1305', material.subarray(0, 32), material.subarray(32), {authTagLength: 16});
+  reader.setAAD(Buffer.concat([Buffer.from('bota/wifi-config/v2'), body.subarray(0, 12)]), {plaintextLength: body.length - 28});
+  reader.setAuthTag(body.subarray(-16));
+  assert.deepEqual(Buffer.concat([reader.update(body.subarray(12, -16)), reader.final()]),
+   Buffer.concat([Buffer.from([Buffer.byteLength(ssid), 0xff]), Buffer.from(ssid)]));
+ } finally { f.core.dispose(); }
+});
+
+test('saved-profile encoding rejects invalid SSIDs, extra password bytes and other grant actions', () => {
+ const core = createGeneratedJsCore();
+ const request = { ...create.Create, password: '', useSaved: true };
+ try {
+  for (const invalid of [{ ssid: '' }, { ssid: 'a\0b' }, { ssid: '界'.repeat(11) },
+    { password: 'extra' }, { grant: { ...grant, action: 'disconnect' } }]) {
+   assert.throws(() => core.codec('wifiProvisioning', { Create: { ...request, ...invalid } }));
+  }
+  const saved = core.codec('wifiProvisioning', { Create: request });
+  const open = core.codec('wifiProvisioning', { Create: { ...request, useSaved: false } });
+  assert.notDeepEqual(saved.credentials, open.credentials);
+ } finally { core.dispose(); }
+});
 test('committed generated runtime sends encrypted credentials and authenticates the firmware receipt',()=>{
  const core=createGeneratedJsCore();try {
   const prepared=core.codec('wifiProvisioning',create);
