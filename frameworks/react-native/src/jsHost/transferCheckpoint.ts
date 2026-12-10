@@ -53,6 +53,11 @@ export interface TransferOwner {
   previousOwner?: { sessionId: string; ownerRevision: number };
 }
 
+/** A hint for radio admission only. Resume still verifies the actual file and its digest. */
+export function checkpointCoversRecording(saved: SavedTransfer | undefined, length: JsValue | undefined): boolean {
+  return typeof length === 'string' && saved?.checkpoint.next_ciphertext_offset === length;
+}
+
 /** Decide before starting the workflow so the caller gets the actionable
  * consent error. The receiver still verifies the file and enforces consent. */
 export function useWifiForTransfer(requestedWifi: boolean, owner: TransferOwner | undefined,
@@ -60,7 +65,7 @@ export function useWifiForTransfer(requestedWifi: boolean, owner: TransferOwner 
   if (!owner) return requestedWifi;
   const wifi = owner.transport === 'local_wifi';
   if (wifi !== requestedWifi && !owner.published) return conflict();
-  if (wifi && !requestedWifi && saved?.checkpoint.next_ciphertext_offset !== length) {
+  if (wifi && !requestedWifi && !checkpointCoversRecording(saved, length)) {
     throw new BotaJsHostError('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', 'TransferRecording');
   }
   return wifi;

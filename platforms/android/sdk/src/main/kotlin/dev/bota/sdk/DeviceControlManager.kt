@@ -172,7 +172,11 @@ public class DeviceControlManager internal constructor() {
             val id = UUID.randomUUID()
             val collector = launch(start = CoroutineStart.LAZY) {
                 try {
-                    source.collect { if (it.size == 18 || it.size == 22) send(configured.parseRecordingState(it)) }
+                    source.collect { bytes ->
+                        if (bytes.size == 18 || bytes.size == 22 || bytes.size == 23) {
+                            send(configured.parseRecordingState(bytes))
+                        }
+                    }
                     close()
                 } catch (error: CancellationException) {
                     close()
@@ -313,7 +317,7 @@ public class DeviceControlManager internal constructor() {
             val expectedActive = command == RecordingControlCommand.Start
             val response = notifications.first { bytes ->
                 when (bytes.size) {
-                    22 -> false
+                    22, 23 -> false
                     18 -> configured.parseRecordingState(bytes).active == expectedActive
                     else -> true
                 }

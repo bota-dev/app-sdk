@@ -6,7 +6,7 @@ export type RecordingActivity = {
   recordingUuid: string | null;
   /** Null on 18-byte snapshots. Zero is a valid measured duration. */
   mediaDurationMs: number | null;
-  /** Explicit firmware capability on a coherent 22-byte snapshot. */
+  /** This connection supports manual controls and can carry the recording grant. */
   pauseSupported: boolean;
 };
 

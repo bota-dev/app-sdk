@@ -663,7 +663,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.transitionRecording(device, recordingUuid, fetchGrant, 'resume', assertCurrent);
   }
 
-  /** Uses fresh reads of both characteristics. A mismatch never falls back to the recording cache. */
+  /** Reads the current session through the negotiated recording format. */
   async getRecordingActivity(device: ConnectedDevice): Promise<RecordingActivity | null> {
     if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
     const value = await this.client.controls.readRecordingActivity?.(device);
@@ -1254,6 +1254,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     if (device !== connected && this.authorizations.has(device)) throw DeviceError.notConnected(device.id);
     const timing = RecordingTiming.from(grantOrFetcher);
     const operation = this.withCommandGrant(connected, async (attempt, controls) => {
+      controls.assertRecordingWriteReady?.();
       let grantBlob: string;
       if (typeof grantOrFetcher === 'string') grantBlob = grantOrFetcher;
       else {

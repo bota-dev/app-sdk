@@ -8,6 +8,10 @@ import type {
   JsValue, RawJsCoreFactory,
 } from './contracts';
 
+function isRecordingSnapshotLength(length: number): boolean {
+  return length === 18 || length === 22 || length === 23;
+}
+
 export interface JsControlConnection {
   readonly device: NativeConnectedDevice;
   /** Changes on every physical connection, including reconnects to the same serial. */
@@ -73,8 +77,10 @@ export class JsDeviceControls {
     listeners: Set<RecordingListener>;
     subscription: JsHostSubscription;
   };
-  private pauseCapability?: { generation: string; supported: boolean };
   private lastActivity?: { generation: string; value: RecordingActivity };
+  private pauseCapability?: { generation: string; supported: boolean };
+  private recordingFormat?: { generation: string; value: 'legacy' | 'selected' | 'uncertain' };
+  private uncertainRecordingReceipt?: string;
   private readonly metadata: Record<string, JsValue>;
   private readonly observers = new Map<string, Observer>();
   private readonly operations = new Set<AbortController>();
@@ -186,6 +192,7 @@ export class JsDeviceControls {
     const update = UPDATE_OPERATIONS[operation as keyof typeof UPDATE_OPERATIONS];
     if (update) {
       const [key, service, characteristic, decoder, event] = update;
+      if (key === 'recording') await this.ensureRecordingFormat(connection, context);
       await this.startObserver(key, service, characteristic, decoder, event, connection, context);
       return;
     }
@@ -249,8 +256,12 @@ export class JsDeviceControls {
       case 'subscribeToRecordingActivity':
         return this.watchActivity(connection, context, args[1] as RecordingActivityListener,
           args[2] as (current: () => boolean) => Promise<RecordingActivity | null>, args[3] as () => boolean);
-      case 'readRecordingState':
-        return this.decodeRead('decodeRecordingState', 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS', connection, context);
+      case 'readRecordingState': {
+        const frame = await this.readRecordingSnapshot(connection, context);
+        const state = frame && this.codec('decodeRecordingState', { bytes: frame });
+        if (!state) throw controlError('invalid_response', operation);
+        return state;
+      }
       case 'readFindChallenge':
         return this.decodeRead('decodeHex', 'SERVICE_BOTA_FIND', 'CHAR_FIND_CHALLENGE', connection, context, { length: 16 });
       case 'readFindBindingChallenge':
@@ -373,10 +384,24 @@ export class JsDeviceControls {
       check?.();
       return this.options.ports.ble.read(this.address(service, characteristic, connection), context);
     });
-    return this.codec(name, { ...input, bytes: publicBytes(value) });
+    const bytes = publicBytes(value);
+    const decoded = this.codec(name, { ...input, bytes });
+    if (name === 'decodeRecordingState' && decoded === null) throw controlError('invalid_response', 'readRecordingState');
+    return decoded;
   }
 
   private capacity(connection: JsControlConnection): number { return connection.device.mtu - 3; }
+
+  private canWriteRecordingGrant(connection: JsControlConnection): boolean {
+    return this.capacity(connection) >= this.numberMetadata('RECORDING_GRANT_LENGTH');
+  }
+
+  assertRecordingWriteReady(device: NativeConnectedDevice, context: JsHostContext): void {
+    const connection = this.capture(device, context);
+    this.requireOwner(connection, context);
+    if (this.uncertainRecordingReceipt === connection.generation) throw controlError('unconfirmed_transition', context.operation);
+    if (!this.canWriteRecordingGrant(connection)) throw controlError('unsupported_capability', context.operation);
+  }
 
   private codec(name: string, input: JsValue): JsValue { return this.options.core.codec(name, input); }
 
@@ -450,9 +475,11 @@ export class JsDeviceControls {
 
   private async recordingControl(action: 'start' | 'stop' | 'pause' | 'resume', grant: unknown,
     connection: JsControlConnection, context: JsHostContext, timing?: RecordingTiming, check?: () => void): Promise<JsValue> {
+    if (this.uncertainRecordingReceipt === connection.generation) throw controlError('unconfirmed_transition', context.operation);
     const encodedGrant = bytes(this.codec('encodeGrant', { grantBlob: json(grant), capacity: this.capacity(connection) }));
     const command = bytes(this.codec('encodeRecordingControlCommand', { action }));
     const transition = action === 'pause' || action === 'resume';
+    let submitted = false;
     try {
       return await this.withResult('SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS', connection, context,
         value => {
@@ -473,9 +500,14 @@ export class JsDeviceControls {
           if (!transition) beginResults();
           await this.writeBytes(command, 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_CONTROL', connection, context, () => {
             if (transition) { check?.(); beginResults(); }
+            submitted = true;
             dispatched();
           }, timing);
         }, undefined, timing);
+    } catch (error) {
+      // Without a command ID, a late receipt could settle the next control on this link.
+      if (submitted) this.uncertainRecordingReceipt = connection.generation;
+      throw error;
     } finally { encodedGrant.fill(0); command.fill(0); }
   }
 
@@ -646,19 +678,84 @@ export class JsDeviceControls {
     } };
   }
 
+  private async readFormatSettings(connection: JsControlConnection, context: JsHostContext, allowAbsent = false) {
+    const address = this.address('SERVICE_BOTA_PROVISIONING', 'CHAR_DEVICE_SETTINGS', connection);
+    let value: JsGattValue;
+    try {
+      value = await this.step(connection, context, () => this.options.ports.ble.read(address, context));
+    } catch (error) {
+      this.requireOwner(connection, context);
+      const failure = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+      if (allowAbsent && failure.peripheralId === address.peripheralId && failure.serviceUuid === address.serviceUuid &&
+          (failure.code === 'service_not_found' || (failure.code === 'characteristic_not_found' &&
+            failure.characteristicUuid === address.characteristicUuid))) return 'legacy';
+      throw error;
+    }
+    const format = this.codec('decodeRecordingFormat', { bytes: publicBytes(value) });
+    if (format === 'legacy' || format === 'selectable' || format === 'selected') return format;
+    throw controlError('invalid_response', 'readRecordingFormat');
+  }
+
+  // execute() serializes queries, observers and command checkpoints on the same physical link.
+  private async ensureRecordingFormat(connection: JsControlConnection, context: JsHostContext): Promise<'legacy' | 'selected'> {
+    const generation = connection.generation;
+    if (this.recordingFormat?.generation === generation) {
+      if (this.recordingFormat.value === 'uncertain') throw controlError('invalid_response', 'readRecordingFormat');
+      return this.recordingFormat.value;
+    }
+    if (!connection.device.isProvisioned || connection.device.mtu < this.numberMetadata('RECORDING_FORMAT_MIN_MTU')) return 'legacy';
+    const offered = await this.readFormatSettings(connection, context, true);
+    if (offered === 'legacy') {
+      this.recordingFormat = { generation, value: 'legacy' };
+      return 'legacy';
+    }
+    this.recordingFormat = { generation, value: 'uncertain' };
+    if (offered !== 'selectable') throw controlError('invalid_response', 'readRecordingFormat');
+    // An unconfirmed write may still commit. Only a fresh connection may retry it.
+    await this.writeBytes(bytes(this.metadata.recordingAtomicSelection), 'SERVICE_BOTA_PROVISIONING',
+      'CHAR_DEVICE_SETTINGS', connection, context);
+    const confirmed = await this.readFormatSettings(connection, context);
+    if (confirmed === 'legacy') throw controlError('invalid_response', 'readRecordingFormat');
+    const value = confirmed === 'selected' ? 'selected' : 'legacy';
+    this.recordingFormat = { generation, value };
+    return value;
+  }
+
+  private async readRecordingSnapshot(connection: JsControlConnection, context: JsHostContext): Promise<number[] | null> {
+    const format = await this.ensureRecordingFormat(connection, context);
+    const address = this.address('SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS', connection);
+    const read = async () => publicBytes(await this.step(connection, context, () => this.options.ports.ble.read(address, context)));
+    const frame = await read();
+    if (!isRecordingSnapshotLength(frame.length)) return null;
+    if (format === 'legacy') return frame.length === 23 ? null : frame;
+    if (frame.length === 23) return frame;
+    // A short notification is valid. A short READ on a selected connection needs one readback.
+    this.recordingFormat = { generation: connection.generation, value: 'uncertain' };
+    if (await this.readFormatSettings(connection, context) !== 'selectable') return null;
+    this.recordingFormat = { generation: connection.generation, value: 'legacy' };
+    const fresh = await read();
+    return fresh.length === 18 || fresh.length === 22 ? fresh : null;
+  }
+
   private async readActivity(connection: JsControlConnection, context: JsHostContext, allowed = () => true): Promise<RecordingActivity | null> {
     const read = async (characteristic: string) => publicBytes(await this.step(connection, context,
       () => this.options.ports.ble.read(this.address('SERVICE_BOTA_CONTROL', characteristic, connection), context)));
     if (!allowed()) return null;
-    const before = await read('CHAR_RECORDING_STATUS');
+    const before = await this.readRecordingSnapshot(connection, context);
+    if (!allowed() || !before) return null;
+    const pauseSupported = before.length >= 22 && connection.device.isProvisioned && this.uncertainRecordingReceipt !== connection.generation &&
+      this.canWriteRecordingGrant(connection) && await this.readPauseCapability(connection, context);
     if (!allowed()) return null;
-    const pauseSupported = before.length === 22 && await this.readPauseCapability(connection, context);
-    if (!allowed()) return null;
-    const status = await read('CHAR_DEVICE_STATUS');
-    if (!allowed()) return null;
-    const after = await read('CHAR_RECORDING_STATUS');
-    if (!allowed()) return null;
-    const next = this.codec('matchRecordingActivity', { before, status, after, pauseSupported }) as RecordingActivity | null;
+    let next: RecordingActivity | null;
+    if (before.length === 23) {
+      next = this.codec('decodeAtomicRecordingActivity', { bytes: before, pauseSupported }) as RecordingActivity | null;
+    } else {
+      const status = await read('CHAR_DEVICE_STATUS');
+      if (!allowed()) return null;
+      const after = await read('CHAR_RECORDING_STATUS');
+      if (!allowed()) return null;
+      next = this.codec('matchRecordingActivity', { before, status, after, pauseSupported }) as RecordingActivity | null;
+    }
     if (!next) return null;
     const previous = this.lastActivity?.generation === connection.generation ? this.lastActivity.value : null;
     if (previous && next.recordingUuid === previous.recordingUuid && previous.mediaDurationMs !== null) {
@@ -693,7 +790,7 @@ export class JsDeviceControls {
     listener: RecordingActivityListener, refresh: (current: () => boolean) => Promise<RecordingActivity | null>, allowed: () => boolean) {
     if (!allowed()) return null;
     // Notifications only invalidate the snapshot. Coalesce bursts and reacquire the
-    // shared GATT lane for both reads. Never publish a delayed notification payload.
+    // shared GATT lane for a fresh observation. Never publish a delayed notification payload.
     let owner: Observer | undefined;
     let reading = false;
     let dirty = false;
@@ -716,7 +813,7 @@ export class JsDeviceControls {
     owner = await this.observe('activity', 'SERVICE_BOTA_CONTROL', 'CHAR_RECORDING_STATUS',
       connection, context, value => {
         const length = publicBytes(value).length;
-        if (length === 18 || length === 22) changed();
+        if (isRecordingSnapshotLength(length)) changed();
       }, () => listener(null));
     try {
       const initial = await this.readActivity(connection, context, () => current() && allowed());
@@ -739,7 +836,10 @@ export class JsDeviceControls {
     decoder: string, event: string, connection: JsControlConnection, context: JsHostContext): Promise<void> {
     await this.observe(key, service, characteristic, connection, context, value => {
       const bytes = publicBytes(value);
-      if (key === 'recording' && bytes.length !== 18 && bytes.length !== 22) return;
+      if (key === 'recording') {
+        const format = this.recordingFormat?.generation === connection.generation ? this.recordingFormat.value : 'legacy';
+        if (!isRecordingSnapshotLength(bytes.length) || format === 'uncertain' || (bytes.length === 23 && format !== 'selected')) return;
+      }
       const decoded = this.codec(decoder, { bytes, timestampMs: Date.now() });
       if (decoded !== null) this.options.emit(event, decoded);
     });

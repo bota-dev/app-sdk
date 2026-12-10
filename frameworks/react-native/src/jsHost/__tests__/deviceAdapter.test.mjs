@@ -19,6 +19,7 @@ function fixture(options = {}) {
     [metadata.CHAR_FIRMWARE_REVISION, Buffer.from('1.2.3')],
     [metadata.CHAR_HARDWARE_REVISION, Buffer.from('rev1')],
     [metadata.CHAR_PAIRING_STATE, Uint8Array.of(2)],
+    [metadata.CHAR_DEVICE_SETTINGS, Uint8Array.of(2, 3, 1, 2, 3, 18, 18, 0, 60, 131, 0, 0)],
   ]);
   const unusedFile = async () => { throw new Error('Unexpected file IO'); };
   const ports = { apiVersion: 1, platform: options.platform ?? 'ios', randomBytes: length => Uint8Array.from({ length }, (_, index) => index + 1),
@@ -2294,7 +2295,8 @@ async function activityFixture(t, mtu = 247, bleDiagnostics) {
     const bytes = Buffer.alloc(size);
     if (state) {
       bytes.set([1, 0, ...id]);
-      if (size === 22) bytes.writeUInt32LE(duration, 18);
+      if (size === 22 || size === 23) bytes.writeUInt32LE(duration, 18);
+      if (size === 23) bytes[22] = state === 8 ? 1 : 0;
     }
     f.values.set(f.metadata.CHAR_DEVICE_STATUS, Buffer.from([80, 0, state, ...Array(11).fill(0)]));
     f.values.set(f.metadata.CHAR_RECORDING_STATUS, bytes);
@@ -2322,8 +2324,9 @@ const rawGrant = Buffer.alloc(171, 0xa5);
 const grant64 = rawGrant.toString('base64');
 const okReceipt = Buffer.from([1, 0, 0, 0, 0, 0]);
 
-async function transitionFixture(t, mtu, bleDiagnostics) {
+async function transitionFixture(t, mtu, bleDiagnostics, selectable = false) {
   const f = await activityFixture(t, mtu, bleDiagnostics);
+  if (selectable) selectableRecording(f);
   f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 7));
   f.values.set(f.metadata.CHAR_RECORDING_CAPABILITIES, Uint8Array.of(1, 1));
   const report = f.report;
@@ -2344,6 +2347,265 @@ async function transitionFixture(t, mtu, bleDiagnostics) {
     pause: (fetch = async () => grant64, check) => f.manager.requestPauseRecording(f.device, liveUuid, fetch, check),
     resume: (fetch = async () => grant64, check) => f.manager.requestResumeRecording(f.device, liveUuid, fetch, check) };
 }
+
+function trackActivityReads(f) {
+  const reads = [];
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, ...args) => {
+    if ([f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_CAPABILITIES].includes(address.characteristicUuid)) {
+      reads.push(address.characteristicUuid);
+    }
+    return read(address, ...args);
+  };
+  return reads;
+}
+
+function selectableRecording(f, { ignore = false } = {}) {
+  const settings = f.metadata.CHAR_DEVICE_SETTINGS, trace = [];
+  const value = Buffer.alloc(12);
+  value[0] = 2;
+  value[11] = 1;
+  f.values.set(settings, value);
+  const read = f.ports.ble.read, write = f.ports.ble.write;
+  f.ports.ble.read = (address, ...args) => {
+    if (address.characteristicUuid === settings) trace.push('read');
+    return read(address, ...args);
+  };
+  f.ports.ble.write = async (address, bytes, response, ...args) => {
+    if (address.characteristicUuid === settings) {
+      assert.equal(response, true);
+      assert.deepEqual([...bytes], [3, 1]);
+      trace.push('select');
+      if (!ignore) value[11] = 3;
+    }
+    return write(address, bytes, response, ...args);
+  };
+  return { trace, value };
+}
+
+test('format selection is ordered, shared by concurrent reads, and repeated on a replacement link', async t => {
+  const f = await activityFixture(t);
+  const { trace, value } = selectableRecording(f);
+  f.report(8, 700, 23);
+  const observe = device => f.manager.getRecordingActivity(device);
+  assert.deepEqual((await Promise.all([observe(f.device), observe(f.device)])).map(a => a?.state), ['paused', 'paused']);
+  assert.deepEqual(trace, ['read', 'select', 'read']);
+  await f.manager.disconnect(f.device);
+  value[11] = 1;
+  assert.equal((await observe(await f.connect())).state, 'paused');
+  assert.deepEqual(trace.slice(3), ['read', 'select', 'read']);
+});
+
+test('an ignored selection stays legacy and an inconsistent selected read cannot confirm activity', async t => {
+  for (const ignore of [true, false]) {
+    const f = await activityFixture(t);
+    const { trace } = selectableRecording(f, { ignore });
+    f.report(8, 300, 22);
+    const result = await f.manager.getRecordingActivity(f.device);
+    assert.equal(result?.state ?? null, ignore ? 'paused' : null);
+    assert.deepEqual(trace, ignore ? ['read', 'select', 'read'] : ['read', 'select', 'read', 'read']);
+    if (ignore) {
+      assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+      assert.equal(trace.length, 3);
+    }
+  }
+});
+
+test('a present pause capability cannot authorize a grant that will not fit the link', async t => {
+  const f = await transitionFixture(t, 173);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).pauseSupported, false);
+  assert.equal((await f.pause(() => assert.fail('unexpected HTTP grant'))).error, 'unsupported_capability');
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('Start and Stop also reject insufficient grant capacity before requesting authorization', async t => {
+  const f = await transitionFixture(t, 173);
+  for (const method of ['requestStartRecording', 'requestStopRecording']) {
+    let requests = 0;
+    await assert.rejects(f.manager[method](f.device, async () => { requests++; return grant64; }), { code: 'unsupported_capability' });
+    assert.equal(requests, 0);
+  }
+});
+
+test('an unconfirmed submitted command leaves state observable and fences subsequent grants until reconnect', async t => {
+  const f = await transitionFixture(t, 174);
+  f.onControl(() => { throw new Error('completion unavailable after control submission'); });
+  await assert.rejects(f.pause());
+  assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'recording');
+  assert.equal((await f.pause(() => assert.fail('unexpected grant'))).error, 'unsupported_capability');
+  await assert.rejects(f.manager.requestStopRecording(f.device, () => assert.fail('unexpected grant')), { code: 'unconfirmed_transition' });
+  await f.manager.disconnect(f.device);
+  assert.equal((await f.manager.getRecordingActivity(await f.connect())).pauseSupported, true);
+});
+
+test('an ambiguous selector write or readback requires a fresh link without a second write', async t => {
+  for (const failAt of ['write', 'readback']) {
+    const f = await activityFixture(t), { trace, value } = selectableRecording(f);
+    const read = f.ports.ble.read, write = f.ports.ble.write;
+    let fail = true;
+    f.ports.ble.read = (a, ...args) => {
+      if (fail && failAt === 'readback' && a.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS && value[11] === 3) {
+        throw new Error('readback lost');
+      }
+      return read(a, ...args);
+    };
+    f.ports.ble.write = async (a, ...args) => {
+      await write(a, ...args);
+      if (fail && failAt === 'write' && a.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS) throw new Error('write completion lost');
+    };
+    f.report(8, 300, 23);
+    await assert.rejects(f.manager.getRecordingActivity(f.device));
+    await assert.rejects(f.manager.getRecordingActivity(f.device), { code: 'invalid_response' });
+    assert.equal(trace.filter(op => op === 'select').length, 1);
+    fail = false;
+    await f.manager.disconnect(f.device);
+    value[11] = 1;
+    assert.equal((await f.manager.getRecordingActivity(await f.connect())).state, 'paused');
+  }
+});
+
+test('a short selected READ falls back only after firmware confirms legacy and supplies fresh bytes', async t => {
+  const f = await activityFixture(t, 25), { trace, value } = selectableRecording(f);
+  f.report(8, 300, 23);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+  value[11] = 1;
+  const read = f.ports.ble.read;
+  let snapshots = 0;
+  f.ports.ble.read = (a, ...args) => {
+    if (a.characteristicUuid === f.metadata.CHAR_RECORDING_STATUS) f.report(8, ++snapshots === 1 ? 400 : 500, 22);
+    return read(a, ...args);
+  };
+  assert.equal((await f.manager.getRecordingActivity(f.device)).mediaDurationMs, 500);
+  assert.equal(snapshots, 3);
+  assert.deepEqual(trace, ['read', 'select', 'read', 'read']);
+});
+
+test('legacy settings and low MTUs never send a selector, and permission errors do not establish legacy mode', async t => {
+  for (const [mtu, version, size, expectedReads] of [[23, 2, 18, 0], [24, 2, 22, 0], [174, 1, 22, 1], [174, 2, 22, 1]]) {
+    const f = await activityFixture(t, mtu), { trace, value } = selectableRecording(f);
+    value[0] = version;
+    if (mtu >= 25) value[11] = 0;
+    f.report(8, 400, size);
+    assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+    assert.equal(trace.length, expectedReads);
+    assert(!trace.includes('select'));
+  }
+  const f = await activityFixture(t), { trace } = selectableRecording(f);
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, ...args) => {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS) throw new Error('insufficient authorization');
+    return read(address, ...args);
+  };
+  await assert.rejects(f.manager.getRecordingActivity(f.device), /insufficient authorization/);
+  f.ports.ble.read = read;
+  f.report(8, 300, 23);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+  assert.deepEqual(trace, ['read', 'select', 'read']);
+});
+
+test('atomic Pause and Resume confirm three fresh snapshots and learn capability once per connection', async t => {
+  const f = await transitionFixture(t, 247, undefined, true);
+  f.report(1, 1300, 23);
+  const reads = trackActivityReads(f);
+  const recording = f.metadata.CHAR_RECORDING_STATUS, cap = f.metadata.CHAR_RECORDING_CAPABILITIES;
+  for (const [command, state, duration, expectedReads] of [
+    [f.pause, 8, 1400, [recording, cap, recording, recording]],
+    [f.resume, 1, 1400, [recording, recording, recording]],
+  ]) {
+    f.onControl(notify => {
+      const snapshot = f.report(state, duration, 23);
+      notify(okReceipt);
+      notify(snapshot);
+    });
+    const result = await command();
+    assert.equal(result.success, true);
+    assert.equal(result.activity.state, state === 8 ? 'paused' : 'recording');
+    assert.equal(result.activity.recordingUuid, liveUuid);
+    assert.deepEqual(reads.splice(0), expectedReads);
+  }
+});
+
+test('22-byte Pause retains two recording reads around a status read at each of the three checkpoints', async t => {
+  const f = await transitionFixture(t);
+  const reads = trackActivityReads(f);
+  f.onControl(notify => {
+    f.report(8, 1500, 22);
+    notify(okReceipt);
+  });
+  assert.equal((await f.pause()).success, true);
+  const checkpoint = [f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_STATUS];
+  assert.deepEqual(reads, [checkpoint[0], f.metadata.CHAR_RECORDING_CAPABILITIES, ...checkpoint.slice(1), ...checkpoint, ...checkpoint]);
+});
+
+test('atomic activity reads its own capability after status and obtains it again on reconnect', async t => {
+  const f = await activityFixture(t);
+  const { value } = selectableRecording(f);
+  const recording = f.metadata.CHAR_RECORDING_STATUS, status = f.metadata.CHAR_DEVICE_STATUS;
+  const reads = trackActivityReads(f);
+  f.report(8, 500, 23);
+  await f.manager.getStatus(f.device);
+  f.values.get(status)[2] = 1;
+  const paused = await f.manager.getRecordingActivity(f.device);
+  assert.deepEqual(paused, { state: 'paused', recordingUuid: liveUuid, mediaDurationMs: 500, pauseSupported: false });
+  assert.deepEqual(reads.splice(0), [status, recording, f.metadata.CHAR_RECORDING_CAPABILITIES]);
+  f.report(1, 499, 23);
+  assert.equal(await f.manager.getRecordingActivity(f.device), null);
+  await f.manager.disconnect(f.device);
+  value[11] = 1;
+  const current = await f.connect();
+  f.values.set(f.metadata.CHAR_RECORDING_CAPABILITIES, Uint8Array.of(1, 1));
+  reads.length = 0;
+  assert.equal((await f.manager.getRecordingActivity(current)).pauseSupported, true);
+  assert.deepEqual(reads, [recording, f.metadata.CHAR_RECORDING_CAPABILITIES]);
+});
+
+test('MTU 23 stays on legacy snapshots and observes pause with unknown duration', async t => {
+  const f = await activityFixture(t, 23);
+  const events = [], reads = trackActivityReads(f), { trace } = selectableRecording(f);
+  f.report(1, 700, 18);
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  reads.length = 0;
+  f.watches[0].notify(f.report(8, 800, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).state, 'paused');
+  assert.equal(events.at(-1).mediaDurationMs, null);
+  assert.deepEqual(trace, []);
+  assert.deepEqual(reads, [f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_STATUS]);
+  await watch.remove();
+});
+
+test('short hints and full atomic hints reread the snapshot while result frames leave observers alone', async t => {
+  const f = await activityFixture(t, 26);
+  selectableRecording(f);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  f.report(1, 800, 23);
+  const reads = trackActivityReads(f), events = [], legacy = [];
+  const release = await f.manager.subscribeToRecordingState(f.device, state => legacy.push(state));
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, state => events.push(state));
+  reads.length = 0;
+  const capture = f.report(8, 900, 23);
+  const notify = f.watches[0].notify;
+  notify(okReceipt);
+  await tick();
+  assert.deepEqual(reads, []);
+  for (const length of [18, 22, 23]) {
+    notify(capture.subarray(0, length));
+    await tick();
+    assert.equal(events.at(-1).state, 'paused');
+    assert.deepEqual(reads.splice(0), [f.metadata.CHAR_RECORDING_STATUS]);
+  }
+  const previous = legacy.length;
+  const invalid = Buffer.from(capture);
+  invalid[22] = 2;
+  notify(invalid);
+  await tick();
+  assert.equal(legacy.length, previous);
+  notify(capture);
+  await tick();
+  assert.equal(legacy.length, previous + 1);
+  release();
+  await watch.remove();
+});
 
 test('manual Pause and Resume use fresh grants, exact one-byte writes and verified activity on the shared monitor', async t => {
   const f = await transitionFixture(t);
@@ -2852,7 +3114,7 @@ test('manual transitions never infer success or retry on a missing result, even 
 
 test('manual transitions fail before writing when the ordinary grant exceeds negotiated capacity', async t => {
   const f = await transitionFixture(t, 23);
-  await assert.rejects(f.pause());
+  assert.equal((await f.pause(() => assert.fail('unexpected HTTP grant'))).error, 'unsupported_capability');
   assert.deepEqual(writesBeyondTimeSync(f), []);
 });
 

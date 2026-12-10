@@ -31,6 +31,17 @@ waits up to 30 seconds for resume, subject to the lease deadline, then rechecks
 foreground status and permissions. Stop still cancels a pending join. Normal
 foreground checks apply once joined. Rebuild the Android app with this module.
 
+Android reports `local_wifi_disabled` when the phone Wi-Fi switch is off or
+turning off. For a new or partial download this stops admission before cloud
+preparation and hotspot activation. Ask the user to enable phone Wi-Fi and
+retry the same recording. No router connection is required. A failed network
+selection alone does not establish that the switch is off.
+
+A full checkpoint defers the radio requirement so receipt recovery can proceed.
+The receiver still verifies the retained bytes and checks Wi-Fi again if a join
+is needed. BLE transfers do not require phone Wi-Fi. The check requires a new
+Android binary with the updated native module.
+
 The [control contract](../../protocol/local-wifi-control-v1.md) reuses the enrolled
 P-256 identity, current binding and backend signed HPKE. The App's `assertOwner`
 callback fences lifecycle only; authenticated encrypted QUERY supplies protocol
