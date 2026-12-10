@@ -39,6 +39,7 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   for (const [name, type] of [
     ['readWiFiProvisioningVersion', '(deviceId: string) => Promise<2 | 3>'],
     ['configureSecureWiFi', '(deviceId: string, credentials: WiFiCredentials, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],
+    ['connectSavedWiFi', '(deviceId: string, ssid: string, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],
     ['provisionEnvelope', '(device: ConnectedDevice, credentialEnvelope: string, environment?: Environment, options?: ProvisionOptions) => Promise<void>'],
     ['relayCloudCommand', '(device: ConnectedDevice, fetchEnvelope: (nonce: string, signal: AbortSignal) => Promise<CloudCommandEnvelope>, signal?: AbortSignal) => Promise<void>'],
     ['deliverCloudCommandEnvelope', '(device: ConnectedDevice, delivery: CloudCommandEnvelope) => Promise<void>'],
@@ -70,6 +71,7 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   additions.members.UploadTask.push(optionalBoolean('completionPending'), optionalBoolean('transferPending'));
   additions.exports.find(value => value.name === 'UploadRecoveryContext').members.push(optionalBoolean('completionPending'));
   additions.exports.find(value => value.name === 'RecordingManagerOptions').members.push(optionalBoolean('backgroundSyncEnabled'));
+  additions.members.WiFiScanNetwork = [optionalBoolean('isSaved')];
   additions.members.WiFiConfigGrant = [
     ['format', '"bota-wifi-config-v2" | "bota-wifi-config-v3" | undefined'],
     ['action', '"disconnect" | "set" | undefined'],

@@ -365,6 +365,7 @@ export type BotaDeviceSDKLogClient = {
 
 export type BotaDeviceSDKWiFiClient = {
   readProvisioningVersion(device: ConnectedDevice): Promise<2 | 3>;
+  connectSaved(device: ConnectedDevice, ssid: string, grant: WiFiConfigGrant): Promise<WiFiConfigResult>;
   configure(
     device: ConnectedDevice,
     credentials: WiFiCredentials,
@@ -1647,6 +1648,12 @@ export const createBotaDeviceSDK = (
           JSON.stringify(grant)
         )
       );
+    },
+
+    async connectSaved(device, ssid, grant) {
+      return mapWiFiConfigResult(await requireNativeModule('connectSavedWiFi').connectSavedWiFi(
+        toNativeConnectedDevice(device), ssid, JSON.stringify(grant)
+      ));
     },
 
     async disconnect(device, grant) {
