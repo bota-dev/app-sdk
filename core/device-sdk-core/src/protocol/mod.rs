@@ -1,3 +1,5 @@
+mod active_diagnostics;
+pub use active_diagnostics::*;
 mod ble_link_security;
 mod find_device;
 pub use ble_link_security::*;

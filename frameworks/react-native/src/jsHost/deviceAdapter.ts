@@ -1,3 +1,5 @@
+import { ActiveDiagnosticSession, type DiagnosticAccess } from '../activeDiagnostics';
+import { DiagnosticChannel, diagnosticError } from './activeDiagnosticChannel';
 import type { RecordingActivity, RecordingActivitySubscription } from '../recordingActivity';
 import type { GrantControlLease, OwnedCommandControls, TransitionReceipt } from '../managers/connectionAuthorization';
 import type {
@@ -41,8 +43,10 @@ export interface JsDeviceAdapterOptions {
   drainMaterial?(operationId: string, context: JsHostContext): Promise<void>;
 }
 export type JsDeviceAdapter = BotaDeviceAdapter & {
+  openActiveDiagnostics(device: {id:string; serialNumber:string}, access:DiagnosticAccess, signal:AbortSignal): Promise<ActiveDiagnosticSession>;
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
+  readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -119,6 +123,8 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   const executor = new BotaJsHostExecutor(core, ports, diagnostics);
   let connection: JsControlConnection | null = null;
   let connectionGeneration = 0n;
+  let diagnosticOwner: AbortController | undefined;
+  let diagnosticTx = 0;
   let configured = false;
   let destroyed = false;
   let closing = false;
@@ -198,7 +204,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     controlEpoch++;
     for (const queued of controlQueue.splice(0)) queued.reject(new BotaJsHostError(code, queued.name));
   };
-  const scopeChanged = () => cancelQueuedControls('scope_changed');
+  const scopeChanged = () => { diagnosticOwner?.abort(); cancelQueuedControls('scope_changed'); };
   ports.signal?.addEventListener('abort', scopeChanged, { once: true });
   const checkQueuedControl = (queued: QueuedControl) => {
     ready();
@@ -309,6 +315,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       onCleanupFailure: error => executor.markCleanupFailed(error) });
   };
   const clearConnection = async (context: JsHostContext) => {
+    diagnosticOwner?.abort();
     await closeControls(context);
     const link = connection;
     const device = link?.device;
@@ -384,6 +391,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           }
           cancelQueuedControls();
           retiredPhysicalGenerations.add(generation);
+          diagnosticOwner?.abort();
           connection = null;
           presenceSession = '';
           connectionGeneration++;
@@ -440,6 +448,46 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     return device;
   };
   const adapter: JsDeviceAdapter = {
+    async openActiveDiagnostics(target, access, signal) {
+      ready();
+      if (signal.aborted) throw diagnosticError('interrupted');
+      if (diagnosticOwner) throw diagnosticError('operation_in_progress');
+      const link = connection;
+      if (!link || link.device.id !== target.id || link.device.serialNumber !== target.serialNumber) throw diagnosticError('not_connected');
+      const controller = new AbortController();
+      const check = () => {
+        ready();
+        if (controller.signal.aborted || link.generation !== connection?.generation ||
+            connection.device.id !== target.id || connection.device.serialNumber !== target.serialNumber) throw diagnosticError('interrupted');
+      };
+      const channel = new DiagnosticChannel({
+        deviceId: target.id, mtu: link.device.mtu ?? 23, check, nextTx: () => {
+          if (++diagnosticTx > 0xffffffff) throw diagnosticError('transaction_exhausted');
+          return diagnosticTx;
+        },
+        queue: <T>(work: (ctx:JsHostContext)=>Promise<T>, local:AbortSignal) =>
+          queueControl('ActiveDiagnostics', [], async ctx=>{ check(); return work(ctx); },local) as Promise<T>,
+        gatt: (ctx, work) => executor.gatt(ctx,work), ble:ports.ble, codec:core.codec.bind(core),
+        cleanupFailed:error=>executor.markCleanupFailed(error),
+      }, access.profile);
+      const cancel = () => controller.abort();
+      const release = () => {
+        signal.removeEventListener('abort',cancel);
+        controller.signal.removeEventListener('abort',stop);
+        if (diagnosticOwner===controller) diagnosticOwner=undefined;
+      };
+      const session = new ActiveDiagnosticSession(channel,async()=>{
+        check(); const bytes=await ports.randomBytes(16); check();
+        if(bytes.length!==16 || !bytes.some(Boolean)) throw diagnosticError('entropy_unavailable');
+        return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+      },check,controller.signal,release);
+      const stop = () => { void session.close().catch(e=>executor.markCleanupFailed(e)); };
+      diagnosticOwner=controller;
+      signal.addEventListener('abort',cancel,{once:true});
+      controller.signal.addEventListener('abort',stop,{once:true});
+      try { await session.open(access); check(); return session; }
+      catch(error) { await session.close(); throw error; }
+    },
     markCleanupFailed(error) { executor.markCleanupFailed(error); },
     checkOperation(operationId) {
       const lease = operationLeases.get(operationId);
@@ -494,6 +542,18 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       return await queueControl('subscribeToRecordingActivity', [physical], context =>
         allowed() ? owner.execute('subscribeToRecordingActivity', [physical, listener, refresh, allowed], context) : Promise.resolve(null)
       ) as RecordingActivitySubscription | null;
+    },
+    async readDiagnosticModel(target, signal) {
+      const device = captured();
+      if (device.id !== target.id || device.serialNumber !== target.serialNumber) throw diagnosticError('not_connected');
+      return await queueControl('readIdentity', [device], async context => {
+        const identity = await deviceControls.execute('readIdentity', [device], context) as Partial<NativeConnectedDevice>;
+        if (identity.serialNumber !== target.serialNumber) throw diagnosticError('binding_changed');
+        const model=String(identity.deviceType).trim().toLowerCase().replace(/[ -]/g,'_');
+        if (['bota_pin_pro','pin_pro'].includes(model)) return 'bota_pin_pro';
+        if (['bota_pin','bota_pin_4g'].includes(model)) return 'bota_pin';
+        return model==='bota_note' ? model : 'bota_unknown';
+      }, signal) as string;
     },
     async readInstalledFirmwareVersion(serialNumber) {
       const device = captured();
@@ -599,6 +659,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     },
     destroy() {
       closing = true;
+      diagnosticOwner?.abort();
       cancelQueuedControls();
       if (!destroyPromise) destroyPromise = (async () => {
         let failure: unknown;

@@ -695,12 +695,23 @@ Firmware may retain an acknowledged event locally. Legacy LIST still returns
 only pending events, and ACK still requires exact durable backend acceptance.
 Reading or exporting local history must never generate ACK.
 
+### User-initiated diagnostics (DES-005, candidate)
+
+The React Native runtime implements the candidate
 [DES-005](https://app.notion.com/p/DES-005-42ffb1290ea081d8b6a4f3375c425a2c)
-is a separate active-diagnostics review draft. Its proposed transport and
-sessions do not allocate production UUIDs or grant authority to existing
-recording, Find or reset credentials. New GATT registration, proof format,
-DSNP mapping, self-test adapters and an App report flow remain integration work.
-See the [firmware completion checklist](https://github.com/bota-dev/firmware/blob/feat/device-active-diagnostics/docs/device-active-diagnostics.md).
+request and indication pair in the diagnostics service. The candidate service
+is `B07A0007-0000-1000-8000-00805F9B34FB`, with `0003` for requests and
+`0004` for responses in the second UUID group. The host checks both properties
+before subscribing and writing. A board without the pair can still provide
+previously authorized basic status.
+
+Active sessions require diagnostic authorization independent of recording, Find
+and reset credentials. Reading or exporting a report leaves fault acknowledgement
+to the existing delivery flow. Production UUIDs and the proof format still
+require confirmation. The [active diagnostics contract and qualification checklist](docs/parity/active-diagnostics.md)
+covers framing, report generation and App rollout. The
+[firmware completion checklist](https://github.com/bota-dev/firmware/blob/main/docs/device-active-diagnostics.md)
+tracks GATT registration, DSNP mapping, self-test adapters and Note/Pin validation.
 
 ## Firmware Upload
 
