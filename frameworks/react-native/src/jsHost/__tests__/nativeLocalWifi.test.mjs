@@ -28,6 +28,17 @@ test('absent native module or security verifier refuses before resource acquisit
   }
   assert.equal(f.calls.length,0);
 });
+test('a complete checkpoint defers only a confirmed disabled radio and still fences owner and join', async () => {
+  const f = fixture();
+  f.native.preflight = async () => { throw Object.assign(new Error('other failure'), { code:'local_wifi_unavailable' }); };
+  await assert.rejects(f.port.preflight('device', f.context, false), { code:'local_wifi_unavailable' });
+  f.native.preflight = async () => { throw {code:'local_wifi_disabled'}; };
+  await f.port.preflight('device', f.context, false);
+  assert.deepEqual(f.calls, [['secure','device','1']]);
+  await assert.rejects(f.port.join(f.material, f.context), {code:'local_wifi_disabled', retryable:false});
+  assert.ok(!f.calls.some(([name]) => name === 'create'));
+});
+
 test('native network IO preserves the existing material and bounded reader contract', async () => {
   const f=fixture(); await f.port.preflight('device',f.context);
   f.material.downloadToken = Uint8Array.from({ length: 32 }, (_, i) => i % 2 ? 255 : 251);

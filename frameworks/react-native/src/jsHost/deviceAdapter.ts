@@ -16,7 +16,7 @@ import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceContr
 import { JsFileEffects } from './fileEffects';
 import { JsEncryptedUploadV2Catalog, JsEncryptedUploadV2Host, JsUploadContextExchange } from './encryptedUploadV2';
 import type { JsEncryptedUploadV2Material } from './encryptedUploadV2';
-import { readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
+import { checkpointCoversRecording, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
 import { JsMaterialEffects } from './materialEffects';
 import { JsStreamingEffects } from './streamingEffects';
 import { validateJsHostPorts } from './ports';
@@ -857,12 +857,15 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               const capability = await uploadCapabilities(device, context);
               if (!(capability instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
               const nativeCapability = { ...object(core.codec('nativeEncryptedUploadV2Capability', { bytes: Array.from(capability) })) };
+              const saved = await readTransferCheckpoint(core, ports.persistence, capture, context);
+              checkLease(lease, context.operation);
               let localCapability: Uint8Array | undefined;
               const readWifi = async () => {
                 if (!ports.localWifi || recording.markersRequired || device.mtu < 185) {
                   throw new BotaJsHostError('unsupported_capability', context.operation);
                 }
-                await ports.localWifi.preflight(device.id, context);
+                await ports.localWifi.preflight(device.id, context,
+                  !checkpointCoversRecording(saved, recording.ciphertextLength));
                 checkLease(lease, context.operation);
                 const value = await executor.gatt(context, () => ports.ble.read(
                   address(device, 'SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_CAPABILITIES'), context));
@@ -873,8 +876,6 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 nativeCapability.localWifiRawValueHex = Array.from(localCapability, value => value.toString(16).padStart(2, '0')).join('');
               };
               if (localWifi) await readWifi();
-              const saved = await readTransferCheckpoint(core, ports.persistence, capture, context);
-              checkLease(lease, context.operation);
               const decision = await requestProfile(operationId, lease, recording, nativeCapability, localWifi ? null : saved?.native ?? null, context);
               if (lease.cancelled) throw new BotaJsHostError('operation_cancelled', context.operation);
               const selected = materials.get(decision.materialRegistrationId);

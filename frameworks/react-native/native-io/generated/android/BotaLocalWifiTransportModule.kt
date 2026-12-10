@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
@@ -15,12 +16,33 @@ import dev.bota.sdk.localwifi.LocalWiFiHTTP
 import dev.bota.sdk.localwifi.LocalWiFiNetwork
 import dev.bota.sdk.reactnative.NativeBotaLocalWifiTransportSpec
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import org.json.JSONObject
+
+internal class PhoneWifiDisabled : IllegalStateException()
+
+internal fun checkPhoneWifi(state: Int?) {
+    // isWifiEnabled also returns false while enabling or when the state is unknown.
+    if (state == WifiManager.WIFI_STATE_DISABLED || state == WifiManager.WIFI_STATE_DISABLING) {
+        throw PhoneWifiDisabled()
+    }
+}
+
+internal fun awaitWifiNetwork(ready: CompletableFuture<*>, timeoutNanos: Long, phoneState: () -> Int?) {
+    try {
+        ready.get(timeoutNanos, TimeUnit.NANOSECONDS)
+    } catch (unavailable: ExecutionException) {
+        // onUnavailable has several causes. Recheck the switch in case it changed during selection.
+        checkPhoneWifi(phoneState())
+        throw unavailable
+    }
+}
 
 /** One foreground OS lease; the generated Rust/JS host owns all workflow policy. */
 internal class BotaLocalWifiTransportModule(private val context: ReactApplicationContext) :
@@ -113,6 +135,7 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
         context.addLifecycleEventListener(this)
     }
     override fun getName(): String = NAME
+    private fun phoneWifiState(): Int? = context.applicationContext.getSystemService(WifiManager::class.java)?.wifiState
     private fun foreground() {
         check(!destroyed && resumed && Build.VERSION.SDK_INT >= 29 && context.lifecycleState == LifecycleState.RESUMED)
         val permissions = listOf(Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE,
@@ -124,13 +147,16 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
     private fun invoke(promise: Promise, action: () -> Any?) {
         try { workers.execute {
             try { promise.resolve(action()) }
+            catch (_: PhoneWifiDisabled) { promise.reject("local_wifi_disabled", "Turn on Wi-Fi on your phone and try again.") }
             catch (_: Exception) { promise.reject("local_wifi_unavailable", "Local WiFi operation failed") }
         } } catch (_: Exception) { promise.reject("local_wifi_unavailable", "Local WiFi transport unavailable") }
     }
     private fun entry(id: String): Entry = synchronized(registry) { checkNotNull(current?.takeIf { it.id == id }) }
     private fun input(json: String): JSONObject { require(json.length <= 4096); return JSONObject(json) }
     override fun preflight(promise: Promise) = invoke(promise) {
-        synchronized(registry) { foreground(); check(current == null) }; null
+        synchronized(registry) { foreground(); check(current == null) }
+        checkPhoneWifi(phoneWifiState())
+        null
     }
     override fun createLease(promise: Promise) = invoke(promise) {
         foreground()
@@ -142,6 +168,7 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
     }
     override fun join(handle: String, inputJSON: String, promise: Promise) = invoke(promise) {
         foreground()
+        checkPhoneWifi(phoneWifiState())
         val data = input(inputJSON)
         val remaining = data.getDouble("remainingMs")
         require(remaining.isFinite() && remaining > 0 && remaining <= 4_294_967_295_000.0)
@@ -154,7 +181,7 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
             }
         }
         try {
-            network.ready.get(owner.deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+            awaitWifiNetwork(network.ready, owner.deadline - System.nanoTime(), ::phoneWifiState)
             owner.completeJoin({ resumed && context.lifecycleState == LifecycleState.RESUMED }, ::foreground)
         } finally { owner.lock.withLock { owner.joining = false; owner.idle.signalAll() } }
         null
