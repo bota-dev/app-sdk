@@ -1299,6 +1299,9 @@ async function delay(milliseconds: number, context: JsHostContext): Promise<void
 
 function errorMetadata(error: unknown): JsValue {
   const value = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+  // Keep the actionable host reason through the shared workflow's failure
+  // and cleanup path. Never forward arbitrary native messages or details.
+  if (value.code === 'local_wifi_disabled') return { code: 'feature_unavailable', detail: 'local_wifi_disabled' };
   return { code: typeof value.code === 'string' ? value.code : 'internal',
     ...(typeof value.protocolStatus === 'number' ? { protocolStatus: value.protocolStatus } : {}),
     detail: 'encrypted upload host effect failed' };

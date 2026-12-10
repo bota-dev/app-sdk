@@ -8,6 +8,7 @@ import { DeviceError } from '../utils/errors';
 export type TransitionReceipt = { success: boolean; error?: string; rejectedGrant?: true };
 
 export interface OwnedCommandControls {
+  assertRecordingWriteReady?(): void;
   nonce(check?: () => void): Promise<string | null>;
   record(action: 'start' | 'stop', grant: string, timing?: RecordingTiming): ReturnType<BotaDeviceSDKControlClient['requestStartRecording']>;
   // Only available while holding the generated runtime's exclusive GATT lease.

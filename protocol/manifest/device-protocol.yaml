@@ -303,6 +303,12 @@ constantGroups:
   recording_capabilities:
     RECORDING_CAPABILITIES_VERSION: 1
     RECORDING_CAP_PAUSE_RESUME: 1
+  recording_format:
+    RECORDING_FORMAT_SELECTOR: 3
+    RECORDING_FORMAT_SUPPORTED: 1
+    RECORDING_FORMAT_SELECTED: 2
+    RECORDING_FORMAT_MIN_MTU: 25
+    RECORDING_GRANT_LENGTH: 171
   lte_status:
     LTE_STATUS_OFF: 0
     LTE_STATUS_SEARCHING: 1
@@ -885,6 +891,7 @@ layouts:
       - { name: streaming_enabled, offset: 7, width: 1, encoding: bool_u8 }
       - { name: flush_interval_seconds, offset: 8, width: 1, encoding: u8, optional: true }
       - { name: heartbeat_mask, offset: 9, width: 1, encoding: bitmask_u8, optional: true }
+      - { name: recording_format_flags, offset: 11, width: 1, encoding: bitmask_u8, optional: true }
   WIFI_STATUS:
     minimumLength: 1
     fields:

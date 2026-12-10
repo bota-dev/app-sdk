@@ -21,6 +21,31 @@ pub fn recording_pause_capability(bytes: &[u8]) -> Option<bool> {
     }
 }
 
+pub fn decode_atomic_recording_activity(
+    bytes: &[u8],
+    pause_supported: bool,
+) -> Option<RecordingActivity> {
+    if bytes.len() != 23 {
+        return None;
+    }
+    let snapshot = parse_recording_state(bytes).ok()?;
+    let state = if !snapshot.active {
+        "idle"
+    } else if bytes[22] == 1 {
+        "paused"
+    } else {
+        "recording"
+    };
+    Some(RecordingActivity {
+        state,
+        recording_uuid: snapshot
+            .recording_uuid
+            .map(|uuid| uuid.to_string().replace('-', "")),
+        media_duration_ms: snapshot.media_duration_ms,
+        pause_supported,
+    })
+}
+
 /// Bracket DEVICE_STATUS with two fresh RECORDING_STATUS reads. A session
 /// transition, malformed snapshot or command result is never pause evidence.
 pub fn match_recording_activity(
@@ -80,6 +105,38 @@ pub fn match_recording_activity_with_capability(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_snapshot_binds_phase_identity_and_duration() {
+        let mut frame = [0_u8; 23];
+        let idle = decode_atomic_recording_activity(&frame, false).unwrap();
+        assert_eq!(idle.state, "idle");
+        assert_eq!(idle.recording_uuid, None);
+        assert!(!idle.pause_supported);
+        for (offset, value) in [(0, 2), (1, 2), (2, 1), (18, 1), (22, 1), (22, 2), (0, 1)] {
+            let mut invalid = frame;
+            invalid[offset] = value;
+            assert!(decode_atomic_recording_activity(&invalid, true).is_none());
+        }
+        frame[0] = 1;
+        frame[1] = 1;
+        frame[17] = 0xab;
+        frame[18..22].copy_from_slice(&0x12345678_u32.to_le_bytes());
+        for (paused, phase) in [(0, "recording"), (1, "paused")] {
+            frame[22] = paused;
+            let snapshot = decode_atomic_recording_activity(&frame, true).unwrap();
+            assert_eq!(snapshot.state, phase);
+            assert_eq!(
+                snapshot.recording_uuid.as_deref(),
+                Some("000000000000000000000000000000ab")
+            );
+            assert_eq!(snapshot.media_duration_ms, Some(0x12345678));
+            assert!(snapshot.pause_supported);
+        }
+        for len in [6, 18, 22] {
+            assert!(decode_atomic_recording_activity(&frame[..len], true).is_none());
+        }
+    }
 
     #[test]
     fn direct_upload_and_recording_capabilities_are_independent() {

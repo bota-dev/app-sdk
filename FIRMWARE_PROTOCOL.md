@@ -246,7 +246,8 @@ Scan starts with `01` on `0006/0004`. Ordinary connection status values remain
 | 7 | Streaming enabled | Boolean byte |
 | 8 | Streaming flush interval | Seconds; encoder caps at 128 |
 | 9 | Heartbeat mask | Bit7 explicit, bit0 WiFi, bit1 cellular |
-| 10..11 | Unset extension bytes | Current shared settings encoder writes zero |
+| 10 | Reserved on BES1700 | The SDK writes zero |
+| 11 | Recording format on READ | Bit0 advertises selection, bit1 is the current connection's selection. Ordinary settings writes send zero here. |
 
 Idle timeout 0 is immediate, 1..254 means 10..2540 seconds, and 255 means
 always on. A positive input below ten seconds encodes as 1. Without heartbeat
@@ -804,7 +805,8 @@ RECORDING_STATUS uses these exact packet lengths.
 | --- | --- | --- |
 | 18 | active u8@0; initiated_by u8@1; UUID[16]@2 | Activity/recording identity. Current firmware writes initiated_by=0, so do not use it to infer actual button versus App origin. |
 | 22 | Same 18-byte prefix followed by media_duration_ms u32LE@18 | Extended activity snapshot. |
-| 6 | active u8@0, zero bytes@1..4, result u8@5 | Command result. Byte 5 of either snapshot belongs to its UUID. |
+| 23 | Same 22-byte prefix followed by paused u8@22 | Atomic session snapshot. See [field and compatibility rules](#atomic-recording-snapshot-23-bytes-unreleased). |
+| 6 | active u8@0, zero bytes@1..4, result u8@5 | Command result. Byte 5 of each snapshot belongs to its UUID. |
 
 Result values: `00` success, `01` error, `02` already recording, `03` not
 recording, `04` invalid grant, `05` grant expired, `06` invalid state. These are
@@ -833,19 +835,19 @@ duration. Do not infer zero from absence. Only Stop ends the session.
 Commit both readable snapshots before notifying on Start, Pause, Resume and
 Stop. Send a command's unchanged **six-byte result first**, including failures.
 Older clients may complete a pending command on the first notification. The
-updated SDK ignores 22-byte frames for command completion. It still accepts a
+updated SDK ignores 22- and 23-byte frames for command completion. It still accepts a
 matching 18-byte legacy acknowledgment for Start or Stop only. Avoid
 interleaving unrelated snapshots ahead of a result. A command result never
 supplies a session UUID or elapsed time.
 
-Extended firmware always exposes a coherent 22-byte read, including ATT Read
+Earlier firmware using the fixed 22-byte format exposes a coherent read, including ATT Read
 Blob at nonzero offsets. Latch one snapshot for the sequence. At negotiated
 ATT MTU 25 or higher, notify the full 22 bytes. At MTU 23 or 24, notify the
 18-byte prefix and let the host read the full value. Never send 19–21 bytes.
 The six-byte result fits every supported link. Notify both characteristics
 on pause and resume, even when the prefix and rounded duration are unchanged.
 
-The generated RN runtime uses notifications as refresh hints. It brackets
+With the 18- and 22-byte formats, the generated RN runtime uses notifications as refresh hints. It brackets
 a fresh DEVICE_STATUS read with two RECORDING_STATUS reads. Both snapshots
 must agree on active, initiator and UUID, with a nonzero UUID for an active
 session. Paused duration must stay fixed across that read. Reject regressions
@@ -862,16 +864,97 @@ UUID bytes as command outcomes. Qualify each supported client before enabling
 pause on boards. The SDK changes alone do not establish firmware support.
 See the [React Native API](frameworks/react-native/README.md#optional-recording-activity).
 
+#### Atomic recording snapshot (23 bytes, unreleased)
+
+Reuse `RECORDING_STATUS` (`B07A0002 / 0003`). A complete 23-byte READ identifies
+the atomic layout. Bytes 0 through 21 retain their existing field definitions.
+
+| Offset | Field | Encoding |
+| --- | --- | --- |
+| 0 | active | u8, 0 idle or 1 active; pause keeps it at 1 |
+| 1 | initiated_by | u8, 0 local or 1 remote |
+| 2..17 | recording_uuid | Existing 16-byte session identity in wire order |
+| 18..21 | media_duration_ms | u32 little-endian, accumulated captured media time |
+| 22 | paused | u8, 0 or 1; meaningful together with active |
+
+| active | paused | State | Identity and clock |
+| --- | --- | --- | --- |
+| 0 | 0 | Idle | Zero UUID and zero duration |
+| 1 | 0 | Recording | Nonzero UUID, accumulating duration |
+| 1 | 1 | Paused | Same nonzero UUID, duration frozen until resume |
+| 0 | 1 | Invalid | Reject the snapshot |
+
+The audio owner publishes active, paused, initiator, UUID and capture-clock data
+at one state transition. Sample the running media clock against that same
+session. The BLE encoder copies the published observation, serializes each
+field explicitly, and latches the bytes across an ATT long read. Commit the
+snapshot before sending the existing six-byte command result. Reject invalid
+booleans, an inconsistent UUID or clock, and a duration regression across
+observations of the same recording. A failed confirmation leaves the outcome
+unconfirmed.
+
+The SDK discovers manual control through the separate read-only
+`RECORDING_CAPABILITIES` characteristic once per physical connection. A replacement
+connection, including one to the same device, obtains its own capability.
+Each subsequent checkpoint needs one fresh recording READ. A device can publish
+the atomic format with manual control disabled.
+
+#### Recording format selection on BES1700
+
+Start every physical connection in legacy format. In a complete 12-byte v2
+`DEVICE_SETTINGS` READ, byte 11 is `00` for firmware without selection,
+`01` for selectable legacy, or `03` for selected atomic format. Bit1 requires
+bit0. Reserve all other bits and ignore them when reading. A valid v1 packet
+or confirmed absence of the settings characteristic uses the legacy reader.
+A malformed v2 value, permission failure or timeout cannot establish support.
+
+On a provisioned, protected connection with actual ATT MTU ≥25, the SDK
+selects on first recording use. Read settings, then on `01` write exactly
+`03 01` with response to `DEVICE_SETTINGS` (PROVISIONING `0003/0006`).
+Read settings again on the same connection. `03` enables atomic reads.
+`01` retains legacy for this connection. Writing `03 00` restores legacy.
+Both selections are idempotent. The independent CONTROL characteristic
+`0002/0006` advertises manual recording commands.
+
+The BES public stack may acknowledge a write before dispatching its business
+callback. Serialize each selector with subsequent settings reads. Return `03`
+only after the recording service can serve 23 bytes. A read returning `01`
+must observe the final disposition of every preceding write. Ignore invalid
+values, malformed selection frames and enable requests below MTU 25. Dispatch
+the selector only for exactly two bytes starting with `03`. Keep the choice
+in the connection context. Overlay byte 11 on reads and exclude it from
+persistent settings, including after ordinary configuration writes.
+
+| Actual ATT MTU | Unselected READ / notification | Selected READ / notification |
+| --- | --- | --- |
+| 23 | 18 / 18 | Unavailable |
+| 24 | 22 / 18 | Unavailable |
+| 25 | 22 / 22 | 23 / 22 |
+| ≥26 | 22 / 22 | 23 / 23 |
+
+Each BES read in this table fits one response without a Read Blob terminator.
+An activity notification requests a fresh READ. On a short READ after verified
+selection, check settings once. If it reports `01`, discard those bytes and
+take a fresh legacy observation. A contradictory or missing confirmation
+leaves the format uncertain until reconnect. A write whose ATT completion
+cannot be established also requires a fresh connection. Disconnect releases
+the selection. A recording active across disconnect retains its UUID and
+media clock, including a frozen clock while paused.
+
 ### Manual BLE Pause and Resume
 
 Read the optional `RECORDING_CAPABILITIES` characteristic
 (`B07A0002-0006-1000-8000-00805F9B34FB`) over the same protected connection.
 Version 1 begins with two bytes: version `01`, then capability flags. Bit 0 of
 the flags covers Pause and Resume together. Return `01 01` when both commands,
-session checks, six-byte results and coherent 22-byte recording reads work.
+session checks, six-byte results and coherent 22- or 23-byte recording reads work.
 Otherwise return `01 00` or omit the characteristic. Readers ignore other flag
 bits and appended flag bytes. Unknown versions and short values grant no controls.
 A successful v1 read or confirmed absence is stable for that physical connection.
+A generated RN client enables manual controls only when the link can also
+write the complete 171-byte grant (ATT MTU ≥174). It can display a verified
+pause below that threshold. A lost command receipt on an issued write
+requires a fresh connection before another recording command can use a receipt.
 A reconnect discovers capabilities again. Keep `DEVICE_STATUS[8] & 0x80`
 exclusively for device-direct batch upload; status reports cannot grant recording controls.
 Old firmware keeps its existing Start and Stop behavior. Clients can still
@@ -884,7 +967,7 @@ writing a command.
 | Resume | `13` | Paused `08` | Recording `01`, media time continues |
 
 1. Serialize the attempt on the current BLE link. Read the coherent active
-   session as described above. Require the capability, 22-byte snapshots,
+   session as described above. Require the capability, snapshots with duration,
    expected source state and the UUID selected by the user.
 2. Obtain a [single-use recording grant](#recording-control-and-status).
    Recheck the link, capability, UUID and source after the grant
@@ -901,7 +984,8 @@ writing a command.
    result code. After a transition notify both status characteristics.
 5. The generated React Native runtime accepts results only after starting
    the control write. It ignores activity hints for command completion. After
-   success it reads both characteristics again and requires coherent activity
+   success it reads fresh activity again (one atomic snapshot or the legacy
+   three-read check) and requires coherent activity
    with the same UUID, capability, target state and nondecreasing duration.
    With the App's current-binding check, only an explicit rejection of an
    active recording's grant (`01 00 00 00 00 04` or `01 00 00 00 00 05`)
@@ -1120,7 +1204,7 @@ proof/key is part of the new JS status interface.
 
 Verify: marked LIST negotiation; 864-byte admission; interrupted/replayed `0x4A`
 and missing EOF documents; exact 632-byte receipts; wrong-owner rejection;
-durable-terminal-before-delete; ordinary unmarked compatibility; 6/18/22-byte
+durable-terminal-before-delete; ordinary unmarked compatibility; 6/18/22/23-byte
 recording status distinction; protected direct versus legacy BLE ownership;
 pending versus final playback; account/project/binding changes cancelling stale
 results.

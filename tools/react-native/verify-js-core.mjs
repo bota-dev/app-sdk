@@ -43,6 +43,10 @@ assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 7, 0] }).ok, false
 const sessionUuid = Array.from({ length: 16 }, (_, index) => index + 1);
 const activity = [1, 0, ...sessionUuid, 0x34, 0x12, 0, 0];
 const statusPaused = [80, 0, 8, ...Array(11).fill(0)];
+const settings = [2, ...Array(11).fill(0)];
+for (const [flags, expected] of [[0, 'legacy'], [1, 'selectable'], [2, null], [3, 'selected']]) {
+  assert.equal(codec('decodeRecordingFormat', { bytes: settings.with(11, flags) }).result, expected);
+}
 const matchedActivity = (after, status = statusPaused, pauseSupported = false) => codec('matchRecordingActivity', { before: activity, status, after, pauseSupported });
 assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused }).result.state, 'paused');
 assert.equal(codec('decodeDeviceStatus', { bytes: statusPaused.with(2, 9) }).result.state, 'ota');
@@ -57,13 +61,20 @@ for (const flags of [0, 0x80, 0x90]) {
   }
 }
 assert.equal(matchedActivity(activity, statusPaused.with(8, 0x80)).result.pauseSupported, false);
+const atomic = [...activity, 1];
+assert.deepEqual(codec('decodeAtomicRecordingActivity', { bytes: atomic, pauseSupported: false }).result,
+  matchedActivity(activity).result);
+assert.equal(codec('decodeAtomicRecordingActivity', { bytes: atomic.with(22, 2), pauseSupported: true }).result, null);
+for (const action of ['start', 'stop']) {
+  assert.equal(codec('decodeRecordingControlNotification', { bytes: atomic, action }).result, null);
+}
 for (const [action, opcode] of [['pause', 0x12], ['resume', 0x13]]) {
   assert.deepEqual(codec('encodeRecordingControlCommand', { action }).result, [opcode]);
   const receipt = bytes => codec('decodeRecordingControlNotification', { bytes, action });
   assert.equal(receipt([1, 0, 0, 0, 0, 0]).result.success, true);
   assert.equal(receipt([0, 0, 0, 0, 0, 4]).result.error, 'invalid_grant');
   assert.equal(receipt([0, 0, 0, 0, 0, 0]).ok, false);
-  for (const hint of [[1], [1, 0, 0, 1, 0, 0], activity.slice(0, 18), activity]) {
+  for (const hint of [[1], [1, 0, 0, 1, 0, 0], activity.slice(0, 18), activity, atomic]) {
     assert.equal(receipt(hint).result, null);
   }
 }

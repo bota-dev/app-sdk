@@ -16,6 +16,61 @@ pub struct ParsedConnectionSettings {
     pub supported_version: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingFormat {
+    Legacy,
+    Selectable,
+    Selected,
+}
+
+/// The reserved bytes of ordinary settings writes never select a recording format.
+pub fn recording_format(settings: &[u8]) -> Option<RecordingFormat> {
+    match settings.first()? {
+        1 if settings.len() >= protocol::DEVICE_SETTINGS_MINIMUM_LENGTH => {
+            Some(RecordingFormat::Legacy)
+        }
+        2 if settings.len() == protocol::DEVICE_SETTINGS_FIXED_LENGTH => {
+            let flags = settings[protocol::DEVICE_SETTINGS_RECORDING_FORMAT_FLAGS_OFFSET];
+            let available = flags & protocol::RECORDING_FORMAT_SUPPORTED != 0;
+            let selected = flags & protocol::RECORDING_FORMAT_SELECTED != 0;
+            match (available, selected) {
+                (false, false) => Some(RecordingFormat::Legacy),
+                (true, false) => Some(RecordingFormat::Selectable),
+                (true, true) => Some(RecordingFormat::Selected),
+                (false, true) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn recording_format_selection(atomic: bool) -> [u8; 2] {
+    [protocol::RECORDING_FORMAT_SELECTOR, u8::from(atomic)]
+}
+
+#[cfg(test)]
+#[test]
+fn distinguishes_settings_versions_and_connection_selection() {
+    assert_eq!(recording_format(&[1; 8]), Some(RecordingFormat::Legacy));
+    assert_eq!(recording_format(&[2; 11]), None);
+    assert_eq!(recording_format(&[3; 12]), None);
+    for (flag, expected) in [
+        (0, Some(RecordingFormat::Legacy)),
+        (1, Some(RecordingFormat::Selectable)),
+        (2, None),
+        (3, Some(RecordingFormat::Selected)),
+        (0x81, Some(RecordingFormat::Selectable)),
+    ] {
+        let mut settings = [0; 12];
+        settings[0] = 2;
+        settings[11] = flag;
+        assert_eq!(recording_format(&settings), expected);
+    }
+    assert_eq!(recording_format_selection(true), [3, 1]);
+    assert_eq!(recording_format_selection(false), [3, 0]);
+}
+
 pub fn parse_connection_settings(bytes: &[u8]) -> Result<ParsedConnectionSettings, DeviceSdkError> {
     let cursor = Cursor::new(bytes);
     let version = if cursor.len() >= 1 { cursor.u8(0)? } else { 0 };

@@ -1,6 +1,6 @@
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
-import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
+import { canonical, checkpointCoversRecording, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 import { logger } from '../utils/logger';
 
 // Only report protocol labels. Never pass a frame, connection identity or key to a log handler.
@@ -42,8 +42,9 @@ export interface JsLocalWifiLease {
 }
 export interface JsLocalWifiPort {
   /** Verify OS availability and current App owner. Shared Rust control authentication
-   * runs separately before any local command or hotspot material is accepted. */
-  preflight(peripheralId: string, context: JsHostContext): Promise<void>;
+   * runs separately before any local command or hotspot material is accepted.
+   * A full checkpoint may only need receipt delivery. Always recheck on join. */
+  preflight(peripheralId: string, context: JsHostContext, requiresNetwork?: boolean): Promise<void>;
   /** Join WPA2-CCMP SoftAP. Never infer authorization from a BLE name/JustWorks.
    * On rejection/cancellation, join must clean up any partially acquired network. */
   join(material: JsLocalWifiMaterial, context: JsHostContext): Promise<JsLocalWifiLease>;
@@ -109,7 +110,8 @@ export class JsLocalWifiTransfer {
     if (!this.options.ports.localWifi || !this.options.ports.files?.flush || this.options.maximumWriteBytes < 182) {
       throw new BotaJsHostError('unsupported_capability', context.operation);
     }
-    await this.step(context, () => this.options.ports.localWifi!.preflight(this.options.peripheralId, context));
+    const requiresNetwork = !checkpointCoversRecording(this.options.savedTransfer, this.request.ciphertext_length);
+    await this.step(context, () => this.options.ports.localWifi!.preflight(this.options.peripheralId, context, requiresNetwork));
     const value = await this.step(context, () => this.options.gatt(context, () =>
       this.options.ports.ble.read(this.address('CHAR_LOCAL_WIFI_CAPABILITIES'), context)));
     this.rpc('Capabilities', { bytes: Array.from(bytes(value)), att_mtu: this.options.maximumWriteBytes + 3 });

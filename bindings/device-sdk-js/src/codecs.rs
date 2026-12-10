@@ -320,8 +320,10 @@ impl CodecState {
             | "encodeRecordingControlCommand"
             | "decodeRecordingControlResult"
             | "decodeRecordingControlNotification"
-            | "decodeRecordingPauseCapability"
             | "matchRecordingActivity"
+            | "decodeAtomicRecordingActivity"
+            | "decodeRecordingPauseCapability"
+            | "decodeRecordingFormat"
             | "decodeRecordingState"
             | "encodeWiFiGrant"
             | "encodeWiFiCredentials"
@@ -483,7 +485,7 @@ impl CodecState {
                     return Err(invalid("invalid recording control action"));
                 }
                 // Only legacy 18-byte state reports can acknowledge a matching action.
-                if request.bytes.len() == 22 {
+                if matches!(request.bytes.len(), 22 | 23) {
                     return output(&Option::<dto::WebResult>::None);
                 }
                 if request.bytes.len() == 18 {
@@ -496,6 +498,20 @@ impl CodecState {
             }
             "decodeRecordingPauseCapability" => {
                 output(&recording_pause_capability(&input::<Bytes>(value)?.bytes))
+            }
+            "decodeRecordingFormat" => output(&recording_format(&input::<Bytes>(value)?.bytes)),
+            "decodeAtomicRecordingActivity" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Snapshot {
+                    bytes: Vec<u8>,
+                    pause_supported: bool,
+                }
+                let snapshot = input::<Snapshot>(value)?;
+                output(&decode_atomic_recording_activity(
+                    &snapshot.bytes,
+                    snapshot.pause_supported,
+                ))
             }
             "matchRecordingActivity" => {
                 #[derive(Deserialize)]
@@ -515,7 +531,12 @@ impl CodecState {
                 )?)
             }
             "decodeRecordingState" => {
-                let state = parse_recording_state(&input::<Bytes>(value)?.bytes)?;
+                let bytes = input::<Bytes>(value)?.bytes;
+                let state = match parse_recording_state(&bytes) {
+                    Ok(state) => state,
+                    Err(_) if bytes.len() == 23 => return public_output(Value::Null),
+                    Err(error) => return Err(error),
+                };
                 let mut result = object!({"active":state.active,"initiatedBy":if state.initiated_remotely {"remote"} else {"local"}});
                 if let Some(uuid) = state.recording_uuid {
                     result["recordingId"] = Value::String(uuid.to_string());
@@ -1195,6 +1216,8 @@ fn metadata() -> Value {
         "operationTimeoutMs":30000,"contextTimeoutMs":30000,"contextPollIntervalMs":150,"protocolRevision":wire::PROTOCOL_REVISION,"firmwareRecoveryTimeoutMs":bota_device_sdk_core::workflow::RECONNECT_TIMEOUT_MS,"mtuObservationAttempts":crate::host_policy::BLE_MTU_OBSERVATION_ATTEMPTS,"mtuObservationDelayMs":crate::host_policy::BLE_MTU_OBSERVATION_DELAY_MS});
     macro_rules! constants { ($($name:ident),* $(,)?) => { $(result[stringify!($name)]=object!(wire::$name);)* }; }
     constants!(
+        RECORDING_FORMAT_MIN_MTU,
+        RECORDING_GRANT_LENGTH,
         DEFAULT_MTU,
         MAX_MTU,
         SERVICE_DEVICE_INFO,
@@ -1283,6 +1306,7 @@ fn metadata() -> Value {
         SERVICE_BOTA_IDENTITY,
         CHAR_BOTA_SERIAL_NUMBER
     );
+    result["recordingAtomicSelection"] = object!(recording_format_selection(true));
     result
 }
 
