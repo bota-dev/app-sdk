@@ -76,6 +76,8 @@ pub struct WiFiScanNetwork {
     pub quality: u8,
     pub is_current: bool,
     pub is_open: bool,
+    #[serde(default)]
+    pub is_saved: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -207,7 +209,7 @@ pub fn parse_wifi_scan_result(bytes: &[u8]) -> Result<WiFiScanUpdate, DeviceSdkE
         offset += 1;
         let flags = cursor.u8(offset)?;
         offset += 1;
-        let is_current = flags & 0x01 != 0;
+        let is_current = flags & protocol::WIFI_SCAN_FLAG_CURRENT != 0;
         if is_current {
             current_ssid = Some(ssid.clone());
         }
@@ -215,7 +217,8 @@ pub fn parse_wifi_scan_result(bytes: &[u8]) -> Result<WiFiScanUpdate, DeviceSdkE
             ssid,
             quality,
             is_current,
-            is_open: flags & 0x02 != 0,
+            is_open: flags & protocol::WIFI_SCAN_FLAG_OPEN != 0,
+            is_saved: flags & protocol::WIFI_SCAN_FLAG_SAVED != 0,
         });
     }
 

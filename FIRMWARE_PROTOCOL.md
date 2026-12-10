@@ -257,6 +257,46 @@ The archived SDK's explicit `recording_mode` byte10 is not exposed by this
 shared settings model; do not claim that API from the historical document.
 See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 
+### Device-saved WiFi networks (unreleased)
+
+A scan-complete notification on `0006/0004` is `02 | count:u8 | entries…`.
+Each entry is `ssid_length:u8 | ssid:utf8 | quality:u8 | flags:u8`. The count
+is the number of complete entries sent. The SSID length is in bytes (up to 32).
+
+| Flags bit | Mask | Meaning |
+| --- | --- | --- |
+| 0 | `0x01` | The device is currently connected to this network. |
+| 1 | `0x02` | The network is open. |
+| 2 | `0x04` | The device has a reusable profile for this SSID and supports the saved-profile request below. |
+
+Set bit 2 only when the device can select a matching profile in its current
+binding and the profile is compatible with the scanned network's security. Leave bit 2
+clear if the SSID alone cannot identify a unique eligible profile.
+Never derive it from connection history or the current SSID alone. The flags
+are independent. Receivers ignore reserved bits. Older senders leave bit 2
+clear and older receivers can read the same entry length.
+
+For example, the saved, secured, currently disconnected network `GT-CS` with
+quality 80 is reported as `02 01 05 47 54 2D 43 53 50 04`. The React Native
+SDK exposes bit 2 as `WiFiScanNetwork.isSaved`. On selection the App calls
+`connectSavedWiFi(deviceId, ssid, grant)` using the exact scanned SSID and a
+fresh `set` grant. The firmware must implement the
+[saved-profile selector](protocol/wifi-config-v2.md#reconnect-using-a-device-saved-profile)
+before advertising the bit. Only a connected status for the requested SSID
+confirms the switch.
+
+Run these acceptance checks with matching firmware, SDK and App builds.
+
+- [ ] Scan a current network, a saved secured network and a new secured network
+  together. Verify their independent flags and the App's saved labels.
+- [ ] Tap the saved secured network. Verify the device receives the exact SSID,
+  reuses its own credentials, and the App moves the checkmark only after the
+  device reports the new SSID.
+- [ ] Remove the profile between scan and selection. Verify an authenticated
+  failure and explicit credential entry. Check that a new secured network, an
+  open network and a device with the saved bit clear still follow their usual
+  join flows.
+
 ## Device Status
 
 `DEVICE_STATUS` (`0002/0001`) has a minimum 14-byte payload, with optional fields:

@@ -533,6 +533,8 @@ export interface WiFiScanNetwork {
   isCurrent: boolean;
   /** Open network (no password required) */
   isOpen?: boolean;
+  /** The device can reconnect to this SSID with a profile it has stored. */
+  isSaved?: boolean;
 }
 
 /**
