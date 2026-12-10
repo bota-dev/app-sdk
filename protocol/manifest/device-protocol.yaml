@@ -226,6 +226,12 @@ constantGroups:
     WIFI_STATUS_DISCONNECTED: 4
   wifi_scan_commands:
     WIFI_SCAN_CMD_START: 1
+  wifi_scan_flags:
+    WIFI_SCAN_FLAG_CURRENT: 1
+    WIFI_SCAN_FLAG_OPEN: 2
+    WIFI_SCAN_FLAG_SAVED: 4
+  wifi_credential_selectors:
+    WIFI_USE_SAVED_PASSWORD: 255
   wifi_scan_status:
     WIFI_SCAN_STATUS_SCANNING: 1
     WIFI_SCAN_STATUS_DONE: 2
