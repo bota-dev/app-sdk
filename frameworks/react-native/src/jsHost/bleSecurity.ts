@@ -37,6 +37,15 @@ const required = () => failure('ble_security_required', 'Secure Bluetooth pairin
  * port in the generated runtime; it calls ensureSecure before adopting a link.
  * Unsupported firmware or missing Android native code fails without a downgrade. */
 export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkSecurityOptions): JsBlePort {
+  return buildBleSecurityPort(manager, options, false);
+}
+
+/** Add the protected diagnostics probe to an existing basic-connection profile. */
+export function createDiagnosticBlePlxPort(manager: BlePlxManager, options: BleLinkSecurityOptions): JsBlePort {
+  return buildBleSecurityPort(manager, options, true);
+}
+
+function buildBleSecurityPort(manager: BlePlxManager, options: BleLinkSecurityOptions, diagnosticOnly: boolean): JsBlePort {
   const base = createPlatformBlePlxPort(manager, options.platform);
   const timeoutMs = options.timeoutMs ?? 60_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
@@ -76,11 +85,11 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
     await link.observer?.remove();
     if (links.get(id) === link) links.delete(id);
   };
-  return {
+  const secured: JsBlePort = {
     ...base,
     async connect(id, context, mode) {
-      if (!['android', 'ios'].includes(options.platform) || options.platform === 'android' &&
-          (typeof options.bonding?.ensureBond !== 'function' || typeof options.bonding?.cancelBond !== 'function')) {
+      if (!diagnosticOnly && (!['android', 'ios'].includes(options.platform) || options.platform === 'android' &&
+          (typeof options.bonding?.ensureBond !== 'function' || typeof options.bonding?.cancelBond !== 'function'))) {
         throw failure('ble_security_unavailable', 'Install an app build with Bluetooth security support.');
       }
       await retire(id);
@@ -114,6 +123,8 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
       await retire(id);
     },
     async ensureSecure(id, context) {
+      if (!['android', 'ios'].includes(options.platform) || (options.platform === 'android' &&
+          (!options.bonding?.ensureBond || !options.bonding.cancelBond))) throw required();
       const link = current(id);
       check(context, id, link);
       // Never treat an earlier read or a retained bond as evidence for this attempt.
@@ -225,4 +236,7 @@ export function createSecureBlePlxPort(manager: BlePlxManager, options: BleLinkS
       catch (error) { await subscription.remove(); throw error; }
     },
   };
+  if (!diagnosticOnly) return secured;
+  return { ...base, connect: secured.connect, disconnect: secured.disconnect, observeDisconnect: secured.observeDisconnect,
+    verifyDiagnosticSecurity: secured.ensureSecure };
 }

@@ -325,6 +325,8 @@ export class BleMonitor {
       connect: (id, c, mode) => this.observe(this.owner(c), 'connect', () => port.connect(id, c, mode)),
       discoverServices: (id, c) => this.observe(this.owner(c), 'discover', () => port.discoverServices(id, c)),
       ensureSecure: port.ensureSecure && ((id, c) => this.observe(this.owner(c), 'security', () => port.ensureSecure!(id, c))),
+      verifyDiagnosticSecurity: port.verifyDiagnosticSecurity?.bind(port),
+      hasDiagnosticPair: port.hasDiagnosticPair?.bind(port),
       hasService: port.hasService && ((id, service, c) =>
         this.observe(this.owner(c), 'has_service', () => port.hasService!(id, service, c))),
       getMtu: port.getMtu && ((id, c) => this.observe(this.owner(c), 'mtu', () => port.getMtu!(id, c))),
