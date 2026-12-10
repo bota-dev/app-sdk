@@ -306,6 +306,8 @@ export class JsDeviceControls {
       case 'configureSecureWiFi':
       case 'configureWiFi':
         return this.configureWiFi(json(args[1]), json(args[2]), json(args[3]), connection, context);
+      case 'connectSavedWiFi':
+        return this.configureWiFi(json(args[1]), '', json(args[2]), connection, context, true);
       case 'disconnectWiFi':
         return this.configureWiFi('', '', undefined, connection, context);
       case 'readWiFiProvisioningVersion':
@@ -516,7 +518,7 @@ export class JsDeviceControls {
   }
 
   private async configureWiFi(ssid: JsValue, password: JsValue, grant: unknown,
-    connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
+    connection: JsControlConnection, context: JsHostContext, useSaved = false): Promise<JsValue> {
     let authority: Record<string, JsValue>;
     try { authority = record(typeof grant === 'string' ? JSON.parse(grant) : json(grant)); }
     catch { throw controlError('invalid_input', context.operation); }
@@ -533,6 +535,7 @@ export class JsDeviceControls {
     const capacity = Math.min(this.capacity(connection), 512);
     const prepared = record(this.codec('wifiProvisioning', { Create: {
       grant: authority, ssid, password, nonce, serial: connection.device.serialNumber, capacity,
+      ...(useSaved ? { useSaved: true } : {}),
     } }));
     const id = prepared.id!;
     const credentials = bytes(prepared.credentials);

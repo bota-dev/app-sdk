@@ -7,6 +7,17 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Device-saved WiFi networks
+
+Use `devices.scanWiFiNetworks(device)` to populate the list. In the generated
+React Native runtime, an entry with `isSaved === true` supports one-tap reconnect.
+Request a fresh personal WiFi `set` grant, then call
+`devices.connectSavedWiFi(device.id, network.ssid, grant)`. Preserve the exact
+SSID. A successful receipt means the device scheduled the request. Show the
+network as connected after the device reports a connected status for that SSID.
+When `isSaved` is false or absent, use the regular join form. See the
+[firmware contract](../../FIRMWARE_PROTOCOL.md#device-saved-wifi-networks-unreleased).
+
 ## Device firmware update status
 
 A fresh device status can report `state: 'ota'` when firmware advertises

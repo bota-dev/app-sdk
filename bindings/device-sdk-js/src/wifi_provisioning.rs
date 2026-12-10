@@ -37,6 +37,8 @@ enum Request {
         grant: Box<Grant>,
         ssid: String,
         password: String,
+        #[serde(default, rename = "useSaved")]
+        use_saved: bool,
         nonce: String,
         serial: String,
         capacity: usize,
@@ -68,6 +70,7 @@ impl WifiProvisioningCodecs {
                 grant,
                 ssid,
                 password,
+                use_saved,
                 nonce,
                 serial,
                 capacity,
@@ -115,7 +118,14 @@ impl WifiProvisioningCodecs {
                     .map_err(|_| invalid("invalid secure WiFi key"));
                 key.fill(0);
                 let mut session = WifiProvisioning::new(key_array?, &envelope, request, action)?;
-                let credentials = session.seal_credentials(&ssid, &password)?;
+                let credentials = if use_saved {
+                    if !password.is_empty() {
+                        return Err(invalid("saved WiFi reconnect accepts only an SSID"));
+                    }
+                    session.seal_saved_network(&ssid)?
+                } else {
+                    session.seal_credentials(&ssid, &password)?
+                };
                 if credentials.len() > capacity {
                     return Err(invalid("WiFi configuration requires a larger ATT MTU"));
                 }

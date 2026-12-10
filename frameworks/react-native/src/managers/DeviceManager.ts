@@ -779,6 +779,11 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.configureWiFi(deviceId, credentials, grant);
   }
 
+  /** Reuse a device-saved profile with fresh set authority for this connection. */
+  async connectSavedWiFi(deviceId: string, ssid: string, grant: WiFiConfigGrant): Promise<WiFiConfigResult> {
+    return this.client.wifi.connectSaved(this.requireConnected(deviceId), ssid, grant);
+  }
+
   async configureWiFi(
     deviceId: string,
     credentials: WiFiCredentials,

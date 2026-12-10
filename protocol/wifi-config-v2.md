@@ -158,8 +158,9 @@ they never produce an unauthenticated success. Ordinary WiFi status packets
 (including SSID-bearing status) are not configuration receipts. A result from
 another request/action, a reflected credential or a duplicate fails validation.
 
-Set success means encrypted A/B journal commit and readback verification, then
-radio connection scheduling. DHCP/association success is reported separately.
+When supplying new credentials, set success means encrypted A/B journal commit
+and readback verification, then radio connection scheduling. DHCP/association
+success is reported separately.
 Disconnect stops the connection and preserves encrypted profiles; this profile
 does not implement forget/delete. Firmware enables protected personal storage
 independently of enterprise managed WiFi. It disables vendor plaintext saves,
@@ -167,6 +168,25 @@ raw PMK caching and credential logs. Legacy profile migration deletes a source
 only after encrypted commit; failure prevents using that source. Factory reset
 clears protected journals and legacy PMK. Physical flash remanence and hardware
 reboot/factory-reset behavior still require target qualification.
+
+### Reconnect using a device-saved profile
+
+Firmware advertising scan flag `0x04` accepts the credential plaintext
+`ssid_length:u8 || FF || exact_ssid_utf8` under a fresh v2/v3 `set` grant.
+The second byte selects a stored profile. The frame ends after the SSID and
+contains zero password bytes.
+Password lengths `00..40` (hex) keep their existing meaning, including `00`
+for explicitly configuring an open network. Older parsers reject `FF`.
+
+Authenticate the frame and validate its length. The SSID must be 1..32 UTF-8
+bytes without NUL. Resolve the exact SSID against the device's currently
+eligible profiles and use the saved security mode and credentials. If the SSID
+matches no eligible profile or matches several, return the authenticated storage
+error (4) before scheduling a connection.
+Preserve the credential store on both success and failure. Never try an open
+connection as a fallback. Return success only after scheduling the connection,
+then report its outcome on the ordinary status characteristic. The device never
+returns a password to the SDK. The backend receives the existing grant request.
 
 ## Verification and rollout
 
