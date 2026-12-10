@@ -468,6 +468,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         try {
           if (context.signal.aborted) attempt.cancel();
           return await work({
+            assertRecordingWriteReady: () => owner.assertRecordingWriteReady(physical, context),
             nonce: check => owner.execute('readAuthNonce', [physical, check], context) as Promise<string | null>,
             record: (action, grant, timing) => owner.execute(action === 'start' ? 'requestStartRecording' : 'requestStopRecording',
               [physical, grant], context, timing) as ReturnType<OwnedCommandControls['record']>,

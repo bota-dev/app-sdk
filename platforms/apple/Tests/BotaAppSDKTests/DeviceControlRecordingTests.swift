@@ -9,6 +9,7 @@ final class DeviceControlRecordingTests: XCTestCase {
             notifications: [BotaBluetoothUUIDs.recordingStatus: [
                 Data(repeating: 0, count: 18),
                 Data([1, 0, 1]) + Data(repeating: 0, count: 19),
+                Data([1, 0, 1]) + Data(repeating: 0, count: 20),
                 Data([1, 1, 0, 0, 0, 0]),
             ]]
         )

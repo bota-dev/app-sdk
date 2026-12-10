@@ -166,7 +166,7 @@ public actor DeviceControlManager {
         let task = Task {
             do {
                 for try await data in source {
-                    guard data.count == 18 || data.count == 22 else { continue }
+                    guard data.count == 18 || data.count == 22 || data.count == 23 else { continue }
                     pair.continuation.yield(try runtime.parseRecordingState(data))
                 }
                 pair.continuation.finish()
@@ -332,7 +332,7 @@ public actor DeviceControlManager {
         try await withThrowingTaskGroup(of: RecordingControlResult.self) { group in
             group.addTask {
                 for try await data in notifications {
-                    if data.count == 22 { continue }
+                    if data.count == 22 || data.count == 23 { continue }
                     if data.count == 18 {
                         guard try runtime.parseRecordingState(data).active == expectedActive else { continue }
                     }
