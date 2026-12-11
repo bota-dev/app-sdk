@@ -528,6 +528,14 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+          # Key the cache on the dependency locks, so a lock change saves a fresh cache that holds the
+          # unit-test libraries too; otherwise every run downloads them and Maven Central rate-limits it.
+          cache-dependency-path: |
+            platforms/android/**/*.gradle.kts
+            platforms/android/**/gradle.lockfile
+            platforms/android/settings-gradle.lockfile
+            platforms/android/gradle/libs.versions.toml
+            platforms/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
