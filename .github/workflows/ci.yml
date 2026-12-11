@@ -537,6 +537,15 @@ jobs:
             platforms/android/gradle/libs.versions.toml
             platforms/android/gradle/wrapper/gradle-wrapper.properties
 
+      # Robolectric downloads its Android runtime jars (API 26 and 35) into ~/.m2 at test time,
+      # outside the Gradle cache, so without this Maven Central rate limits can fail the tests.
+      - name: Cache Robolectric Android runtimes
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('platforms/android/gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
+
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
