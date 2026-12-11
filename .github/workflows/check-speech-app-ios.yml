@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: |
             frameworks/react-native/package-lock.json
             tests/consumers/react-native-speech/package-lock.json
-      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+      - uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1.347.0
         with:
           ruby-version: "3.3.13"
           bundler: "2.6.9"
