@@ -92,8 +92,13 @@ Protocol enum values are:
 | WiFi channel | `0x02` |
 | cellular channel | `0x03` |
 | development environment | `0x00` |
-| gamma environment | `0x01` |
-| production environment | `0x02` |
+| production environment | `0x01` |
+| gamma environment | `0x02` |
+
+For ordinary Encrypted Upload v2, this mapping applies to the signed upload
+context, authorization, and completion receipt. Use matching backend and firmware
+builds; do not retry verification with a different environment value. Find binding
+confirmation (`BOTABND1`) is a separate contract and is not changed here.
 
 The initial algorithm identifiers are:
 
