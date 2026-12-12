@@ -1,5 +1,13 @@
 # Architecture
 
+The optional Rust [Local Mode adapter](core/device-sdk-core/src/protocol/local_mode/mod.rs)
+binds one installation offline, recovers uncertain confirmation and reads an
+authenticated recording catalog. A native host supplies the exclusive GATT
+link, OS randomness, prompts and atomic secure storage. See the
+[host contract](docs/parity/local-mode.md). The `local-mode` feature defaults
+off. Shipping facades have no Local entry point. Online provisioning and
+upload authorization remain independent.
+
 The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 assigns paused to device state `0x08` and extends the existing recording snapshot
 with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)

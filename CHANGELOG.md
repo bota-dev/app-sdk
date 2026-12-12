@@ -19,6 +19,11 @@ tracked separately.
 
 ## Unreleased
 
+- The opt-in Rust [Local Mode adapter](docs/parity/local-mode.md#factory-identity-acceptance)
+  verifies FactoryCert profile 2 for offline binding. Set the trusted signing
+  purpose to `DEVICE_IDENTITY_SIGNING_OID`. Client-auth-only and mixed-use
+  certificates fail before the physical confirmation prompt.
+
 - Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
   `0x09` as OTA across the SDKs. Legacy firmware can still update without
   advertising this mode. Existing transfer and installation checks remain
