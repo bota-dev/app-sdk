@@ -72,6 +72,9 @@ services:
       - { name: CHAR_BACKEND_PUBKEY, uuid: B07A0005-0003-1000-8000-00805F9B34FB, introduced: P10 }
       - { name: CHAR_DEVICE_CERT, uuid: B07A0005-0004-1000-8000-00805F9B34FB, introduced: P4 }
       - { name: CHAR_LINK_SECURITY, uuid: B07A0005-0005-1000-8000-00805F9B34FB, introduced: ble-link-security-v1 }
+      - { name: CHAR_FACTORY_CHALLENGE, uuid: B07A0005-0006-1000-8000-00805F9B34FB, introduced: online-factory-proof-v1 }
+      - { name: CHAR_FACTORY_SIGNATURE, uuid: B07A0005-0007-1000-8000-00805F9B34FB, introduced: online-factory-proof-v1 }
+      - { name: CHAR_CERTIFICATE_RECEIPT, uuid: B07A0005-0008-1000-8000-00805F9B34FB, introduced: online-factory-proof-v1 }
   - name: SERVICE_BOTA_WIFI_CONFIG
     uuid: B07A0006-0000-1000-8000-00805F9B34FB
     characteristics:
@@ -416,6 +419,15 @@ constantGroups:
     ENCRYPTED_UPLOAD_V2_BLOB_KIND_LOCAL_WIFI_CONTROL: 7
     ENCRYPTED_UPLOAD_V2_BLOB_KIND_COUNTRY_CONFIG: 8
     ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND: 9
+  online_factory_proof:
+    FACTORY_BIND: 1
+    FACTORY_RECOVER: 2
+    FACTORY_SELECT_PAGE: 3
+    FACTORY_SIGNATURE_PAGES: 4
+    CERTIFICATE_RECEIPT_VERSION: 1
+    CERTIFICATE_RECEIPT_PENDING: 0
+    CERTIFICATE_RECEIPT_INSTALLED: 1
+    CERTIFICATE_RECEIPT_FAILED: 2
   ble_link_security:
     BLE_LINK_SECURITY_VERSION: 1
     BLE_LINK_SECURITY_ENCRYPTED: 1
@@ -476,6 +488,10 @@ constantGroups:
     ENCRYPTED_UPLOAD_V2_MODE_STREAMING: 2
 
 wordConstantGroups:
+  online_certificate:
+    CERTIFICATE_PEM_MAX_BYTES: 2046
+    CERTIFICATE_RECEIPT_TIMEOUT_MS: 8000
+    CERTIFICATE_RECEIPT_POLL_MS: 250
   encrypted_upload_v2_authorization_flags:
     ENCRYPTED_UPLOAD_V2_AUTH_GENERIC_TARGET: 16
     ENCRYPTED_UPLOAD_V2_AUTH_KNOWN_MASK: 31
@@ -622,6 +638,27 @@ asciiStrings:
   ENCRYPTED_UPLOAD_V2_DOMAIN_PUBLICATION: bota/enc-v2/publication/v1
 
 layouts:
+  FACTORY_CHALLENGE_FRAME:
+    minimumLength: 18
+    fixedLength: 18
+    fields:
+      - { name: purpose, offset: 0, width: 1, encoding: u8 }
+      - { name: index, offset: 1, width: 1, encoding: u8 }
+      - { name: data, offset: 2, width: 16, encoding: bytes }
+  FACTORY_SIGNATURE_FRAME:
+    minimumLength: 18
+    fixedLength: 18
+    fields:
+      - { name: index, offset: 0, width: 1, encoding: u8 }
+      - { name: count, offset: 1, width: 1, encoding: u8 }
+      - { name: data, offset: 2, width: 16, encoding: bytes }
+  CERTIFICATE_RECEIPT:
+    minimumLength: 18
+    fixedLength: 18
+    fields:
+      - { name: version, offset: 0, width: 1, encoding: u8 }
+      - { name: status, offset: 1, width: 1, encoding: u8 }
+      - { name: digest, offset: 2, width: 16, encoding: bytes }
   BLE_LINK_SECURITY:
     minimumLength: 4
     fixedLength: 4

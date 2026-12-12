@@ -74,6 +74,7 @@ See [sequence diagrams and joint acceptance](docs/parity/ble-link-security.md).
 ## Contents
 
 - [Protocol authority and notation](#protocol-authority-and-notation)
+- [Online factory proof and certificate storage](#online-factory-proof-and-certificate-storage-unreleased)
 - [GATT services](#gatt-services)
 - [Provisioning, WiFi and device settings](#provisioning-wifi-and-device-settings)
 - [Device status](#device-status)
@@ -164,7 +165,7 @@ Characteristic shorthand `xxxx/yyyy` expands to
 | CONTROL | `0002` | Device status `0001`, recording control `0002`, recording status `0003`, time sync `0004`, device command `0005`, optional recording capabilities `0006` |
 | PROVISIONING | `0003` | Pairing state `0001`, plaintext Token `0002` (compatibility mode), API endpoint `0003`, WiFi config `0004`, result `0005`, settings `0006` |
 | STORAGE | `0004` | Storage info `0001`, legacy list `0002`, legacy transfer `0003`, legacy control `0004`, legacy status `0005`; v2 allocation `0006` through `000C` below |
-| AUTH | `0005` | Device public key `0001`, nonce `0002`, historical backend public key `0003`, device certificate `0004`, link security `0005` |
+| AUTH | `0005` | Device public key `0001`, nonce `0002`, historical backend public key `0003`, device certificate `0004`, link security `0005`, unreleased challenge/signature/receipt `0006–0008` |
 | WIFI_CONFIG | `0006` | Grant `0001`, credential `0002`, status `0003`, scan `0004` |
 | DIAGNOSTICS | `0007` | Control `0001`, data `0002` |
 | IDENTITY | `0008` | Manufacturing serial alias `0001` for Web Bluetooth, which blocks standard `2A25`; native clients retain standard identity reads |
@@ -176,6 +177,42 @@ characteristics and read the actual capability before choosing an upload path.
 Subscribe before issuing commands that can reply immediately. Scope ownership
 to the account, physical device and connection generation; late callbacks from
 a retired connection cannot complete a replacement operation.
+
+## Online factory proof and certificate storage (unreleased)
+
+These optional AUTH characteristics require the current encrypted connection
+and a 16-byte key. A qualified project selects the proof flow before binding.
+Keep the existing device token envelope and the connection certificate separate.
+The factory private key stays on the device.
+
+1. Write two 18-byte frames with response to `0005/0006`. Each carries
+   `purpose:u8 | index:u8 | data:16`. Indices 0 and 1 carry the 32-byte server
+   challenge in order. Purpose 1 signs ASCII `BOTA-ONLINE-BIND-V1` followed
+   by the challenge. Purpose 2 uses `BOTA-CERT-RECOVERY-V1` for a device
+   with a live binding. Use ECDSA P-256 with SHA-256 and low-S normalization.
+2. For each page 0 through 3 write `03 | page` to `0005/0006` with response
+   and read `0005/0007`. Require `page:u8 | 04 | data:16` in order. The four
+   pages form a 64-byte IEEE P1363 signature. The signature expires on
+   disconnect or after 30 seconds. The server validates the proof against
+   the registered FactoryCert and consumes the scoped challenge.
+3. A first install follows token installation and binding confirmation.
+   On reconnect verify the current device and its registered public key again.
+   Probe `0005/0008` before receiving any credential bytes. Then write
+   `0005/0004` with the existing ordered `index:u8 | count:u8 | data` frames
+   and write responses. The payload is UTF-8 of the trimmed certificate,
+   LF, trimmed private key and a final LF. Each trimmed field is at most
+   2,046 bytes. Require 1–255 frames within 120 seconds.
+4. Read the 18-byte storage receipt on `0005/0008`. Require version 1, status
+   and the first 16 bytes of SHA-256 of the reassembled payload, including the
+   final LF and excluding the fragment headers. Poll status 0 every 250 ms for
+   up to 8 seconds. Status 1 requires a matching digest. Status 2, malformed
+   replies, timeouts and lost links require a fresh recovery decision.
+   Never retry through an older write path after a failed proof or receipt.
+
+A receipt only confirms staging. The subsequent authenticated connection trial
+and server confirmation govern cutover. Qualify firmware and both board models
+before rollout. The [synthetic transport vectors](protocol/vectors/online-factory-proof-v1.json)
+contain no live credentials.
 
 ## Provisioning, WiFi and Device Settings
 

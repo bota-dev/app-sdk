@@ -1,3 +1,4 @@
+import type { FactoryProofRequest } from './factoryProof';
 import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
@@ -148,6 +149,8 @@ export type BotaDeprovisionResult = {
 };
 
 export type BotaDeviceSDKControlClient = {
+  signFactoryChallenge(device: ConnectedDevice, request: FactoryProofRequest): Promise<string>;
+  writeDeviceCertificateWithReceipt(device: ConnectedDevice, certPem: string, privkeyPem: string): Promise<void>;
   deliverCloudCommandEnvelope(device: ConnectedDevice, delivery: CloudCommandEnvelope): Promise<void>;
   applyCountryConfiguration(device: ConnectedDevice, delivery: CountryConfigurationDelivery): Promise<CountryConfigurationResult>;
   readRegulatoryCapabilities(device: ConnectedDevice): Promise<RegulatoryCapabilities>;
@@ -1057,6 +1060,18 @@ export const createBotaDeviceSDK = (
       await requireNativeModule().setApiEndpoint(
         toNativeConnectedDevice(device),
         environment
+      );
+    },
+
+    async signFactoryChallenge(device, request) {
+      return requireNativeModule('signFactoryChallenge').signFactoryChallenge(
+        toNativeConnectedDevice(device), { purpose: request.purpose, challenge: request.challenge }
+      );
+    },
+
+    async writeDeviceCertificateWithReceipt(device, certPem, privkeyPem) {
+      await requireNativeModule('writeDeviceCertificateWithReceipt').writeDeviceCertificateWithReceipt(
+        toNativeConnectedDevice(device), certPem, privkeyPem
       );
     },
 

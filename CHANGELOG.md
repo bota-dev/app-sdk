@@ -19,6 +19,10 @@ tracked separately.
 
 ## Unreleased
 
+- The generated React Native runtime adds purpose-specific Online factory
+  signatures and a separate receipt-checked certificate write. Both require
+  a secure BLE port and the [new firmware profile](FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased).
+
 - Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
   `0x09` as OTA across the SDKs. Legacy firmware can still update without
   advertising this mode. Existing transfer and installation checks remain

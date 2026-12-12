@@ -8,6 +8,8 @@ import type {
   JsValue, RawJsCoreFactory,
 } from './contracts';
 
+declare const performance: { now(): number };
+
 function isRecordingSnapshotLength(length: number): boolean {
   return length === 18 || length === 22 || length === 23;
 }
@@ -231,6 +233,10 @@ export class JsDeviceControls {
       case 'setApiEndpoint':
         return this.writeEncoded('encodeApiEndpoint', { environment: json(args[1]) },
           'SERVICE_BOTA_PROVISIONING', 'CHAR_API_ENDPOINT', connection, context);
+      case 'signFactoryChallenge':
+        return this.signFactoryChallenge(args[1], connection, context);
+      case 'writeDeviceCertificateWithReceipt':
+        return this.installCertificate(args[1], args[2], connection, context);
       case 'deliverCertificate': {
         const chunks = array(this.codec('encodeCertificateChunks', {
           certificatePem: json(args[1]), privateKeyPem: json(args[2]), mtu: connection.device.mtu,
@@ -419,6 +425,84 @@ export class JsDeviceControls {
         return timed(timing, characteristic === 'CHAR_RECORDING_CONTROL' ? 'opcode_write' : 'grant_write', write);
       });
     } finally { value.fill(0); }
+  }
+
+  private async ensureFactorySecurity(connection: JsControlConnection, context: JsHostContext): Promise<void> {
+    const ble = this.options.ports.ble;
+    const secure = ble.ensureSecure;
+    if (!secure) throw controlError('ble_security_required', context.operation);
+    await this.step(connection, context, () => {
+      this.requireOwner(connection, context);
+      return secure.call(ble, connection.device.id, context);
+    });
+  }
+
+  private async signFactoryChallenge(request: unknown, connection: JsControlConnection,
+    context: JsHostContext): Promise<string> {
+    const plan = record(this.codec('encodeFactoryChallenge', json(request)));
+    await this.ensureFactorySecurity(connection, context);
+    const write = (frame: JsValue) => this.writeBytes(bytes(frame), 'SERVICE_BOTA_AUTH',
+      'CHAR_FACTORY_CHALLENGE', connection, context, () => this.requireOwner(connection, context));
+    for (const chunk of array(plan.chunks)) await write(chunk);
+    const pages: number[][] = [];
+    for (const selector of array(plan.selectors)) {
+      await write(selector);
+      const value = await this.step(connection, context, () => {
+        this.requireOwner(connection, context);
+        return this.options.ports.ble.read(this.address('SERVICE_BOTA_AUTH', 'CHAR_FACTORY_SIGNATURE', connection), context);
+      });
+      pages.push(publicBytes(value));
+    }
+    const signature = this.codec('decodeFactorySignature', { pages });
+    if (typeof signature !== 'string') throw controlError('invalid_response', context.operation);
+    return signature;
+  }
+
+  private async installCertificate(certificate: unknown, key: unknown, connection: JsControlConnection,
+    context: JsHostContext): Promise<void> {
+    await this.ensureFactorySecurity(connection, context);
+    const check = () => this.requireOwner(connection, context);
+    const receipt = (input: Record<string, JsValue>, owner = context) => this.decodeRead('decodeCertificateReceipt',
+      'SERVICE_BOTA_AUTH', 'CHAR_CERTIFICATE_RECEIPT', connection, owner, input, check);
+    // Require receipt support before sending any part of a credential. No legacy retry.
+    if (await receipt({}) !== 'ready') throw controlError('unsupported_capability', context.operation);
+    const timeout = this.numberMetadata('CERTIFICATE_RECEIPT_TIMEOUT_MS');
+    const poll = this.numberMetadata('CERTIFICATE_RECEIPT_POLL_MS');
+    const plan = record(this.codec('encodeCertificateInstallation', {
+      certificatePem: json(certificate), privateKeyPem: json(key), mtu: connection.device.mtu,
+    }));
+    const chunks = array(plan.chunks);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      for (const chunk of chunks) {
+        await this.writeBytes(bytes(chunk), 'SERVICE_BOTA_AUTH', 'CHAR_DEVICE_CERT', connection, context, check);
+      }
+      check();
+      const owner = { ...context, signal: controller.signal };
+      context.signal.addEventListener('abort', cancel, { once: true });
+      const deadline = performance.now() + timeout;
+      timer = setTimeout(cancel, timeout);
+      // Ask the port to cancel overdue reads and join the native request before releasing the lane.
+      while (performance.now() < deadline) {
+        const state = await receipt({ digest: plan.digest }, owner);
+        if (owner.signal.aborted || performance.now() >= deadline) break;
+        if (state === 'installed') return;
+        if (state !== 'pending') throw controlError('invalid_response', context.operation);
+        await this.delay(poll, owner);
+      }
+    } catch {
+      // BLE providers can echo a write payload in an exception. Never forward those details.
+      check();
+      throw controlError(controller.signal.aborted ? 'timeout' : 'certificate_installation_unconfirmed', context.operation);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      context.signal.removeEventListener('abort', cancel);
+      for (const chunk of chunks) if (Array.isArray(chunk)) chunk.fill(0);
+      if (Array.isArray(plan.digest)) plan.digest.fill(0);
+    }
+    throw controlError('timeout', context.operation);
   }
 
   private async applyCountryConfiguration(value: unknown, connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
