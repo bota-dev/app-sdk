@@ -1,10 +1,10 @@
-// Synthetic chain generated at runtime. Nothing here is trusted by the SDK.
+// Test-only chains. The SDK ships no default trust root.
 use super::*;
 use p256::ecdsa::{SigningKey, signature::Signer};
 
 const SN: &str = "TEST000001";
-const SKU: &str = "TEST";
-const PURPOSE: &[u8] = &[0x2a, 3, 4, 5]; // test-only OID 1.2.3.4.5
+const SKU: &str = "PIN-C-US";
+const PURPOSE: &[u8] = DEVICE_IDENTITY_SIGNING_OID;
 const CLIENT_AUTH: &[u8] = &[43, 6, 1, 5, 5, 7, 3, 2];
 
 fn key(label: &str) -> SigningKey {
@@ -58,7 +58,7 @@ fn device() -> Vec<Vec<u8>> {
     vec![
         ext(19, &seq(&[])),
         ext(15, &tlv(3, &[7, 128])),
-        ext(37, &seq(&[tlv(6, CLIENT_AUTH), tlv(6, PURPOSE)])),
+        ext(37, &seq(&[tlv(6, PURPOSE)])),
     ]
 }
 fn spki(key: &SigningKey) -> Vec<u8> {
@@ -91,8 +91,9 @@ fn issue(
 }
 
 pub(crate) struct Fixture {
+    sku: &'static str,
     roots: [Vec<u8>; 1],
-    intermediate: Vec<u8>,
+    intermediate: Option<Vec<u8>>,
     leaf: Vec<u8>,
 }
 impl Fixture {
@@ -100,8 +101,9 @@ impl Fixture {
         let root = key("root");
         let issuer = key("issuer");
         Self {
+            sku: SKU,
             roots: [issue(ca_name("root"), &root, "root", &root, &ca())],
-            intermediate: issue(ca_name("issuer"), &issuer, "root", &root, &ca()),
+            intermediate: Some(issue(ca_name("issuer"), &issuer, "root", &root, &ca())),
             leaf: issue(
                 device_name(serial, serial),
                 signing_key,
@@ -111,15 +113,27 @@ impl Fixture {
             ),
         }
     }
-    pub(crate) fn chain(&self) -> [&[u8]; 2] {
-        [&self.leaf, &self.intermediate]
+    pub(crate) fn manufacturing(root: &[u8], leaf: &[u8], sku: &'static str) -> Self {
+        Self {
+            sku,
+            roots: [root.to_vec()],
+            intermediate: None,
+            leaf: leaf.to_vec(),
+        }
+    }
+    pub(crate) fn chain(&self) -> Vec<&[u8]> {
+        let mut chain = vec![self.leaf.as_slice()];
+        if let Some(issuer) = &self.intermediate {
+            chain.push(issuer);
+        }
+        chain
     }
     pub(crate) fn policy(&self) -> FactoryPolicy<'_> {
         FactoryPolicy {
             roots: &self.roots,
             revoked_sha256: &[],
             trusted_time_unix_seconds: 1_800_000_000,
-            expected_sku: SKU,
+            expected_sku: self.sku,
             signing_purpose: PURPOSE,
         }
     }
@@ -141,7 +155,7 @@ fn binds_exact_identity_to_authenticated_chain_and_supports_direct_issuance() {
     );
     let leaf = issue(device_name(SN, SN), &k, "root", &key("root"), &device());
     assert!(verify(SN, &[&leaf], &f.policy()).is_ok());
-    assert!(verify(SN, &[&leaf, &f.intermediate], &f.policy()).is_err());
+    assert!(verify(SN, &[&leaf, f.chain()[1]], &f.policy()).is_err());
 }
 
 #[test]
@@ -218,7 +232,7 @@ fn rejects_ambiguous_identity_and_incompatible_extensions() {
     );
     let reject = |name, exts: &[Vec<u8>]| {
         let leaf = issue(name, &k, "issuer", &key("issuer"), exts);
-        assert!(verify(SN, &[&leaf, &f.intermediate], &p).is_err());
+        assert!(verify(SN, &[&leaf, f.chain()[1]], &p).is_err());
     };
     reject(device_name("other", SN), &device());
     reject(device_name(SN, "other"), &device());
@@ -237,6 +251,20 @@ fn rejects_ambiguous_identity_and_incompatible_extensions() {
     let mut bad = device();
     bad[2] = ext(37, &seq(&[tlv(6, CLIENT_AUTH)]));
     reject(device_name(SN, SN), &bad);
+    for purposes in [
+        seq(&[]),
+        seq(&[tlv(4, PURPOSE)]),
+        seq(&[tlv(6, PURPOSE), tlv(6, CLIENT_AUTH)]),
+        seq(&[tlv(6, PURPOSE), tlv(6, PURPOSE)]),
+        seq(&[tlv(6, &PURPOSE[..PURPOSE.len() - 1])]),
+        seq(&[tlv(6, &[0x2a, 3, 4, 5])]),
+    ] {
+        bad[2] = ext(37, &purposes);
+        reject(device_name(SN, SN), &bad);
+    }
+    let mut duplicate = device();
+    duplicate.push(duplicate[2].clone());
+    reject(device_name(SN, SN), &duplicate);
     let mut bad = device();
     bad[1] = ext(15, &tlv(3, &[5, 32]));
     reject(device_name(SN, SN), &bad);

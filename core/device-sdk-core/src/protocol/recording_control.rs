@@ -1,10 +1,15 @@
-use crate::{error::DeviceSdkError, generated::protocol, model::RecordingUuid};
+use crate::{
+    error::{DeviceSdkError, ErrorCode, Operation},
+    generated::protocol,
+    model::RecordingUuid,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecordingState {
     pub active: bool,
     pub initiated_remotely: bool,
     pub recording_uuid: Option<RecordingUuid>,
+    pub media_duration_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,12 +33,16 @@ pub enum RecordingControlError {
 pub enum RecordingControlCommand {
     Start,
     Stop,
+    Pause,
+    Resume,
 }
 
 pub const fn encode_recording_control_command(command: RecordingControlCommand) -> [u8; 1] {
     [match command {
         RecordingControlCommand::Start => protocol::RECORDING_CMD_GRANT_START,
         RecordingControlCommand::Stop => protocol::RECORDING_CMD_GRANT_STOP,
+        RecordingControlCommand::Pause => protocol::RECORDING_CMD_GRANT_PAUSE,
+        RecordingControlCommand::Resume => protocol::RECORDING_CMD_GRANT_RESUME,
     }]
 }
 
@@ -53,6 +62,18 @@ impl RecordingControlError {
 
 pub fn parse_recording_state(bytes: &[u8]) -> Result<RecordingState, DeviceSdkError> {
     let active = bytes.first() == Some(&1);
+    if bytes.len() == 23
+        && (bytes[0] > 1
+            || bytes[1] > 1
+            || bytes[22] > 1
+            || (active && bytes[2..18] == [0; 16])
+            || (!active && bytes[2..23] != [0; 21]))
+    {
+        return Err(
+            DeviceSdkError::new(ErrorCode::ProtocolRejected, Operation::Decode, false)
+                .with_detail("inconsistent atomic recording snapshot"),
+        );
+    }
     let initiated_remotely = bytes.get(1) == Some(&1);
     let recording_uuid = if active && bytes.len() >= 18 {
         let mut uuid = [0_u8; 16];
@@ -66,6 +87,8 @@ pub fn parse_recording_state(bytes: &[u8]) -> Result<RecordingState, DeviceSdkEr
         active,
         initiated_remotely,
         recording_uuid,
+        media_duration_ms: matches!(bytes.len(), 22 | 23)
+            .then(|| u32::from_le_bytes(bytes[18..22].try_into().unwrap())),
     })
 }
 
@@ -83,6 +106,9 @@ pub fn parse_recording_control_result(
         } else {
             failure(RecordingControlError::InvalidResponse)
         });
+    }
+    if bytes.len() > 6 {
+        return Ok(failure(RecordingControlError::InvalidResponse));
     }
     let result = if bytes.len() >= 6 { bytes[5] } else { state };
 
@@ -128,6 +154,14 @@ mod tests {
             encode_recording_control_command(RecordingControlCommand::Stop),
             [0x11]
         );
+        assert_eq!(
+            encode_recording_control_command(RecordingControlCommand::Pause),
+            [0x12]
+        );
+        assert_eq!(
+            encode_recording_control_command(RecordingControlCommand::Resume),
+            [0x13]
+        );
     }
 
     #[test]
@@ -139,6 +173,12 @@ mod tests {
                 state[1] = 0;
                 state[5] = uuid_byte;
                 assert_eq!(parse_recording_control_result(&state).unwrap(), success());
+                let mut extended = state.to_vec();
+                extended.extend_from_slice(&500_u32.to_le_bytes());
+                assert_eq!(
+                    parse_recording_control_result(&extended).unwrap(),
+                    failure(RecordingControlError::InvalidResponse)
+                );
             }
         }
     }

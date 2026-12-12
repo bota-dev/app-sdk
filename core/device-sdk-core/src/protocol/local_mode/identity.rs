@@ -13,10 +13,10 @@ use x509_cert::{
     Certificate,
     der::{
         Decode, Encode, Tag, Tagged,
-        asn1::{ObjectIdentifier, PrintableStringRef},
-        oid::db::{
-            rfc5280::{ANY_EXTENDED_KEY_USAGE, ID_KP_CLIENT_AUTH},
-            rfc5912::{ID_EC_PUBLIC_KEY, SECP_256_R_1},
+        asn1::{AnyRef, PrintableStringRef},
+        oid::{
+            AssociatedOid,
+            db::rfc5912::{ID_EC_PUBLIC_KEY, SECP_256_R_1},
         },
         referenced::OwnedToRef,
     },
@@ -25,6 +25,13 @@ use x509_cert::{
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// FactoryCert profile 2 device identity signing (2.25.23724691111113583587961337807395349098).
+/// DER OID value octets, without the tag and length.
+pub const DEVICE_IDENTITY_SIGNING_OID: &[u8] = &[
+    0x69, 0xa3, 0xd9, 0x9a, 0xe5, 0x9c, 0xd6, 0x92, 0xb8, 0x93, 0xbb, 0xea, 0x82, 0x90, 0xab, 0x84,
+    0xff, 0xc4, 0x6a,
+];
 
 /// Supplied by trusted SDK configuration, never by the BLE peer. No default
 /// roots, clock, or purpose. Do not start if the offline policy is unavailable.
@@ -36,7 +43,7 @@ pub struct FactoryPolicy<'a> {
     pub revoked_sha256: &'a [[u8; 32]],
     pub trusted_time_unix_seconds: u64,
     pub expected_sku: &'a str,
-    /// Approved device challenge signing EKU (OID value octets, without tag/length).
+    /// Select [DEVICE_IDENTITY_SIGNING_OID] only for qualified profile 2 batches.
     pub signing_purpose: &'static [u8],
 }
 
@@ -116,12 +123,20 @@ fn profile(der: &[u8], policy: &FactoryPolicy<'_>, ca_depth: Option<usize>) -> O
     let (true, usage) = tbs.get_extension::<KeyUsage>().ok()?? else {
         return None;
     };
-    let purposes = tbs.get_extension::<ExtendedKeyUsage>().ok()?;
-    if let Some((_, eku)) = purposes {
-        if !eku
-            .0
-            .iter()
-            .any(|oid| oid.as_bytes() == policy.signing_purpose)
+    // The UUID arc exceeds const-oid's u32 limit. Decode the DER framing and
+    // compare the complete OID value. sequence() requires exactly one item.
+    let mut usages = tbs
+        .extensions()?
+        .iter()
+        .filter(|ext| ext.extn_id == ExtendedKeyUsage::OID);
+    if let Some(eku) = usages.next() {
+        let purpose = AnyRef::from_der(eku.extn_value.as_bytes())
+            .ok()?
+            .sequence(AnyRef::decode)
+            .ok()?;
+        if usages.next().is_some()
+            || purpose.tag() != Tag::ObjectIdentifier
+            || purpose.value() != policy.signing_purpose
         {
             return None;
         }
@@ -181,11 +196,8 @@ pub fn verify(
         || PrintableStringRef::new(serial).is_err()
         || policy.expected_sku.is_empty()
         || policy.trusted_time_unix_seconds == 0
+        || policy.signing_purpose != DEVICE_IDENTITY_SIGNING_OID
     {
-        return Err(invalid());
-    }
-    let purpose = ObjectIdentifier::from_bytes(policy.signing_purpose).map_err(|_| invalid())?;
-    if purpose == ID_KP_CLIENT_AUTH || purpose == ANY_EXTENDED_KEY_USAGE {
         return Err(invalid());
     }
 

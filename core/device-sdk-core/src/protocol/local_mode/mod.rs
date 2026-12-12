@@ -39,7 +39,7 @@ use zeroize::Zeroizing;
 mod identity;
 mod transport;
 mod workflow;
-pub use identity::FactoryPolicy;
+pub use identity::{DEVICE_IDENTITY_SIGNING_OID, FactoryPolicy};
 pub use transport::{Field, Gatt, LocalTransport};
 pub use workflow::{Authenticated, Commands, Intent};
 mod storage;

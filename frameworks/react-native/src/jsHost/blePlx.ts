@@ -22,6 +22,9 @@ export interface BlePlxManager {
     listener: (error: Error | null, device: Peripheral | null) => void): void | Promise<void>;
   stopDeviceScan(): void | Promise<void>;
   connectedDevices?(serviceUUIDs: string[]): Promise<Peripheral[]>;
+  characteristicsForDevice?(id: string, service: string): Promise<readonly {
+    uuid: string; isWritableWithResponse: boolean; isIndicatable: boolean;
+  }[]>;
   servicesForDevice?(deviceIdentifier: string): Promise<readonly { uuid: string }[]>;
   connectToDevice(id: string, options?: { requestMTU?: number; autoConnect?: boolean }): Promise<Peripheral>;
   isDeviceConnected?(id: string): Promise<boolean>;
@@ -35,7 +38,7 @@ export interface BlePlxManager {
     base64: string, transactionId?: string): Promise<Characteristic>;
   monitorCharacteristicForDevice(id: string, service: string, characteristic: string,
     listener: (error: Error | null, value: Characteristic | null) => void,
-    transactionId?: string): Subscription;
+    transactionId?: string, subscriptionType?: 'indication'): Subscription;
   onDeviceDisconnected(id: string, listener: (error: Error | null, device: Peripheral | null) => void): Subscription;
   cancelTransaction(transactionId: string): void | Promise<void>;
 }
@@ -383,6 +386,21 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
       };
       return services.some(service => canonicalUuid(service.uuid) === canonicalUuid(serviceUuid));
     } } : {}),
+    ...(manager.characteristicsForDevice && manager.servicesForDevice ? {
+      async hasDiagnosticPair(id: string, service: string, request: string, response: string, context: JsHostContext) {
+        check(context);
+        const generation = connectionGenerations.get(id);
+        if (generation === undefined || !connected.has(id)) throw new Error('Peripheral disconnected');
+        const services = await manager.servicesForDevice!(id);
+        check(context);
+        const chars = services.some(item => item.uuid.toLowerCase() === service.toLowerCase())
+          ? await manager.characteristicsForDevice!(id, service) : [];
+        check(context);
+        if (connectionGenerations.get(id) !== generation || !connected.has(id)) throw new Error('Peripheral disconnected');
+        return chars.some(c => c.uuid.toLowerCase() === request.toLowerCase() && c.isWritableWithResponse) &&
+          chars.some(c => c.uuid.toLowerCase() === response.toLowerCase() && c.isIndicatable);
+      },
+    } : {}),
     async disconnect(peripheralId) {
       if (!connected.has(peripheralId) && !uncertainConnections.has(peripheralId)) return;
       const generation = connectionGenerations.get(peripheralId);
@@ -517,7 +535,7 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
             }
             if (result?.value == null) return;
             onValue(Uint8Array.from(Buffer.from(result.value, 'base64')));
-          }, transactionId);
+          }, transactionId, address.subscriptionType);
       } catch (error) { throw gattError(error, address); }
       let removal: Promise<void> | undefined;
       const remove = () => {

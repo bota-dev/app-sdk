@@ -350,6 +350,20 @@ test('local WiFi admission refuses missing or insecure ports before provider and
   await assert.rejects(f.sync(recording, { transport: 'local_wifi' }), { code: 'native_operation_unavailable' });
   assert.equal(f.http.length, 0); assert.equal(f.fileOpens, 0); assert.equal(f.managed().length, 0);
 });
+test('managed WiFi off stops before cloud or file work and leaves BLE available', async t => {
+  const f = await fixture(t, {
+    async preflight() { throw Object.assign(new Error('radio off'), { code: 'local_wifi_disabled', retryable: false }); },
+    async join() { throw new Error('Unexpected join'); },
+  });
+  await assert.rejects(f.sync(recording, { transport: 'local_wifi' }), { code: 'local_wifi_disabled', retryable: false });
+  assert.equal(f.http.length, 0);
+  assert.equal(f.fileOpens, 0);
+  assert.equal(f.managed().length, 0);
+  // The fixture backend rejects creation. Reaching it proves BLE was not gated.
+  await assert.rejects(f.sync(recording), { code: 'BOTA_UPLOAD_HTTP_409' });
+  assert.equal(f.http.length, 1);
+});
+
 test('local WiFi admission validates secure BLE and actual capabilities before cloud creation', { timeout: 5000 }, async t => {
   let allowed = false, preflights = 0;
   const f = await fixture(t, { async preflight() { preflights++; if (!allowed) throw new Error('Secure link unavailable'); },

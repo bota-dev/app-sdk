@@ -147,7 +147,7 @@ fn recording_create_preserves_capture_identity_across_transport_and_operation_ch
 }
 #[test]
 fn root_and_prefixed_routes_preserve_exact_origin_and_path() {
-    for prefix in ["", "/v1", "/dashboard/projects/proj_a"] {
+    for prefix in ["", "/v1", "/proxy/projects/proj_a"] {
         let mut i = input();
         i["scope"]["apiBasePath"] = json!(prefix);
         assert_eq!(
@@ -166,6 +166,7 @@ fn root_and_prefixed_routes_preserve_exact_origin_and_path() {
     for prefix in [
         "/",
         "//evil.example",
+        "/dashboard/projects/other",
         "v1",
         "/v1/",
         "/v1//nested",
@@ -524,6 +525,30 @@ fn retry_policy_never_retries_business_rejections() {
 }
 
 #[test]
+fn staging_renewal_has_bounded_backoff_for_transient_failures_only() {
+    let policy = |status: Option<u16>, attempt: u8| {
+        run(
+            &input(),
+            json!({"type":"HttpPolicy","stagingRenewal":true,"status":status,
+                "transportFailure":status.is_none(),"attempt":attempt}),
+        )
+        .unwrap()
+    };
+    for status in [None, Some(429), Some(502), Some(503), Some(504)] {
+        for (attempt, wait) in [2_000, 8_000, 20_000, 30_000].into_iter().enumerate() {
+            assert_eq!(
+                policy(status, attempt as u8),
+                json!({"retry":true,"waitMs":wait})
+            );
+        }
+        assert_eq!(policy(status, 4)["retry"], false);
+    }
+    for status in [400, 401, 403, 404, 409, 410, 422] {
+        assert_eq!(policy(Some(status), 0)["retry"], false);
+    }
+}
+
+#[test]
 fn local_wifi_reuses_identity_but_requires_same_channel_and_original_documents() {
     let mut local = input();
     local["capability"]["localWifiRawValueHex"] = json!("020210001f0000000300b900b600b600");
@@ -673,4 +698,70 @@ fn generic_target_headers_require_capability_and_reject_framing_or_duplicates() 
         .is_err()
     );
     assert!(run(&i, stage(json!({"X-Test":"a".repeat(2049)}))).is_err());
+}
+
+#[test]
+fn dashboard_published_keeps_the_exact_owner_even_after_lost_recovery() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let mut published = session();
+    published["state"] = json!("published");
+    let result=run(&i,json!({"type":"RestoreDecision","entry":entry(),"responseJson":published.to_string(),"nowMs":1,"recoveryNonceBase64":"AAAAAAAAAAAAAAAAAAAAAA==","hop":0,"retainedAuthorizationRejected":true})).unwrap();
+    assert_eq!(result["recover"], false);
+    assert_eq!(result["checkNonce"], false);
+}
+
+#[test]
+fn dashboard_prepare_uses_one_capture_key_and_blocks_recreation_with_owner_evidence() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let request = |previous: Value, allow: bool, checkpoint: bool, nonce: Value| {
+        run(
+            &i,
+            json!({"type":"PreparePlan","previous":previous,"allowCreate":allow,"hasCheckpoint":checkpoint,"nonce":nonce}),
+        )
+    };
+    let first = request(Value::Null, true, false, Value::Null).unwrap();
+    assert_eq!(
+        first["path"],
+        "/dashboard/projects/p/devices/dev_1/encrypted-upload-v2/prepare"
+    );
+    let body = |v: &Value| serde_json::from_str::<Value>(v["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(body(&first)["recording_uuid"], UUID);
+    assert_eq!(body(&first)["end_user_id"], "eu_1");
+    assert_eq!(body(&first)["allow_create"], true);
+    assert!(body(&first).get("auth_nonce_base64").is_none());
+    let next = request(
+        json!({"recordingId":"rec_1"}),
+        true,
+        false,
+        json!(vec![1; 16]),
+    )
+    .unwrap();
+    assert_eq!(body(&next)["expected_recording_id"], "rec_1");
+    assert_eq!(body(&next)["auth_nonce_base64"], "AQEBAQEBAQEBAQEBAQEBAQ==");
+    for (previous, allow, checkpoint) in [
+        (entry(), true, false),
+        (Value::Null, false, false),
+        (Value::Null, true, true),
+    ] {
+        assert_eq!(
+            body(&request(previous.clone(), allow, checkpoint, Value::Null).unwrap())["allow_create"],
+            false
+        );
+        assert!(request(previous, allow, checkpoint, json!(vec![1; 16])).is_err());
+    }
+}
+#[test]
+fn switching_from_wifi_to_ble_uses_recovery_even_with_the_same_nonce() {
+    let mut i = input();
+    i["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let mut s = session();
+    s["channel"] = json!("local_wifi");
+    let decision=run(&i,json!({"type":"RestoreDecision","entry":entry(),"responseJson":s.to_string(),"nowMs":1,"authorizationNonceSha256":digest(&[1;16]),"nonce":vec![1;16],"hop":0})).unwrap();
+    assert_eq!(decision["recover"], true);
+    let plan=run(&i,json!({"type":"RecoverSession","entry":entry(),"nonce":vec![1;16],"expired":false,"sourceChannel":"local_wifi"})).unwrap();
+    let body: Value = serde_json::from_str(plan["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(body["reason"], "channel_changed");
+    assert_eq!(body["channel"], "ble");
 }

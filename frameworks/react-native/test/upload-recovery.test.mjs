@@ -524,6 +524,41 @@ test('failed BLE transfer retries the original task and cloud pointer, including
   assert.equal(restarted.transfers, 1);
 });
 
+test('process exit before transfer commit reuses the scoped task and clears its marker with the local source', async () => {
+  const first = fixture([], async () => fresh());
+  await first.manager.initialize();
+  const operation = first.manager.syncRecording(device, recording, fresh());
+  assert.equal((await operation.next()).value.stage, 'preparing');
+  const interrupted = structuredClone(first.persisted);
+  assert.equal(interrupted[0].transferPending, true);
+  assert.equal(interrupted[0].status, 'pending');
+  await operation.return();
+  first.manager.destroy();
+  const restarted = fixture(interrupted, async () => fresh());
+  await restarted.manager.initialize();
+  assert.equal(restarted.persisted[0].status, 'failed');
+  assert.equal(restarted.uploads.length, 0);
+  await drain(restarted.manager.syncRecording(device, recording, fresh()));
+  assert.equal(restarted.transfers, 1);
+  assert.equal(restarted.persisted.length, 1);
+  assert.equal(restarted.persisted[0].id, interrupted[0].id);
+  assert.equal(restarted.persisted[0].status, 'completed');
+  assert.equal(restarted.persisted[0].transferPending, undefined);
+  assert(restarted.saves.every(([row]) => !row.localPath || row.transferPending === undefined));
+  assert.deepEqual(restarted.confirms, [recording.uuid]);
+});
+
+test('contradictory transfer markers cannot reopen a cloud write', async () => {
+  for (const patch of [{ status: 'completed' }, { completionPending: true }, { contentSha256: 'abc' },
+    { localPath: '/retained' }, { recoveryScope: undefined }, { transferPending: 'true' }]) {
+    const f = fixture([{ ...task(), status: 'pending', localPath: '', transferPending: true, ...patch }]);
+    await assert.rejects(f.manager.initialize(), /Invalid upload recovery journal/);
+    assert.equal(f.saves.length, 0);
+    assert.equal(f.uploads.length, 0);
+    f.manager.destroy();
+  }
+});
+
 test('partial transfer retry refuses ambiguous, foreign, completed and uncertain journals', async () => {
   const failed = { ...task(), localPath: '', status: 'failed' };
   for (const rows of [[{ ...failed, recoveryScope: 'foreign' }], [failed, { ...failed, id: 'task-2' }],

@@ -37,11 +37,13 @@ function fixture(overrides = {}, scope = {}, gatt = (_context, body) => body()) 
   const core = { codec(name, input) {
     codecCalls.push({ name, input });
     switch (name) {
-      case 'protocolMetadata': return { ...metadata, ...overrides };
+      case 'protocolMetadata': return { ...metadata, RECORDING_FORMAT_MIN_MTU: 25, RECORDING_GRANT_LENGTH: 171, ...overrides };
+      case 'decodeRecordingFormat': return 'legacy';
       case 'decodeFindCapabilities': return { supported: input.bytes[0] !== 9 };
       case 'decodeFindStatus': return input.bytes[0] === 1 ? null : { active: false, success: true, requestId: input.requestId, remainingMs: 0 };
       case 'decodeText': return input.bytes[0] === 255 ? 'OTHER-DEVICE' : device.serialNumber;
       case 'decodeDeviceStatus': return { batteryLevel: 91, timestamp: input.timestampMs };
+      case 'decodeRecordingPauseCapability': return false;
       case 'decodeProvisioningState': return true;
       case 'decodeHex': return input.length === 64 ? 'rust-public-key' : 'rust-nonce';
       case 'decodeConnectionSettings': return { streamingEnabled: false };
@@ -125,7 +127,9 @@ test('passive callbacks are fenced and joined on logout with no active direct op
 
 test('public metadata reads go through the Rust bridge after physical serial verification', async () => {
   const f = fixture();
-  assert.deepEqual(await f.controls.execute('readStatus', [], f.context), { batteryLevel: 91, timestamp: f.codecCalls.at(-1).input.timestampMs });
+  const status = await f.controls.execute('readStatus', [], f.context);
+  const decoding = f.codecCalls.find(call => call.name === 'decodeDeviceStatus');
+  assert.deepEqual(status, { batteryLevel: 91, timestamp: decoding.input.timestampMs });
   assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [['read', 'SERIAL_NUMBER'], ['read', 'DEVICE_STATUS']]);
   assert.equal(f.calls[0][2], device.id);
   assert.equal(await f.controls.execute('isProvisioned', [device], f.context), true);
@@ -267,11 +271,13 @@ test('logs use Rust decoder state, subscribe before start, and stop before remov
   await f.controls.close();
 });
 
-test('result timeout removes the captured subscription and keeps Rust rejection details', async () => {
+test('result timeout removes the subscription, fences the old link and preserves rejection details on reconnect', async () => {
   const f = fixture({ operationTimeoutMs: 25 });
   f.ble.write = async address => { f.calls.push(['write', address.characteristicUuid]); };
   await assert.rejects(f.controls.execute('requestStartRecording', [device, 'grant'], f.context), { code: 'timeout' });
   assert.equal(f.calls.filter(call => call[0] === 'remove').length, 1);
+  await assert.rejects(f.controls.execute('requestStartRecording', [device, 'grant'], f.context), { code: 'unconfirmed_transition' });
+  f.setConnection({ device, generation: 'reconnected' });
   f.ble.write = async address => {
     if (address.characteristicUuid === 'RECORDING_CONTROL') f.subscribers.get('RECORDING_STATUS')(Uint8Array.of(9));
   };

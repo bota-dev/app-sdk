@@ -39,6 +39,43 @@ fn bind_read_back_and_reconnect_offline() {
     assert!(!device.commands.contains(&0x11));
 }
 
+// Both issuers sign the same synthetic device key with the same test CA.
+#[test]
+#[ignore = "run with tools/test-factory-cert.mjs and a Manufacturing checkout"]
+fn manufacturing_profile_2_binds_and_rejects_legacy_or_wrong_proof_before_prompt() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("BOTA_TEST_FACTORY_DIR").expect("run tools/test-factory-cert.mjs"),
+    );
+    let read = |name| std::fs::read(dir.join(name)).unwrap();
+    let root = read("root.der");
+    let pin = &read("pin.der");
+    let note = &read("note.der");
+    let legacy = &read("client-auth.der");
+    for (leaf, sku) in [(pin, "PIN-C-US"), (note, "NOTE")] {
+        let mut device = Device::new();
+        device.fixture = Fixture::manufacturing(&root, leaf, sku).into();
+        let mut store = Store::default();
+        device.connect(&mut store, BIND).unwrap();
+        assert_eq!(device.prompts, 1);
+        assert!(!store.value.unwrap().pending);
+    }
+
+    for (leaf, fault) in [
+        (legacy, Fault::None),
+        (note, Fault::None), // The pinned Pin SKU must reject a valid Note certificate.
+        (pin, Fault::WrongProof),
+    ] {
+        let mut device = Device::new();
+        device.fixture = Fixture::manufacturing(&root, leaf, "PIN-C-US").into();
+        device.fault = fault;
+        let mut store = Store::default();
+        assert!(device.connect(&mut store, BIND).is_err());
+        assert_eq!(device.prompts, 0);
+        assert!(store.value.is_none());
+        assert!(!device.commands.contains(&6));
+    }
+}
+
 #[test]
 fn lost_confirmation_recovers_only_after_authenticated_owner_read() {
     let mut device = Device::new();

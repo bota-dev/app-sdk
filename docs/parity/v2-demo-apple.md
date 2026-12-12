@@ -234,5 +234,5 @@ The current capability contract assigns bit `0x400` to generic targets and
 bit `0x800` to extended recipient profiles. The unknown-flag fixture therefore
 uses `0x1000`. The canonical JSON, generated Rust digest, Apple and Android
 resources, and native test pins share SHA-256
-`352b1b042406b5d67f61fd99fdb876f54501aa80ee370dcc15ac756bbfb2583a`.
+`aacc325121fef9e627212a95659fdc8a9af3910284d1f0479077d0cb5c46ed3f`.
 Earlier verification results above refer to the historical fixtures.

@@ -1,13 +1,30 @@
 import 'dart:io';
 
+import 'package:bota_app_sdk/src/bridge_mapper.dart';
 import 'package:bota_app_sdk/src/generated/bota_api.g.dart';
+import 'package:bota_app_sdk/src/models/device.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/in_memory_bota_host_api.dart';
 
 void main() {
   late String schema;
 
   setUpAll(() {
     schema = File('pigeons/bota_api.dart').readAsStringSync();
+  });
+
+  test('OTA and pause stay distinct and unknown status preserves its byte', () {
+    final status = deviceStatusMessage();
+    status.state = BotaDeviceStateValueMessage(name: 'ota');
+    expect(BridgeMapper.deviceStatus(status).state, BotaDeviceState.ota);
+    status.state = BotaDeviceStateValueMessage(name: 'paused');
+    expect(BridgeMapper.deviceStatus(status).state, BotaDeviceState.paused);
+    status.state = BotaDeviceStateValueMessage(name: 'unknown', rawValue: 10);
+    expect(
+      BridgeMapper.deviceStatus(status).state,
+      BotaDeviceState.unknown(10),
+    );
   });
 
   test('every public operation has one asynchronous host route', () {

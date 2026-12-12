@@ -49,6 +49,7 @@ export interface JsHostContext {
 }
 export interface JsHostSubscription { remove(): Promise<void> }
 export interface GattAddress {
+  subscriptionType?: 'indication';
   serviceUuid: string;
   characteristicUuid: string;
   peripheralId?: string;
@@ -87,6 +88,8 @@ export interface JsBlePort {
   ensureSecure?(peripheralId: string, context: JsHostContext): Promise<void>;
   /** Inspect the discovered GATT services of the captured local connection. */
   hasService?(peripheralId: string, serviceUuid: string, context: JsHostContext): Promise<boolean>;
+  verifyDiagnosticSecurity?(peripheralId: string, context: JsHostContext): Promise<void>;
+  hasDiagnosticPair?(peripheralId: string, service: string, request: string, response: string, context: JsHostContext): Promise<boolean>;
   disconnect(peripheralId: string, context: JsHostContext): Promise<void>;
   getMtu?(peripheralId: string, context: JsHostContext): Promise<number>;
   observeDisconnect?(peripheralId: string, onDisconnect: (error?: string) => void,

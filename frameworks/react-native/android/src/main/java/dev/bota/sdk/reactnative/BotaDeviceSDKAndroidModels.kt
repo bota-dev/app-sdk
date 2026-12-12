@@ -428,6 +428,8 @@ private fun WireValue<DeviceState>.toDeviceStateBridgeValue(): String = when (th
     is WireValue.Known -> when (value) {
         DeviceState.Idle -> "idle"
         DeviceState.Recording -> "recording"
+        DeviceState.Paused -> "paused"
+        DeviceState.Ota -> "ota"
         DeviceState.Syncing -> "syncing"
         DeviceState.Uploading -> "uploading"
         DeviceState.Charging -> "charging"

@@ -1,3 +1,4 @@
+export type { ActiveDiagnosticSession, DiagnosticAccess, DiagnosticProfile, DiagnosticSnapshot, DiagnosticTest, DiagnosticPrompt } from './activeDiagnostics';
 import { BotaJsHostError } from './jsHost/executor';
 export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
@@ -34,7 +35,9 @@ import { setCompatibilityBluetoothState } from './compatibility/bluetoothState';
 
 export { createBackgroundBleSession } from './backgroundBleSession';
 export { createBlePlxPort } from './jsHost/blePlx';
-export { createSecureBlePlxPort } from './jsHost/bleSecurity';
+export const BLE_DIAGNOSTICS_VERSION = 1;
+export type { BleDiagnostics, BleDiagnosticEvent } from './jsHost/bleDiagnostics';
+export { createDiagnosticBlePlxPort, createSecureBlePlxPort } from './jsHost/bleSecurity';
 export type { BleBondingBridge, BleLinkSecurityOptions } from './jsHost/bleSecurity';
 export { isEmptyLegacyAndroidV2CheckpointCatalog } from './jsHost/legacyStorage';
 export { UPLOAD_RECOVERY_VERSION, RECORDING_TRANSFER_RETRY_VERSION } from './uploadRecovery';
@@ -55,6 +58,8 @@ export type { BotaJsHostPorts, JsBlePort, JsFilePort, JsHostContext, JsPersisten
   JsNetworkPort, JsLifecyclePort, OpaqueHostHandle } from './jsHost/contracts';
 
 export { BOTA_RUNTIME_API_VERSION, BotaRuntimeCompatibilityError } from './runtimeAdapter';
+export { MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
+export type { EncryptedUploadV2RecoveryState, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 export type { BotaDeviceAdapter, BotaNativeOperation, BotaUploadBackendAdapter } from './runtimeAdapter';
 export type { BotaReconnectPolicy } from './reconnectPolicy';
 export type { BotaFirmwareRecoveryPolicy } from './firmwareRecovery';
@@ -74,6 +79,7 @@ export interface BotaReactNativeRuntime {
 }
 
 export interface BotaReactNativeJsRuntimeOptions {
+  bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
   /** Host provides bluetooth-central or a connectedDevice service for the bound session. */
   backgroundBle?: {
     setActive(active: boolean): void;
@@ -95,6 +101,8 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
+  readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readEncryptedUploadV2AuthNonce(operationId: string): Promise<string>;
   registerEncryptedUploadV2Material(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -124,6 +132,7 @@ export function createBotaReactNativeJsRuntime(
     if (scalarBackend) constructionCleanups.push(() => scalarBackend.dispose());
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
+      bleDiagnostics: options.bleDiagnostics,
       backgroundReconnect: () => options.backgroundBle?.isAvailable?.() ?? !!options.backgroundBle,
       onStatusInterrupted(id, error) {
         if (runtime) for (const notify of statusInterruptions.get(runtime.sdk) ?? []) notify(id, error);
@@ -195,6 +204,8 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      openActiveDiagnostics: device.openActiveDiagnostics,
+      readDiagnosticModel: device.readDiagnosticModel,
       readInstalledFirmwareVersion: serialNumber => device.readInstalledFirmwareVersion(serialNumber),
       readEncryptedUploadV2AuthNonce: operationId => device.readNonce(operationId),
       registerEncryptedUploadV2Material: (operationId, material) => device.registerMaterial(operationId, material),
@@ -242,3 +253,5 @@ export type { NativeLocalWifiTransport, NativeLocalWifiOptions } from './jsHost/
 export const LOCAL_WIFI_CONTROL_PROFILE = 2;
 export { createRecordingEditClient } from './recordingEdits';
 export type { RecordingEditFile, RecordingEditSource, RecordingEditRequest, RecordingEditStatus, RecordingEditJournal, RecordingEditHost } from './recordingEdits';
+
+export type { RecordingActivity, RecordingActivityListener, RecordingActivitySubscription } from './recordingActivity';

@@ -1,5 +1,17 @@
 # Firmware Protocol Reference Coverage Review
 
+## Device-reported OTA mode (unreleased)
+
+The [device status contract](../../FIRMWARE_PROTOCOL.md#device-status)
+adds `0x09` to byte 2. The mode can be observed without owning the update.
+Firmware upload and recovery use their existing independent state machines.
+
+| Requirement | Local verification | Remaining checks |
+| --- | --- | --- |
+| Distinguish paused, OTA and unknown | The manifest and Rust model round trip 8 and 9 separately. Generated React Native tests cover charging and the historical unknown-to-idle fallback. | Check both status reads and notifications from a board. Update readers before enabling firmware emission. |
+| Preserve bridge behavior | Web and Flutter tests preserve unknown raw values. Android checks both the native and deprecated adapters, including the legacy error fallback. Apple has a corresponding mapping test. | Rebuild the platform binaries, exercise the installed bridges and verify each released consumer. |
+| Keep recording and update state separate | An empty recording snapshot during OTA reports an idle recorder. A contradictory active snapshot yields no activity. Neither overwrites the device mode. The protocol change adds no command, grant or transfer transition. | Exercise device-initiated and phone-initiated updates, cancellation, failure and reconnect. Confirm the actual installed version. |
+
 ## October 21 token-envelope reconciliation
 
 The main reference now includes CREDENTIAL `000A/0001`, the encrypted bind

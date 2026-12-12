@@ -108,6 +108,7 @@ pub struct WebWiFiScanNetwork {
     pub quality: u8,
     pub is_current: bool,
     pub is_open: bool,
+    pub is_saved: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -509,6 +510,7 @@ pub fn decode_wifi_scan_update_dto(bytes: &[u8]) -> Result<WebWiFiScanUpdate, De
                     quality: network.quality,
                     is_current: network.is_current,
                     is_open: network.is_open,
+                    is_saved: network.is_saved,
                 })
                 .collect(),
             current_ssid: result.current_ssid,
@@ -520,6 +522,8 @@ pub fn encode_recording_control_command_dto(action: &str) -> Result<Vec<u8>, Dev
     let command = match action {
         "start" => RecordingControlCommand::Start,
         "stop" => RecordingControlCommand::Stop,
+        "pause" => RecordingControlCommand::Pause,
+        "resume" => RecordingControlCommand::Resume,
         _ => return Err(invalid_input("unknown recording control action")),
     };
     Ok(encode_recording_control_command(command).to_vec())

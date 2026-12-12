@@ -1,8 +1,10 @@
 import { ConnectionAuthorization, grantControlLeases } from './connectionAuthorization';
+import { RecordingTiming, timed, type RecordingTimingObserver } from './recordingTiming';
 import type { AuthorizationAttempt, OwnedCommandControls } from './connectionAuthorization';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from '../countryConfiguration';
+import type { RecordingActivity, RecordingActivityListener, RecordingTransitionResult } from '../recordingActivity';
 import type { FindBindingProvider } from '../findDevice';
 import type { FindDeviceCapabilities, FindDeviceStatus } from '../findDevice';
 import EventEmitter from 'eventemitter3';
@@ -50,9 +52,14 @@ import { logger } from '../utils/logger';
 
 type Subscription = { remove(): void };
 
-export type RecordingGrantFetcher = (
+export type RecordingGrantFetcher = ((
   nonce: string | null, signal?: AbortSignal
-) => Promise<string>;
+) => Promise<string>) & { onRecordingTiming?: RecordingTimingObserver; recordingTraceId?: string };
+
+function recordingTrace(fetch: RecordingGrantFetcher | string) {
+  try { return typeof fetch === 'function' ? fetch.recordingTraceId : undefined; }
+  catch { return undefined; }
+}
 
 export type RadioPriority = 'user' | 'background';
 
@@ -644,6 +651,38 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.recordingWithGrant(device, grantOrFetcher, 'stop');
   }
 
+  async requestPauseRecording(
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, assertCurrent?: () => void
+  ): Promise<RecordingTransitionResult> {
+    return this.transitionRecording(device, recordingUuid, fetchGrant, 'pause', assertCurrent);
+  }
+
+  async requestResumeRecording(
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, assertCurrent?: () => void
+  ): Promise<RecordingTransitionResult> {
+    return this.transitionRecording(device, recordingUuid, fetchGrant, 'resume', assertCurrent);
+  }
+
+  /** Reads the current session through the negotiated recording format. */
+  async getRecordingActivity(device: ConnectedDevice): Promise<RecordingActivity | null> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    const value = await this.client.controls.readRecordingActivity?.(device);
+    return this.connectedDevices.get(device.id) === device ? value ?? null : null;
+  }
+
+  /** One observer per link. A null handle means this adapter has no activity subscription. */
+  async subscribeToRecordingActivity(device: ConnectedDevice, listener: RecordingActivityListener, shouldRefresh?: () => boolean):
+    Promise<BotaAsyncEventSubscription | null> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    const subscription = await this.client.controls.subscribeToRecordingActivity?.(device, activity => {
+      if (this.connectedDevices.get(device.id) === device) listener(activity);
+    }, shouldRefresh);
+    if (!subscription) return null;
+    if (this.connectedDevices.get(device.id) === device) return subscription;
+    await subscription.remove();
+    return null;
+  }
+
   async getRecordingState(device: ConnectedDevice): Promise<RecordingState> {
     const connected = this.requireConnected(device.id, device.serialNumber);
     return this.recordingStatePending.get(device.id)
@@ -738,6 +777,11 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   /** Secure-only entry point used to prevent older packages from sending plaintext. */
   async configureSecureWiFi(deviceId: string, credentials: WiFiCredentials, grant: WiFiConfigGrant): Promise<WiFiConfigResult> {
     return this.configureWiFi(deviceId, credentials, grant);
+  }
+
+  /** Reuse a device-saved profile with fresh set authority for this connection. */
+  async connectSavedWiFi(deviceId: string, ssid: string, grant: WiFiConfigGrant): Promise<WiFiConfigResult> {
+    return this.client.wifi.connectSaved(this.requireConnected(deviceId), ssid, grant);
   }
 
   async configureWiFi(
@@ -1100,11 +1144,19 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
 
   private withCommandGrant<T>(
     connected: ConnectedDevice, work: (attempt: AuthorizationAttempt, controls: OwnedCommandControls) => Promise<T>,
-    signal?: AbortSignal
+    signal?: AbortSignal, timing?: RecordingTiming, traceId?: string
   ): Promise<T> {
-    return this.authorization(connected).run(attempt => {
+    const queued = timing?.begin('auth_queue');
+    const pending = this.authorization(connected).run(attempt => {
+      queued?.();
       const lease = grantControlLeases.get(this.client);
-      if (lease) return lease(connected, attempt, controls => work(attempt, controls));
+      if (lease) {
+        const waiting = timing?.begin('gatt_lease');
+        return lease(connected, attempt, controls => {
+          waiting?.();
+          return work(attempt, controls);
+        }, traceId);
+      }
       // Preserve manual operations on older native adapters without a compound GATT lease.
       const controls = this.client.controls;
       return work(attempt, {
@@ -1114,6 +1166,81 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         relay: envelope => controls.deliverCloudCommandEnvelope(connected, envelope),
       });
     }, signal);
+    if (timing) void pending.catch(error => timing.fail(error));
+    return pending;
+  }
+
+  private async transitionRecording(
+    device: ConnectedDevice, recordingUuid: string, fetchGrant: RecordingGrantFetcher, action: 'pause' | 'resume',
+    assertCurrent?: () => void
+  ): Promise<RecordingTransitionResult> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    if (!/^[0-9a-f]{32}$/.test(recordingUuid) || /^0+$/.test(recordingUuid)) {
+      return { success: false, error: 'invalid_recording_uuid' };
+    }
+    const source = action === 'pause' ? 'recording' : 'paused';
+    const target = action === 'pause' ? 'paused' : 'recording';
+    const matches = (activity: RecordingActivity | null, state: RecordingActivity['state']):
+      activity is RecordingActivity & { mediaDurationMs: number } =>
+      !!activity?.pauseSupported && activity.mediaDurationMs !== null &&
+      activity.recordingUuid === recordingUuid && activity.state === state;
+    const timing = RecordingTiming.from(fetchGrant);
+    return this.withCommandGrant<RecordingTransitionResult>(device, async (attempt, controls) => {
+      const transitions = controls.transitions;
+      if (!transitions) return { success: false, error: 'unsupported_capability' };
+      const check = () => {
+        attempt.check();
+        if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+        // TypeScript allows an async function where a void callback is expected.
+        // The final binding check must finish in the same turn as the BLE write.
+        const checked: unknown = assertCurrent?.();
+        if (checked && typeof (checked as PromiseLike<unknown>).then === 'function') {
+          void Promise.resolve(checked).catch(() => undefined);
+          throw new TypeError('The recording binding check must be synchronous');
+        }
+      };
+      const validClock = (previous: number, next: number) =>
+        action === 'resume' ? next === previous : next >= previous;
+      let rejected: { nonce: string; grant: string; duration: number } | undefined;
+      for (;;) {
+        check();
+        const before = await timed(timing, 'activity_before', () => transitions.activity());
+        if (!before?.pauseSupported) return { success: false, error: 'unsupported_capability' };
+        if (!matches(before, source) || (rejected && !validClock(rejected.duration, before.mediaDurationMs))) {
+          return { success: false, error: 'invalid_state' };
+        }
+        const nonce = await timed(timing, 'nonce_read', () => controls.nonce(check));
+        if (!nonce || !/^[0-9a-f]{32}$/i.test(nonce) || /^0+$/.test(nonce) || nonce.toLowerCase() === rejected?.nonce) {
+          return { success: false, error: 'invalid_nonce' };
+        }
+        check();
+        const grant = await attempt.fetch(() => fetchGrant(nonce, attempt.signal));
+        // The codec requires canonical Base64. A 171-byte recording grant has 228 characters.
+        if (grant === rejected?.grant || !/^[A-Za-z0-9+/]{228}$/.test(grant)) {
+          return { success: false, error: 'invalid_grant' };
+        }
+        check();
+        const authorized = await timed(timing, 'activity_authorized', () => transitions.activity());
+        if (!matches(authorized, source) || !validClock(before.mediaDurationMs, authorized.mediaDurationMs)) {
+          return { success: false, error: 'invalid_state' };
+        }
+        const result = await attempt.submit(() => transitions.send(action, grant, check, timing));
+        if (!result.success) {
+          if (!assertCurrent || rejected || !result.rejectedGrant) {
+            return { success: false, error: result.error ?? 'unknown_error' };
+          }
+          rejected = { nonce: nonce.toLowerCase(), grant, duration: authorized.mediaDurationMs };
+          attempt.renewAfterRejection();
+          if (timing) timing.attempt++;
+          continue;
+        }
+        const activity = await timed(timing, 'activity_confirm', () => transitions.activity());
+        if (!matches(activity, target) || activity.mediaDurationMs < authorized.mediaDurationMs) {
+          return { success: false, error: 'unconfirmed_transition' };
+        }
+        return { success: true, activity };
+      }
+    }, undefined, timing, recordingTrace(fetchGrant));
   }
 
   private recordingWithGrant(
@@ -1125,15 +1252,17 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     // Legacy callers may supply an equivalent descriptor. A known retired handle
     // must never authorize a write to a replacement physical link with the same ID.
     if (device !== connected && this.authorizations.has(device)) throw DeviceError.notConnected(device.id);
+    const timing = RecordingTiming.from(grantOrFetcher);
     const operation = this.withCommandGrant(connected, async (attempt, controls) => {
+      controls.assertRecordingWriteReady?.();
       let grantBlob: string;
       if (typeof grantOrFetcher === 'string') grantBlob = grantOrFetcher;
       else {
-        const nonce = await controls.nonce().catch(() => null);
+        const nonce = await timed(timing, 'nonce_read', () => controls.nonce()).catch(() => null);
         grantBlob = await attempt.fetch(() => grantOrFetcher(nonce, attempt.signal));
       }
-      return attempt.submit(() => controls.record(command, grantBlob));
-    });
+      return attempt.submit(() => controls.record(command, grantBlob, timing));
+    }, undefined, timing, recordingTrace(grantOrFetcher));
     // Register immediately so reads started alongside the command observe its result.
     void this.refreshRecordingState(connected, operation.then(result => result.success));
     return operation;

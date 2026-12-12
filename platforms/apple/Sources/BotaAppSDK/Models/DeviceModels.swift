@@ -38,6 +38,8 @@ public enum DeviceState: Equatable, Sendable {
     case lowBattery
     case storageFull
     case error
+    case paused
+    case ota
 }
 
 public enum LteStatus: Equatable, Sendable {

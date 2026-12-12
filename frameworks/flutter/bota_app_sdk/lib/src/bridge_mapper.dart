@@ -484,6 +484,8 @@ abstract final class BridgeMapper {
       switch (value.name) {
         'idle' => BotaDeviceState.idle,
         'recording' => BotaDeviceState.recording,
+        'paused' => BotaDeviceState.paused,
+        'ota' => BotaDeviceState.ota,
         'syncing' => BotaDeviceState.syncing,
         'uploading' => BotaDeviceState.uploading,
         'charging' => BotaDeviceState.charging,

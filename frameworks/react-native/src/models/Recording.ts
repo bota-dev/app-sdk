@@ -156,6 +156,8 @@ export interface UploadTask {
   fileSizeBytes?: number;
   relayUpload?: boolean;
   nextAttemptAt?: number;
+  /** The scoped device transfer has not yet committed a complete local source. */
+  transferPending?: boolean;
   /** Durable byte-upload completion; backend acknowledgement and cleanup are still required. */
   completionPending?: boolean;
   /** Volatile compatibility field; never included in queue persistence. */

@@ -327,6 +327,8 @@ internal object BotaAndroidMapper {
             when (value.value) {
                 DeviceState.Idle -> "idle"
                 DeviceState.Recording -> "recording"
+                DeviceState.Paused -> "paused"
+                DeviceState.Ota -> "ota"
                 DeviceState.Syncing -> "syncing"
                 DeviceState.Uploading -> "uploading"
                 DeviceState.Charging -> "charging"

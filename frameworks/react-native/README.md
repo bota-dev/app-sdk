@@ -7,6 +7,164 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Device-saved WiFi networks
+
+Use `devices.scanWiFiNetworks(device)` to populate the list. In the generated
+React Native runtime, an entry with `isSaved === true` supports one-tap reconnect.
+Request a fresh personal WiFi `set` grant, then call
+`devices.connectSavedWiFi(device.id, network.ssid, grant)`. Preserve the exact
+SSID. A successful receipt means the device scheduled the request. Show the
+network as connected after the device reports a connected status for that SSID.
+When `isSaved` is false or absent, use the regular join form. See the
+[firmware contract](../../FIRMWARE_PROTOCOL.md#device-saved-wifi-networks-unreleased).
+
+## Device firmware update status
+
+A fresh device status can report `state: 'ota'` when firmware advertises
+an update in progress (`DEVICE_STATUS[2] = 0x09`). Keep the normal update
+progress and installed-version checks. This mode supplies no percentage,
+authorization or completion result. Older firmware may omit it. The generated
+runtime includes the decoder. Native bridges need matching rebuilt platform
+SDKs. Upgrade readers before enabling the code on firmware because older
+React Native decoders display unknown device states as idle.
+
+## Optional recording activity
+
+The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
+from the existing status characteristics. Pass the exact connected handle
+returned by the manager. A result contains `state` (idle, recording or
+paused), `recordingUuid` (32 lowercase hex digits, null when idle),
+`mediaDurationMs` (unsigned milliseconds or null for an 18-byte read) and
+`pauseSupported`. The flag requires a current 22- or 23-byte snapshot,
+explicit firmware support and enough write capacity for the 171-byte grant.
+Only offer Pause or Resume for the matching active session. Keep Stop
+available while paused, including on devices that only report pause.
+
+```ts
+const watch = await devices.subscribeToRecordingActivity(device, onActivity, canRefresh)
+const latest = await devices.getRecordingActivity(device)
+// On screen teardown or before replacing the connection
+await watch?.remove()
+```
+
+There is one activity observer per connection. Subscribing replaces it and
+reads the initial snapshot. Legacy recording observers and Start/Stop share
+the underlying monitor. The SDK reads the optional recording capability on first use per physical connection. A six-byte command result never changes the activity
+display. An 18-, 22- or 23-byte snapshot notification triggers a fresh session check.
+With the atomic 23-byte format, each check uses one recording read after the SDK
+has learned the manual-control capability for this connection. Older devices
+use two recording reads around a device-status read. Recording queries,
+subscriptions and controls share one format selection per physical connection.
+On selectable BES firmware, the SDK writes `03 01` to settings at MTU ≥25
+and reads back the choice. At MTU 25 a 22-byte hint triggers a 23-byte read.
+At MTU 23 or 24 the link uses legacy reads. The synchronous `canRefresh` gate can suspend notification
+reads during exclusive work. Refresh explicitly afterwards.
+
+Discard stale results on a link, binding or account change. Reconnect with a
+new handle and resubscribe. The listener receives null after monitor loss.
+An inconsistent session yields null. Transport or malformed status reads can
+reject. Refresh periodically to recover missed transitions. Keep the current
+device status available when duration is unknown. Adapters without these
+optional methods return null. Native platform and Flutter enum updates require
+matching rebuilt native libraries. This combined read API is currently
+implemented by the generated RN runtime.
+
+### Manual Pause and Resume
+
+Pass the same recording grant fetcher as Start or Stop. It receives the
+fresh device nonce and an optional abort signal and returns the ordinary
+Base64 grant. The SDK holds the BLE authorization turn during the callback.
+Keep other BLE operations outside it. Use the UUID the user saw when tapping.
+
+```ts
+if (latest?.pauseSupported && latest.recordingUuid && latest.state === 'recording') {
+  const result = await devices.requestPauseRecording(
+    device, latest.recordingUuid, fetchRecordingGrant, assertCurrentBinding
+  )
+  if (result.success) onActivity(result.activity)
+}
+// From the paused state, use requestResumeRecording with the same arguments.
+```
+
+The optional fourth argument must synchronously throw if the selected
+account, project, binding, connection or intended recording changed. Supplying
+it allows one retry when the device explicitly rejects the grant with
+`01 00 00 00 00 04` or `01 00 00 00 00 05`. The SDK keeps its BLE turn,
+rechecks the session, reads a new nonce and calls the fetcher again. Without
+this check the SDK makes one attempt. Start, Stop and remote commands keep
+their existing behavior.
+
+Success requires the six-byte success reply and fresh matching activity.
+Handle `success: false` and rejected promises. On timeout, disconnect or
+missing confirmation, refresh the current recording. Do not add an App retry.
+Adapters without the compound BLE lease cannot perform these transitions.
+
+### Optional manual recording timings
+
+In the generated React Native runtime, attach an `onRecordingTiming` callback
+to the grant fetcher for one Start, Stop, Pause or Resume call. Keep a separate
+collector per call. The observer receives `stage`, `attempt` (1 or 2),
+`startMs`, `durationMs`, `outcome` and an optional fixed error `code`.
+Times use the caller's `performance.now()` clock, falling back to `Date.now()`.
+Observer failures do not cancel commands. No nonce, grant or device identifier
+is included. Time the HTTPS request inside the fetcher separately.
+
+The stages distinguish the authorization queue, adapter lease, activity reads,
+nonce, subscription, grant write, existing Stop delay, command write and cleanup.
+The `receipt` interval starts when the JS host dispatches the opcode and ends at
+the first accepted result or failure. It includes Bluetooth and host scheduling
+as well as device processing. A reply may arrive during `opcode_write`.
+`receipt_wait` measures the remaining wait after that write. These intervals
+overlap and must not be summed. A successful wait may still yield a rejection,
+which appears on `receipt`. Check the command result for session validation
+and use firmware timestamps to isolate processing on the device.
+
+### Optional Bluetooth diagnostics
+
+The `/runtime` entry exposes `BLE_DIAGNOSTICS_VERSION = 1`, `BleDiagnostics`
+and `BleDiagnosticEvent`. Pass an observer to the generated JS runtime to
+collect local evidence. The SDK does not persist or upload these events.
+
+```ts
+const runtime = createBotaReactNativeJsRuntime(ports, {
+  bleDiagnostics: {
+    level: () => settings.bleDetail, // 'off', 'summary' or 'debug'
+    onEvent: event => localRingBuffer.add(event),
+  },
+})
+```
+
+Omit the observer to leave the original port in place. Level changes apply at
+runtime. Keep both callbacks cheap. Observer exceptions do not retry or cancel
+work. Summary includes failures, disconnects, slow operations (at least
+500 ms) and transfer totals. Debug also includes ordinary operations.
+
+- `operationId` identifies a local executor owner. `control_queue` measures
+  time in the adapter FIFO. `gatt` includes both queueing and execution in
+  the shared GATT lane. Its `queueMs` measures enqueue to execution. A
+  `previousTurn` identifies the last outstanding entry at enqueue, which can
+  itself be queued or later cancelled. Nested port durations overlap.
+- The port records discovery, connection, security, MTU, reads, writes,
+  subscriptions, disconnect and cleanup. First scan/notification time starts
+  at subscription setup and includes waiting for a natural event. Security is
+  timed as one host call. Shared listeners retain the installing owner's ID.
+- To join manual command logs, set a fresh local `recordingTraceId` on that
+  grant fetcher. Only `rec-` plus three hyphen-separated lowercase base36
+  fields (1–16, 1–12 and 1–12 characters) is accepted. Never encode device,
+  user or media identifiers. Other identifiers stay local to the SDK.
+- Both enabled levels aggregate transfer/firmware traffic and notifications.
+  Long runs also aggregate repeated reads and writes after 32 ordinary
+  accesses in one owner. Counters flush on activity after five seconds and
+  on owner completion or unsubscribe. `count` includes failures. `bytes`
+  counts observable successful payload bytes, without assuming opaque lengths
+  or delivery to storage. `durationMs` spans the first through last observation.
+  Use longer windows for approximate rates. `maxMs` is the longest individual
+  operation. Queue fields on a summary describe the longest wait. Error fields
+  describe the last observed failure. Repeated packets alone cannot prove a retry.
+- Characteristic names come from generated protocol metadata. Unknown names,
+  addresses, payloads, credentials, native error messages and raw operation
+  IDs are never forwarded. Numeric platform codes are included when available.
+
 ## Generated JavaScript runtime and app OTA updates
 
 Use `deviceDisconnected` to update connection state after a peripheral reboot.
@@ -299,6 +457,22 @@ signed-receipt delivery. See the [managed integration](../../docs/parity/v2-mana
 for the example, backend routes, restart trigger and release limits. Beta.10
 does not contain this helper. The low-level provider below remains supported.
 
+In unreleased source, `MANAGED_CAPTURE_RECOVERY_VERSION === 2` identifies
+the generated adapter with Dashboard preparation by device recording. Deploy
+the matching API first. Retry with the desired `transport` (`ble` or
+`local_wifi`). The SDK verifies ownership and requests a signed replacement
+when needed. The optional `inspectRecovery` result is a local hint.
+
+When migrating, pass `pendingCreate` only for a known uncertain attempt and
+`priorUpload` for a known pointer. Persist `awaiting_device_confirmation` in
+the optional asynchronous `onRecoveryState` callback and pass
+`allowCreate: false` when retrying published work. Keep the task until sync
+completes. A published Wi-Fi owner that still needs a hotspot join can return
+`BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED` on a BLE retry. Ask the user to
+retry with local Wi-Fi. See the
+[Dashboard recovery contract](../../docs/parity/v2-managed-backend.md#dashboard-recovery-by-capture)
+for migration, checkpoint reuse and firmware limits.
+
 The target encrypted-upload-v2 runtime is an additive `BotaDeviceSDK` API; it
 does not change the legacy `BotaClient` recording providers or events:
 
@@ -463,6 +637,11 @@ Missing/ambiguous identity or completion-pending evidence must not be discarded.
 
 ## Automatic retained uploads
 
+New legacy queue entries persist `transferPending` while waiting for a device file.
+On restart the manager can retry that exact interrupted transfer with its original
+recording ID. Older pending entries without enough evidence remain blocked. Keep
+the original queue and its scoped files.
+
 Configure `backgroundSyncEnabled: false` to disable automatic retained-upload
 recovery and restored-completed-file release before initialization. Explicit sync
 and cleanup remain available. `resumeUploads()` only unpauses operations and does
@@ -471,6 +650,23 @@ Host-owned explicit auto-sync calls remain separate. See the
 [admission scope and evidence](../../docs/parity/background-sync-admission.md).
 
 ### Unreleased local WiFi OS bridge
+
+The JS host accepts manifest chunks that arrive on the storage monitor before
+the matching PREPARED control notification. It still requires authenticated
+PREPARED and a verified manifest before opening the hotspot.
+
+When an Android transfer needs the hotspot and phone Wi-Fi is off, the
+rebuilt native module and JS host report `local_wifi_disabled`. Prompt the
+user to enable Wi-Fi and retry the same recording. The SDK leaves the switch
+under user control. Receipt recovery can still use a verified complete file
+without joining the hotspot.
+
+Android hosts that stop transfers on a background event should track
+`onSystemNetworkChooserChange(pending)` in the options passed to
+`createNativeLocalWifiPort`. While a join is pending, the system Wi-Fi dialog
+can pause the visible Activity. Let the native module handle Activity stop and
+destruction during that interval. Keep explicit Stop available. This behavior
+requires a rebuilt Android app.
 
 The optional `BotaLocalWifiTransport` module and `/runtime` export
 `createNativeLocalWifiPort` connect native association/pinned TLS IO to the

@@ -19,6 +19,7 @@ function fixture(options = {}) {
     [metadata.CHAR_FIRMWARE_REVISION, Buffer.from('1.2.3')],
     [metadata.CHAR_HARDWARE_REVISION, Buffer.from('rev1')],
     [metadata.CHAR_PAIRING_STATE, Uint8Array.of(2)],
+    [metadata.CHAR_DEVICE_SETTINGS, Uint8Array.of(2, 3, 1, 2, 3, 18, 18, 0, 60, 131, 0, 0)],
   ]);
   const unusedFile = async () => { throw new Error('Unexpected file IO'); };
   const ports = { apiVersion: 1, platform: options.platform ?? 'ios', randomBytes: length => Uint8Array.from({ length }, (_, index) => index + 1),
@@ -33,7 +34,7 @@ function fixture(options = {}) {
       async connect(id) { calls.push(['connect', id]); }, async discoverServices(id) { calls.push(['discover', id]); },
       async disconnect(id) { calls.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) { calls.push(['read', address]); const value = values.get(address.characteristicUuid);
-        if (!value && address.characteristicUuid === metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT) {
+        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES].includes(address.characteristicUuid)) {
           throw Object.assign(new Error('Optional extension is absent'), { code: 'characteristic_not_found', ...address });
         }
         if (!value) throw new Error(`No fixture for ${address.characteristicUuid}`); return Uint8Array.from(value); },
@@ -2286,3 +2287,1053 @@ for (const outcome of ['confirmed', 'fresh transfer', 'pairing rejected', 'probe
     assert.doesNotMatch(JSON.stringify(rows), /private native|private bond|C8SU2XXWHI|OTHER00001/);
   });
 }
+
+async function activityFixture(t, mtu = 247, bleDiagnostics) {
+  const f = controlFixture(), watches = [];
+  const id = Array.from({ length: 16 }, (_, i) => i + 1);
+  const report = (state, duration = 1234, size = 22) => {
+    const bytes = Buffer.alloc(size);
+    if (state) {
+      bytes.set([1, 0, ...id]);
+      if (size === 22 || size === 23) bytes.writeUInt32LE(duration, 18);
+      if (size === 23) bytes[22] = state === 8 ? 1 : 0;
+    }
+    f.values.set(f.metadata.CHAR_DEVICE_STATUS, Buffer.from([80, 0, state, ...Array(11).fill(0)]));
+    f.values.set(f.metadata.CHAR_RECORDING_STATUS, bytes);
+    return bytes;
+  };
+  report(8);
+  f.ports.ble.getMtu = async () => mtu;
+  f.ports.ble.subscribe = async (address, notify, _context, fail) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_STATUS) return { async remove() {} };
+    const watch = { notify, fail, removed: 0 };
+    watches.push(watch);
+    return { async remove() { watch.removed++; } };
+  };
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const runtime = createBotaReactNativeJsRuntime(f.ports, { bleDiagnostics });
+  t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+  await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+  const manager = runtime.client.devices;
+  const connect = () => manager.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
+  return { ...f, manager, connect, device: await connect(), report, watches };
+}
+
+const liveUuid = '0102030405060708090a0b0c0d0e0f10';
+const rawGrant = Buffer.alloc(171, 0xa5);
+const grant64 = rawGrant.toString('base64');
+const okReceipt = Buffer.from([1, 0, 0, 0, 0, 0]);
+
+async function transitionFixture(t, mtu, bleDiagnostics, selectable = false) {
+  const f = await activityFixture(t, mtu, bleDiagnostics);
+  if (selectable) selectableRecording(f);
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 7));
+  f.values.set(f.metadata.CHAR_RECORDING_CAPABILITIES, Uint8Array.of(1, 1));
+  const report = f.report;
+  report(1);
+  const write = f.ports.ble.write;
+  const onControl = notify => {
+    f.ports.ble.write = async (address, ...args) => {
+      await write(address, ...args);
+      const watch = f.watches.at(-1);
+      if (address.characteristicUuid === f.metadata.CHAR_DEVICE_COMMAND) {
+        // Even a well-formed stale failure before the control write is unrelated.
+        watch.notify(Buffer.from([1, 0, 0, 0, 0, 5]));
+      }
+      if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) notify(watch.notify);
+    };
+  };
+  return { ...f, report, onControl,
+    pause: (fetch = async () => grant64, check) => f.manager.requestPauseRecording(f.device, liveUuid, fetch, check),
+    resume: (fetch = async () => grant64, check) => f.manager.requestResumeRecording(f.device, liveUuid, fetch, check) };
+}
+
+function trackActivityReads(f) {
+  const reads = [];
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, ...args) => {
+    if ([f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_CAPABILITIES].includes(address.characteristicUuid)) {
+      reads.push(address.characteristicUuid);
+    }
+    return read(address, ...args);
+  };
+  return reads;
+}
+
+function selectableRecording(f, { ignore = false } = {}) {
+  const settings = f.metadata.CHAR_DEVICE_SETTINGS, trace = [];
+  const value = Buffer.alloc(12);
+  value[0] = 2;
+  value[11] = 1;
+  f.values.set(settings, value);
+  const read = f.ports.ble.read, write = f.ports.ble.write;
+  f.ports.ble.read = (address, ...args) => {
+    if (address.characteristicUuid === settings) trace.push('read');
+    return read(address, ...args);
+  };
+  f.ports.ble.write = async (address, bytes, response, ...args) => {
+    if (address.characteristicUuid === settings) {
+      assert.equal(response, true);
+      assert.deepEqual([...bytes], [3, 1]);
+      trace.push('select');
+      if (!ignore) value[11] = 3;
+    }
+    return write(address, bytes, response, ...args);
+  };
+  return { trace, value };
+}
+
+test('format selection is ordered, shared by concurrent reads, and repeated on a replacement link', async t => {
+  const f = await activityFixture(t);
+  const { trace, value } = selectableRecording(f);
+  f.report(8, 700, 23);
+  const observe = device => f.manager.getRecordingActivity(device);
+  assert.deepEqual((await Promise.all([observe(f.device), observe(f.device)])).map(a => a?.state), ['paused', 'paused']);
+  assert.deepEqual(trace, ['read', 'select', 'read']);
+  await f.manager.disconnect(f.device);
+  value[11] = 1;
+  assert.equal((await observe(await f.connect())).state, 'paused');
+  assert.deepEqual(trace.slice(3), ['read', 'select', 'read']);
+});
+
+test('an ignored selection stays legacy and an inconsistent selected read cannot confirm activity', async t => {
+  for (const ignore of [true, false]) {
+    const f = await activityFixture(t);
+    const { trace } = selectableRecording(f, { ignore });
+    f.report(8, 300, 22);
+    const result = await f.manager.getRecordingActivity(f.device);
+    assert.equal(result?.state ?? null, ignore ? 'paused' : null);
+    assert.deepEqual(trace, ignore ? ['read', 'select', 'read'] : ['read', 'select', 'read', 'read']);
+    if (ignore) {
+      assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+      assert.equal(trace.length, 3);
+    }
+  }
+});
+
+test('a present pause capability cannot authorize a grant that will not fit the link', async t => {
+  const f = await transitionFixture(t, 173);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).pauseSupported, false);
+  assert.equal((await f.pause(() => assert.fail('unexpected HTTP grant'))).error, 'unsupported_capability');
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('Start and Stop also reject insufficient grant capacity before requesting authorization', async t => {
+  const f = await transitionFixture(t, 173);
+  for (const method of ['requestStartRecording', 'requestStopRecording']) {
+    let requests = 0;
+    await assert.rejects(f.manager[method](f.device, async () => { requests++; return grant64; }), { code: 'unsupported_capability' });
+    assert.equal(requests, 0);
+  }
+});
+
+test('an unconfirmed submitted command leaves state observable and fences subsequent grants until reconnect', async t => {
+  const f = await transitionFixture(t, 174);
+  f.onControl(() => { throw new Error('completion unavailable after control submission'); });
+  await assert.rejects(f.pause());
+  assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'recording');
+  assert.equal((await f.pause(() => assert.fail('unexpected grant'))).error, 'unsupported_capability');
+  await assert.rejects(f.manager.requestStopRecording(f.device, () => assert.fail('unexpected grant')), { code: 'unconfirmed_transition' });
+  await f.manager.disconnect(f.device);
+  assert.equal((await f.manager.getRecordingActivity(await f.connect())).pauseSupported, true);
+});
+
+test('an ambiguous selector write or readback requires a fresh link without a second write', async t => {
+  for (const failAt of ['write', 'readback']) {
+    const f = await activityFixture(t), { trace, value } = selectableRecording(f);
+    const read = f.ports.ble.read, write = f.ports.ble.write;
+    let fail = true;
+    f.ports.ble.read = (a, ...args) => {
+      if (fail && failAt === 'readback' && a.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS && value[11] === 3) {
+        throw new Error('readback lost');
+      }
+      return read(a, ...args);
+    };
+    f.ports.ble.write = async (a, ...args) => {
+      await write(a, ...args);
+      if (fail && failAt === 'write' && a.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS) throw new Error('write completion lost');
+    };
+    f.report(8, 300, 23);
+    await assert.rejects(f.manager.getRecordingActivity(f.device));
+    await assert.rejects(f.manager.getRecordingActivity(f.device), { code: 'invalid_response' });
+    assert.equal(trace.filter(op => op === 'select').length, 1);
+    fail = false;
+    await f.manager.disconnect(f.device);
+    value[11] = 1;
+    assert.equal((await f.manager.getRecordingActivity(await f.connect())).state, 'paused');
+  }
+});
+
+test('a short selected READ falls back only after firmware confirms legacy and supplies fresh bytes', async t => {
+  const f = await activityFixture(t, 25), { trace, value } = selectableRecording(f);
+  f.report(8, 300, 23);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+  value[11] = 1;
+  const read = f.ports.ble.read;
+  let snapshots = 0;
+  f.ports.ble.read = (a, ...args) => {
+    if (a.characteristicUuid === f.metadata.CHAR_RECORDING_STATUS) f.report(8, ++snapshots === 1 ? 400 : 500, 22);
+    return read(a, ...args);
+  };
+  assert.equal((await f.manager.getRecordingActivity(f.device)).mediaDurationMs, 500);
+  assert.equal(snapshots, 3);
+  assert.deepEqual(trace, ['read', 'select', 'read', 'read']);
+});
+
+test('legacy settings and low MTUs never send a selector, and permission errors do not establish legacy mode', async t => {
+  for (const [mtu, version, size, expectedReads] of [[23, 2, 18, 0], [24, 2, 22, 0], [174, 1, 22, 1], [174, 2, 22, 1]]) {
+    const f = await activityFixture(t, mtu), { trace, value } = selectableRecording(f);
+    value[0] = version;
+    if (mtu >= 25) value[11] = 0;
+    f.report(8, 400, size);
+    assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+    assert.equal(trace.length, expectedReads);
+    assert(!trace.includes('select'));
+  }
+  const f = await activityFixture(t), { trace } = selectableRecording(f);
+  const read = f.ports.ble.read;
+  f.ports.ble.read = (address, ...args) => {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS) throw new Error('insufficient authorization');
+    return read(address, ...args);
+  };
+  await assert.rejects(f.manager.getRecordingActivity(f.device), /insufficient authorization/);
+  f.ports.ble.read = read;
+  f.report(8, 300, 23);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).state, 'paused');
+  assert.deepEqual(trace, ['read', 'select', 'read']);
+});
+
+test('atomic Pause and Resume confirm three fresh snapshots and learn capability once per connection', async t => {
+  const f = await transitionFixture(t, 247, undefined, true);
+  f.report(1, 1300, 23);
+  const reads = trackActivityReads(f);
+  const recording = f.metadata.CHAR_RECORDING_STATUS, cap = f.metadata.CHAR_RECORDING_CAPABILITIES;
+  for (const [command, state, duration, expectedReads] of [
+    [f.pause, 8, 1400, [recording, cap, recording, recording]],
+    [f.resume, 1, 1400, [recording, recording, recording]],
+  ]) {
+    f.onControl(notify => {
+      const snapshot = f.report(state, duration, 23);
+      notify(okReceipt);
+      notify(snapshot);
+    });
+    const result = await command();
+    assert.equal(result.success, true);
+    assert.equal(result.activity.state, state === 8 ? 'paused' : 'recording');
+    assert.equal(result.activity.recordingUuid, liveUuid);
+    assert.deepEqual(reads.splice(0), expectedReads);
+  }
+});
+
+test('22-byte Pause retains two recording reads around a status read at each of the three checkpoints', async t => {
+  const f = await transitionFixture(t);
+  const reads = trackActivityReads(f);
+  f.onControl(notify => {
+    f.report(8, 1500, 22);
+    notify(okReceipt);
+  });
+  assert.equal((await f.pause()).success, true);
+  const checkpoint = [f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_STATUS];
+  assert.deepEqual(reads, [checkpoint[0], f.metadata.CHAR_RECORDING_CAPABILITIES, ...checkpoint.slice(1), ...checkpoint, ...checkpoint]);
+});
+
+test('atomic activity reads its own capability after status and obtains it again on reconnect', async t => {
+  const f = await activityFixture(t);
+  const { value } = selectableRecording(f);
+  const recording = f.metadata.CHAR_RECORDING_STATUS, status = f.metadata.CHAR_DEVICE_STATUS;
+  const reads = trackActivityReads(f);
+  f.report(8, 500, 23);
+  await f.manager.getStatus(f.device);
+  f.values.get(status)[2] = 1;
+  const paused = await f.manager.getRecordingActivity(f.device);
+  assert.deepEqual(paused, { state: 'paused', recordingUuid: liveUuid, mediaDurationMs: 500, pauseSupported: false });
+  assert.deepEqual(reads.splice(0), [status, recording, f.metadata.CHAR_RECORDING_CAPABILITIES]);
+  f.report(1, 499, 23);
+  assert.equal(await f.manager.getRecordingActivity(f.device), null);
+  await f.manager.disconnect(f.device);
+  value[11] = 1;
+  const current = await f.connect();
+  f.values.set(f.metadata.CHAR_RECORDING_CAPABILITIES, Uint8Array.of(1, 1));
+  reads.length = 0;
+  assert.equal((await f.manager.getRecordingActivity(current)).pauseSupported, true);
+  assert.deepEqual(reads, [recording, f.metadata.CHAR_RECORDING_CAPABILITIES]);
+});
+
+test('MTU 23 stays on legacy snapshots and observes pause with unknown duration', async t => {
+  const f = await activityFixture(t, 23);
+  const events = [], reads = trackActivityReads(f), { trace } = selectableRecording(f);
+  f.report(1, 700, 18);
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  reads.length = 0;
+  f.watches[0].notify(f.report(8, 800, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).state, 'paused');
+  assert.equal(events.at(-1).mediaDurationMs, null);
+  assert.deepEqual(trace, []);
+  assert.deepEqual(reads, [f.metadata.CHAR_RECORDING_STATUS, f.metadata.CHAR_DEVICE_STATUS, f.metadata.CHAR_RECORDING_STATUS]);
+  await watch.remove();
+});
+
+test('short hints and full atomic hints reread the snapshot while result frames leave observers alone', async t => {
+  const f = await activityFixture(t, 26);
+  selectableRecording(f);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  f.report(1, 800, 23);
+  const reads = trackActivityReads(f), events = [], legacy = [];
+  const release = await f.manager.subscribeToRecordingState(f.device, state => legacy.push(state));
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, state => events.push(state));
+  reads.length = 0;
+  const capture = f.report(8, 900, 23);
+  const notify = f.watches[0].notify;
+  notify(okReceipt);
+  await tick();
+  assert.deepEqual(reads, []);
+  for (const length of [18, 22, 23]) {
+    notify(capture.subarray(0, length));
+    await tick();
+    assert.equal(events.at(-1).state, 'paused');
+    assert.deepEqual(reads.splice(0), [f.metadata.CHAR_RECORDING_STATUS]);
+  }
+  const previous = legacy.length;
+  const invalid = Buffer.from(capture);
+  invalid[22] = 2;
+  notify(invalid);
+  await tick();
+  assert.equal(legacy.length, previous);
+  notify(capture);
+  await tick();
+  assert.equal(legacy.length, previous + 1);
+  release();
+  await watch.remove();
+});
+
+test('manual Pause and Resume use fresh grants, exact one-byte writes and verified activity on the shared monitor', async t => {
+  const f = await transitionFixture(t);
+  const events = [];
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  assert.equal(events.at(-1).pauseSupported, true);
+  for (const [send, opcode, state, duration, expected] of [
+    [f.pause, 0x12, 8, 1600, 'paused'], [f.resume, 0x13, 1, 1601, 'recording'],
+  ]) {
+    f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, opcode));
+    f.onControl(notify => {
+      const snapshot = f.report(state, duration);
+      notify(okReceipt);
+      notify(snapshot);
+    });
+    const result = await send(async (nonce, signal) => {
+      assert.equal(nonce, Buffer.alloc(16, opcode).toString('hex'));
+      assert.equal(signal.aborted, false);
+      return grant64;
+    });
+    assert.deepEqual(result, { success: true, activity: {
+      state: expected, recordingUuid: liveUuid, mediaDurationMs: duration, pauseSupported: true,
+    } });
+    assert.deepEqual(writesBeyondTimeSync(f).slice(-2).map(([, address, bytes]) => [address.characteristicUuid, bytes]), [
+      [f.metadata.CHAR_DEVICE_COMMAND, [...rawGrant]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+    ]);
+    assert.equal(f.watches.length, 1);
+    assert.equal(f.watches[0].removed, 0);
+  }
+  assert.equal(writesBeyondTimeSync(f).length, 4);
+  await watch.remove();
+});
+
+test('pause admission uses only the connection-scoped recording capability', async t => {
+  const f = await transitionFixture(t);
+  const cap = f.metadata.CHAR_RECORDING_CAPABILITIES;
+  assert.equal(cap.toUpperCase(), 'B07A0002-0006-1000-8000-00805F9B34FB');
+  let device = f.device;
+  for (const [direct, value, supported] of [
+    [0, null, false], [0x80, null, false], [0x90, [1, 0], false],
+    [0, [1, 1], true], [0x80, [1, 1], true], [0x80, [2, 1], false], [0, [1], false],
+  ]) {
+    f.values.get(f.metadata.CHAR_DEVICE_STATUS)[8] = direct;
+    if (value) f.values.set(cap, Uint8Array.from(value));
+    else f.values.delete(cap);
+    const activity = await f.manager.getRecordingActivity(device);
+    assert.equal(activity.pauseSupported, supported);
+    if (!supported) {
+      const denied = await f.manager.requestPauseRecording(device, liveUuid, async () => assert.fail('unexpected grant'));
+      assert.equal(denied.error, 'unsupported_capability');
+      assert.deepEqual(writesBeyondTimeSync(f), []);
+    }
+    await f.manager.disconnect(device);
+    device = await f.connect();
+  }
+});
+
+test('a temporary capability read failure is retried on the same physical connection', async t => {
+  const f = await transitionFixture(t);
+  const read = f.ports.ble.read;
+  let attempts = 0;
+  f.ports.ble.read = (address, ...args) => {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CAPABILITIES && ++attempts === 1) {
+      throw new Error('temporary read error');
+    }
+    return read(address, ...args);
+  };
+  await assert.rejects(f.manager.getRecordingActivity(f.device));
+  assert.equal((await f.manager.getRecordingActivity(f.device)).pauseSupported, true);
+  assert.equal((await f.manager.getRecordingActivity(f.device)).pauseSupported, true);
+  assert.equal(attempts, 2);
+});
+
+test('manual transitions refuse short snapshots, wrong source, stale handles and absent nonce', async t => {
+  const f = await transitionFixture(t);
+  let fetched = 0;
+  const grant = async () => { fetched++; return grant64; };
+  f.report(1, 0, 18);
+  assert.equal((await f.pause(grant)).error, 'unsupported_capability');
+  f.report(1);
+  assert.equal((await f.resume(grant)).error, 'invalid_state');
+  assert.equal((await f.manager.requestPauseRecording(f.device, 'ff'.repeat(16), grant)).success, false);
+  assert.equal((await f.manager.requestPauseRecording(f.device, '00'.repeat(16), grant)).success, false);
+  await assert.rejects(f.manager.requestPauseRecording({ ...f.device }, liveUuid, grant));
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16));
+  assert.equal((await f.pause(grant)).error, 'invalid_nonce');
+  assert.equal(fetched, 0);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual transitions recheck the session and paused clock after fetching the grant', async t => {
+  const f = await transitionFixture(t);
+  for (const change of [
+    () => { f.report(1)[17] ^= 1; },
+    () => f.report(8),
+  ]) {
+    f.report(1);
+    assert.equal((await f.pause(async () => { change(); return grant64; })).success, false);
+  }
+  f.report(8);
+  assert.equal((await f.resume(async () => { f.report(8, 1900); return grant64; })).success, false);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual transitions ignore snapshot hints and malformed receipts and preserve explicit device rejection', async t => {
+  const f = await transitionFixture(t);
+  f.onControl(notify => {
+    const paused = f.report(8);
+    for (const value of [paused, paused.slice(0, 18), [1], [1, 1, 0, 0, 0, 0]]) notify(Buffer.from(value));
+    notify(Buffer.from([1, 0, 0, 0, 0, 4]));
+    notify(okReceipt);
+  });
+  assert.deepEqual(await f.pause(), { success: false, error: 'invalid_grant' });
+});
+
+const renewedGrant = Buffer.alloc(171, 0xb6).toString('base64');
+const grantRejection = code => Buffer.from([1, 0, 0, 0, 0, code]);
+const rotateNonce = f => f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 8));
+const countNonces = f => f.calls.filter(([op, address]) => op === 'read' &&
+  address.characteristicUuid === f.metadata.CHAR_AUTH_NONCE).length;
+const unchangedBinding = () => {};
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+const grantForNonce = async nonce => nonce === '07'.repeat(16) ? grant64 : renewedGrant;
+
+test('BLE diagnostics link only the owning recording turn and redact identifiers without affecting results', async t => {
+  const rows = [];
+  let level = 'off';
+  const f = await transitionFixture(t, 247, {
+    level: () => level, async onEvent(event) { rows.push(event); throw new Error('observer failure'); },
+  });
+  assert.deepEqual(rows, []);
+  level = 'debug';
+  const traceId = 'rec-m12-3-4abcd';
+  const wait = Promise.withResolvers();
+  f.onControl(notify => { f.report(8, 1500); notify(okReceipt); });
+  const pause = f.pause(Object.assign(async () => { await wait.promise; return grant64; }, { recordingTraceId: traceId }));
+  await nextTurn();
+  const competing = f.manager.getRecordingActivity(f.device);
+  await nextTurn();
+  wait.resolve();
+  assert.equal((await pause).success, true);
+  await competing;
+  const tagged = rows.filter(row => row.traceId === traceId);
+  assert.equal(new Set(tagged.map(row => row.operationId)).size, 1);
+  assert(tagged.every(row => row.operation === 'RecordingControl'));
+  for (const stage of ['control_queue', 'gatt', 'subscribe', 'first_notification', 'unsubscribe']) {
+    assert(tagged.some(row => row.stage === stage), stage);
+  }
+  assert(tagged.some(row => row.stage === 'read' && row.characteristic === 'CHAR_AUTH_NONCE'));
+  assert(tagged.some(row => row.stage === 'write' && row.characteristic === 'CHAR_DEVICE_COMMAND' && row.bytes === 171));
+  const queued = rows.find(row => row.stage === 'control_queue' && row.previousOperation === 'RecordingControl');
+  assert.equal(queued.previousOperationId, tagged[0].operationId);
+  assert.equal(queued.traceId, undefined);
+  assert.equal(queued.queueMs, queued.durationMs);
+  f.report(1);
+  await f.pause(Object.assign(async () => grant64, { recordingTraceId: 'rec-private/device' }));
+  assert.doesNotMatch(JSON.stringify(rows), /private|C8SU2XXWHI|0102030405060708090a0b0c0d0e0f10|0707070707070707|selected/);
+  assert(!JSON.stringify(rows).includes(grant64));
+});
+
+test('a reentrant diagnostic level cannot take the adapter between FIFO admission and ownership', async t => {
+  let reenter, competing;
+  const f = await transitionFixture(t, 247, {
+    level() {
+      const next = reenter;
+      reenter = undefined;
+      next?.();
+      return 'debug';
+    },
+    onEvent() {},
+  });
+  reenter = () => { competing = f.manager.getRecordingActivity(f.device); };
+  const first = await f.manager.getRecordingActivity(f.device);
+  assert(competing);
+  assert.deepEqual(await competing, first);
+});
+
+test('recording timings isolate attempts and match the first receipt even during the write', async t => {
+  const f = await transitionFixture(t);
+  const events = [];
+  const fetch = Object.assign(async nonce => grantForNonce(nonce), {
+    onRecordingTiming(event) { events.push(event); throw new Error('observer failed'); },
+  });
+  const write = f.ports.ble.write;
+  let now = 20;
+  t.mock.method(performance, 'now', () => now);
+  let attempt = 0;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_CONTROL) return;
+    attempt++;
+    const { notify } = f.watches.at(-1);
+    now += 3;
+    notify(f.values.get(f.metadata.CHAR_RECORDING_STATUS)); // unrelated activity
+    now += 7;
+    if (attempt === 1) rotateNonce(f);
+    else f.report(8, 1500);
+    notify(attempt === 1 ? grantRejection(4) : okReceipt);
+    now += 5;
+    notify(grantRejection(5)); // duplicate must not change the observed result
+  };
+  assert.equal((await f.pause(fetch, unchangedBinding)).success, true);
+  assert.deepEqual(events.filter(e => e.stage === 'receipt'), [
+    { stage: 'receipt', startMs: 20, durationMs: 10, attempt: 1, outcome: 'error', code: 'invalid_grant' },
+    { stage: 'receipt', startMs: 35, durationMs: 10, attempt: 2, outcome: 'ok' },
+  ]);
+  assert.deepEqual(events.filter(e => e.stage === 'opcode_write').map(e => e.durationMs), [15, 15]);
+  assert.deepEqual(events.filter(e => e.stage === 'receipt_wait').map(e => e.durationMs), [0, 0]);
+  for (const [stage, attempts] of Object.entries({
+    auth_queue: [1], gatt_lease: [1], activity_before: [1, 2], nonce_read: [1, 2], activity_authorized: [1, 2],
+    subscribe: [1, 2], grant_write: [1, 2], unsubscribe: [1, 2], activity_confirm: [2],
+  })) assert.deepEqual(events.filter(e => e.stage === stage).map(e => e.attempt), attempts, stage);
+  assert.doesNotMatch(JSON.stringify(events), new RegExp([liveUuid, grant64, '07'.repeat(16), f.device.serialNumber].join('|')));
+});
+
+test('Start and Stop timing records only the built-in Stop delay and isolates failed observers', async t => {
+  const f = await transitionFixture(t);
+  f.onControl(notify => notify(grantRejection(5)));
+  for (const action of ['requestStartRecording', 'requestStopRecording']) {
+    const events = [];
+    const fetch = Object.assign(async () => grant64, {
+      async onRecordingTiming(event) { events.push(event); throw new Error('observer failed'); },
+    });
+    assert.equal((await f.manager[action](f.device, fetch)).error, 'grant_expired');
+    assert.equal(events.some(e => e.stage === 'stop_delay'), action === 'requestStopRecording');
+    assert.equal(events.find(e => e.stage === 'receipt')?.code, 'grant_expired');
+  }
+});
+
+test('a lost recording receipt closes the timed wait once, without retry or sensitive error details', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const events = [];
+  const fetch = Object.assign(async () => grant64, { onRecordingTiming: e => events.push(e) });
+  const pending = assert.rejects(f.pause(fetch, unchangedBinding), { code: 'timeout' });
+  await nextTurn();
+  t.mock.timers.tick(f.metadata.operationTimeoutMs + 1);
+  await pending;
+  assert.equal(countNonces(f), 1);
+  assert.deepEqual(events.filter(e => e.code === 'timeout').map(e => e.stage).sort(), ['receipt', 'receipt_wait']);
+});
+
+test('a queued command timeout stays separate from the active write and late notifications', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = Promise.withResolvers();
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) await held.promise;
+  };
+  const active = [], queued = [];
+  const observe = rows => Object.assign(async () => grant64, { onRecordingTiming: e => rows.push(e) });
+  const first = assert.rejects(f.pause(observe(active)), { code: 'OPERATION_TIMEOUT' });
+  await nextTurn();
+  const second = assert.rejects(f.pause(observe(queued)), { code: 'OPERATION_TIMEOUT' });
+  t.mock.timers.tick(15001);
+  await second;
+  assert.deepEqual(queued.map(e => [e.stage, e.code]), [['auth_queue', 'timeout']]);
+  t.mock.timers.tick(45000);
+  await first;
+  assert.deepEqual(active.filter(e => e.code === 'timeout').map(e => e.stage).sort(), ['opcode_write', 'receipt']);
+  const count = active.length;
+  f.watches[0].notify(okReceipt);
+  held.resolve();
+  await nextTurn();
+  assert.equal(active.length, count);
+  assert.equal(countNonces(f), 1);
+});
+
+for (const [action, source, target, opcode] of [['pause', 1, 8, 0x12], ['resume', 8, 1, 0x13]]) {
+  for (const code of [4, 5]) {
+    test(`manual ${action} renews once on explicit device rejection ${code} in the same authorization turn`, async t => {
+      const f = await transitionFixture(t);
+      f.report(source);
+      const nonces = [];
+      const monitor = await f.manager.subscribeToRecordingActivity(f.device, () => {});
+      let competing;
+      f.onControl(notify => {
+        if (nonces.length === 1) {
+          rotateNonce(f);
+          competing = f.manager.getRecordingActivity(f.device);
+          notify(grantRejection(code));
+        } else {
+          f.report(target, 1500);
+          notify(okReceipt);
+        }
+      });
+      const result = await f[action](async nonce => {
+        nonces.push(nonce);
+        return grantForNonce(nonce);
+      }, unchangedBinding);
+      assert.equal(result.success, true);
+      assert.equal(result.activity.state, action === 'pause' ? 'paused' : 'recording');
+      assert.equal((await competing).state, result.activity.state);
+      assert.deepEqual(nonces, ['07'.repeat(16), '08'.repeat(16)]);
+      assert.deepEqual(writesBeyondTimeSync(f).map(([, address, bytes]) => [address.characteristicUuid, bytes]), [
+        [f.metadata.CHAR_DEVICE_COMMAND, [...rawGrant]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+        [f.metadata.CHAR_DEVICE_COMMAND, [...Buffer.from(renewedGrant, 'base64')]], [f.metadata.CHAR_RECORDING_CONTROL, [opcode]],
+      ]);
+      await monitor.remove();
+    });
+  }
+}
+
+test('manual retries stop on a second rejection and still require matching readback', async t => {
+  for (const [receipt, error] of [[grantRejection(5), 'grant_expired'], [okReceipt, 'unconfirmed_transition']]) {
+    const f = await transitionFixture(t);
+    f.onControl(notify => { rotateNonce(f); notify(countNonces(f) === 1 ? grantRejection(4) : receipt); });
+    assert.deepEqual(await f.pause(grantForNonce, unchangedBinding), { success: false, error });
+    assert.equal(countNonces(f), 2);
+    assert.equal(writesBeyondTimeSync(f).length, 4);
+  }
+});
+
+test('manual retries reject reused nonces, reused grants and invalid second grants without a second command', async t => {
+  for (const kind of ['same nonce', 'zero nonce', 'same grant', 'short grant', 'HTTP failure']) {
+    const f = await transitionFixture(t);
+    let grants = 0;
+    f.onControl(notify => {
+      if (kind !== 'same nonce') rotateNonce(f);
+      if (kind === 'zero nonce') f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16));
+      notify(grantRejection(5));
+    });
+    const result = f.pause(async () => {
+      if (++grants === 1) return grant64;
+      if (kind === 'HTTP failure') throw new Error('invalid_grant');
+      return kind === 'short grant' ? 'AQ==' : grant64;
+    }, unchangedBinding);
+    if (kind === 'HTTP failure') await assert.rejects(result);
+    else assert.equal((await result).success, false);
+    assert.equal(countNonces(f), 2);
+    assert.equal(grants, kind.endsWith('nonce') ? 1 : 2);
+    assert.equal(writesBeyondTimeSync(f).length, 2);
+  }
+});
+
+test('manual transitions fail closed if the binding guard returns a promise', async t => {
+  const f = await transitionFixture(t);
+  await assert.rejects(f.pause(grantForNonce, async () => { throw new Error('binding changed'); }), /synchronous/);
+  assert.equal(countNonces(f), 0);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('manual retries recheck binding, source, UUID and clock before reading a second nonce', async t => {
+  for (const change of ['binding', 'source', 'uuid', 'duration', 'legacy']) {
+    const f = await transitionFixture(t);
+    f.report(8);
+    let current = true;
+    f.onControl(notify => {
+      rotateNonce(f);
+      if (change === 'binding') current = false;
+      if (change === 'source') f.report(1);
+      if (change === 'uuid') f.report(8)[17] ^= 1;
+      if (change === 'duration') f.report(8, 1400);
+      if (change === 'legacy') f.report(8, 0, 18);
+      notify(grantRejection(4));
+    });
+    const result = f.resume(grantForNonce, () => { if (!current) throw new Error('binding changed'); });
+    if (change === 'binding') await assert.rejects(result, /binding changed/);
+    else assert.equal((await result).success, false);
+    assert.equal(countNonces(f), 1, change);
+    assert.equal(writesBeyondTimeSync(f).length, 2);
+  }
+});
+
+test('manual retries check the session after HTTP and the binding between grant and control writes', async t => {
+  for (const change of ['uuid', 'binding']) {
+    const f = await transitionFixture(t);
+    f.onControl(notify => { rotateNonce(f); notify(grantRejection(4)); });
+    const result = f.pause(async nonce => {
+      if (change === 'uuid' && nonce !== '07'.repeat(16)) f.report(1)[17] ^= 1;
+      return grantForNonce(nonce);
+    }, () => {
+      if (change === 'binding' && writesBeyondTimeSync(f).length === 3) throw new Error('binding changed');
+    });
+    if (change === 'binding') await assert.rejects(result);
+    else assert.equal((await result).success, false);
+    assert.equal(countNonces(f), 2);
+    assert.equal(writesBeyondTimeSync(f).length, change === 'uuid' ? 2 : 3);
+  }
+});
+
+test('manual retries require a guard and an exact rejection, ignoring malformed receipts and HTTP errors', async t => {
+  for (const kind of ['no guard', 'inactive', 'other', 'HTTP']) {
+    const f = await transitionFixture(t);
+    f.onControl(notify => {
+      rotateNonce(f);
+      notify(Buffer.alloc(0));
+      notify(Buffer.from([4]));
+      notify(Buffer.from([1, 1, 0, 0, 0, 4]));
+      notify(Buffer.from([1, 0, 0, 0, 0, 5, 0]));
+      notify(Buffer.from([2, 0, 0, 0, 0, 4]));
+      if (kind === 'inactive') notify(Buffer.from([0, 0, 0, 0, 0, 4]));
+      else notify(grantRejection(kind === 'no guard' ? 4 : 6));
+    });
+    const result = f.pause(async () => {
+      if (kind === 'HTTP') throw new Error('grant_expired');
+      return grant64;
+    }, kind === 'no guard' ? undefined : unchangedBinding);
+    if (kind === 'HTTP') await assert.rejects(result);
+    else assert.equal((await result).error, kind === 'other' ? 'invalid_state' : 'invalid_grant');
+    assert.equal(countNonces(f), 1);
+    assert.equal(writesBeyondTimeSync(f).length, kind === 'HTTP' ? 0 : 2);
+  }
+});
+
+for (const cause of ['timeout', 'disconnect']) {
+  test(`manual retry ignores late authorization after ${cause}`, async t => {
+    const f = await transitionFixture(t);
+    if (cause === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.onControl(notify => { rotateNonce(f); notify(grantRejection(4)); });
+    const late = Promise.withResolvers();
+    let signal;
+    const rejected = assert.rejects(f.pause(async (nonce, abort) => {
+      if (nonce === '07'.repeat(16)) return grant64;
+      signal = abort;
+      return late.promise;
+    }, unchangedBinding));
+    await nextTurn();
+    assert.equal(signal?.aborted, false);
+    if (cause === 'timeout') t.mock.timers.tick(15001);
+    else await f.manager.disconnect(f.device);
+    await rejected;
+    assert.equal(signal.aborted, true);
+    late.resolve(renewedGrant);
+    await nextTurn();
+    assert.equal(writesBeyondTimeSync(f).length, 2);
+  });
+}
+
+test('manual transitions ignore an explicit rejection delivered after the first write timed out', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const held = Promise.withResolvers();
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_CONTROL) await held.promise;
+  };
+  const rejected = assert.rejects(f.pause(grantForNonce, unchangedBinding));
+  await nextTurn();
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+  t.mock.timers.tick(60001);
+  await rejected;
+  rotateNonce(f);
+  f.watches[0].notify(grantRejection(4));
+  held.resolve();
+  await nextTurn();
+  assert.equal(countNonces(f), 1);
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+});
+
+test('manual retry retires the original timer and ignores its old notification callback', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const write = f.ports.ble.write;
+  const held = Promise.withResolvers();
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_CONTROL) return;
+    if (countNonces(f) === 1) {
+      // Elapse most of the original write deadline before the explicit rejection.
+      t.mock.timers.tick(55000);
+      rotateNonce(f);
+      f.watches[0].notify(grantRejection(4));
+    } else {
+      await held.promise;
+      f.watches[0].notify(grantRejection(5));
+      f.report(8);
+      f.watches[1].notify(okReceipt);
+    }
+  };
+  const pending = f.pause(grantForNonce, unchangedBinding);
+  await nextTurn();
+  assert.equal(f.watches[0].removed, 1);
+  assert.equal(writesBeyondTimeSync(f).length, 4);
+  t.mock.timers.tick(16000);
+  held.resolve();
+  assert.equal((await pending).success, true);
+});
+
+test('manual transition success requires the requested state, UUID and monotone duration after the receipt', async t => {
+  const f = await transitionFixture(t);
+  for (const change of [
+    () => f.report(1), () => { f.report(8)[17] ^= 1; }, () => f.report(8, 1200),
+    () => f.report(8, 0, 18),
+  ]) {
+    f.report(1);
+    f.onControl(notify => { change(); notify(okReceipt); });
+    assert.deepEqual(await f.pause(), { success: false, error: 'unconfirmed_transition' });
+  }
+});
+
+test('manual transitions never infer success or retry on a missing result, even after a matching notification', async t => {
+  const f = await transitionFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.onControl(notify => notify(f.report(8)));
+  const pending = assert.rejects(f.pause(undefined, unchangedBinding));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30001);
+  await pending;
+  assert.equal(writesBeyondTimeSync(f).length, 2);
+  assert.equal(f.watches[0].removed, 1);
+});
+
+test('manual transitions fail before writing when the ordinary grant exceeds negotiated capacity', async t => {
+  const f = await transitionFixture(t, 23);
+  assert.equal((await f.pause(() => assert.fail('unexpected HTTP grant'))).error, 'unsupported_capability');
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('recording activity accepts legacy snapshots and rejects mixed sessions and regressing time', async t => {
+  const f = await activityFixture(t);
+  const read = () => f.manager.getRecordingActivity(f.device);
+  assert.equal((await read()).state, 'paused');
+  f.report(1, 3000);
+  assert.equal((await read()).mediaDurationMs, 3000);
+  f.report(8, 2999);
+  assert.equal(await read(), null);
+  f.report(1, 0, 18);
+  assert.equal((await read()).mediaDurationMs, null);
+  f.values.set(f.metadata.CHAR_RECORDING_STATUS, Buffer.alloc(6));
+  assert.equal(await read(), null, 'a Stop result is not an idle snapshot');
+  f.report(0);
+  assert.equal((await read()).state, 'idle');
+  f.report(8);
+  const raw = f.ports.ble.read;
+  f.ports.ble.read = async (address, context) => {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_STATUS) f.values.get(f.metadata.CHAR_RECORDING_STATUS)[17] ^= 1;
+    return raw(address, context);
+  };
+  assert.equal(await read(), null);
+  assert.deepEqual(writesBeyondTimeSync(f), []);
+});
+
+test('recording activity shares the legacy monitor at MTU 23 and rereads duration on an 18-byte hint', async t => {
+  const f = await activityFixture(t, 23);
+  const states = [], events = [];
+  const legacy = await f.manager.subscribeToRecordingState(f.device, state => states.push(state));
+  const current = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value));
+  assert.equal(f.watches.length, 1);
+  f.watches[0].notify(Buffer.alloc(6));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.length, 0);
+  assert.equal(events.length, 1);
+  f.watches[0].notify(f.report(1, 5555).subarray(0, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.at(-1).active, true);
+  assert.equal(events.at(-1).mediaDurationMs, 5555);
+  legacy();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.watches[0].removed, 0);
+  f.watches[0].notify(f.report(8, 6000).subarray(0, 18));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).state, 'paused');
+  await current.remove();
+  assert.equal(f.watches[0].removed, 1);
+});
+
+test('recording activity shares Start and Stop results without allowing a 22-byte snapshot to settle either', async t => {
+  const f = await activityFixture(t);
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, () => {});
+  const write = f.ports.ble.write;
+  let active = true;
+  f.ports.ble.write = async (address, ...args) => {
+    await write(address, ...args);
+    if (address.characteristicUuid !== f.metadata.CHAR_RECORDING_CONTROL) return;
+    assert.equal(f.watches.length, 1);
+    f.watches[0].notify(f.report(active ? 1 : 0, 1500));
+    f.watches[0].notify(Buffer.from([0, 0, 0, 0, 0, 4]));
+  };
+  const grant = Buffer.from([1]).toString('base64');
+  for (active of [true, false]) {
+    const result = active ? await f.manager.requestStartRecording(f.device, grant)
+      : await f.manager.requestStopRecording(f.device, grant);
+    assert.equal(result.success, false);
+    assert.equal(result.error, 'invalid_grant');
+    assert.equal(f.watches[0].removed, 0);
+  }
+  await watch.remove();
+  assert.equal(f.watches[0].removed, 1);
+});
+
+test('recording activity notifications refresh both snapshots, respect admission and retire exact subscriptions', async t => {
+  const f = await activityFixture(t);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const events = [];
+  let allowed = true;
+  const subscribe = () => f.manager.subscribeToRecordingActivity(f.device, value => events.push(value?.state ?? null), () => allowed);
+  const first = await subscribe();
+  assert.deepEqual(events, ['paused']);
+  const delayed = f.report(8);
+  f.report(1, 1300);
+  f.watches[0].notify(delayed);
+  await tick();
+  assert.deepEqual(events, ['paused', 'recording']);
+  allowed = false;
+  const reads = f.calls.length;
+  f.watches[0].notify(delayed);
+  await tick();
+  assert.equal(f.calls.length, reads);
+  allowed = true;
+  const second = await subscribe();
+  await first.remove();
+  assert.deepEqual(f.watches.map(w => w.removed), [1, 0]);
+  f.watches[0].notify(delayed);
+  f.report(0);
+  f.watches[1].notify(delayed);
+  await tick();
+  assert.deepEqual(events, ['paused', 'recording', 'recording', 'idle']);
+  f.watches[1].fail(new Error('lost monitor'));
+  await tick();
+  assert.equal(events.at(-1), null);
+  await second.remove();
+  await second.remove();
+  assert.equal(f.watches[1].removed, 1);
+  const third = await subscribe();
+  await f.manager.disconnect(f.device);
+  const count = events.length;
+  await f.connect();
+  f.watches[2].notify(delayed);
+  await tick();
+  assert.equal(events.length, count);
+  await third.remove();
+  assert.equal(f.watches[2].removed, 1);
+});
+
+test('recording activity checks admission again after waiting for the GATT lane', async t => {
+  const f = await activityFixture(t);
+  let allowed = true;
+  const events = [];
+  const watch = await f.manager.subscribeToRecordingActivity(f.device, value => events.push(value), () => allowed);
+  const gate = f.gate(), read = f.ports.ble.read;
+  let reads = 0;
+  f.ports.ble.read = async (address, context) => {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_STATUS) {
+      reads++;
+      gate.enter();
+      await gate.pending;
+    }
+    return read(address, context);
+  };
+  const pending = f.manager.getRecordingActivity(f.device);
+  await gate.entered;
+  f.watches[0].notify(f.report(1, 1300));
+  allowed = false;
+  gate.release();
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.equal(events.length, 1);
+  await watch.remove();
+});
+
+test('DES-005 uses the selected connection, frozen pages and explicit self-test confirmation', async t => {
+  const f = controlFixture();
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const uuid = prefix => prefix+'-ea5f-431e-a833-6a24a9341aa1';
+  const profile={service:uuid('b5050000'),request:uuid('b5050001'),response:uuid('b5050002')};
+  let attached=false,indicate,removeCount=0,ids=0,run,decided=false,subscribed=false,missing=true;
+  const calls=[], packets=new Map();
+  Object.assign(f.ports.ble,{
+    async ensureSecure(){},
+    async hasDiagnosticPair(id,service,request,response){
+      assert.deepEqual([id,service,request,response],['selected',profile.service,profile.request,profile.response]);
+      return !missing;
+    },
+    async subscribe(address,notify) {
+      if(address.characteristicUuid!==profile.response)return {async remove(){}};
+      subscribed=true;indicate=notify;
+      return {async remove(){subscribed=false;removeCount++;}};
+    },
+    async write(address,b,withResponse) {
+      assert.equal(address.characteristicUuid,profile.request);
+      assert.ok(withResponse && subscribed);attached=true;
+      const frame=Buffer.from(b),op=frame[1],tx=frame.readUInt32LE(2),off=frame.readUInt16LE(6),total=frame.readUInt16LE(8);
+      const previous=packets.get(tx)??Buffer.alloc(0);assert.equal(off,previous.length);
+      const bytes=Buffer.concat([previous,frame.subarray(14)]);packets.set(tx,bytes);
+      if(bytes.length!==total)return;
+      assert.equal(crc32(bytes),frame.readUInt32LE(10));const args=JSON.parse(bytes);
+      calls.push(op);
+      const promptId='7'.repeat(32);
+      let data;
+      switch(op) {
+        case 1:data={version:1,challenge:'a'.repeat(32),auth_methods:['local']};break;
+        case 2:assert.equal(args.proof,'test-only-bound-proof');data={scopes:args.scopes};break;
+        case 3:data={groups:['identity','power','events'],checks:['mic_0','display']};break;
+        case 16:data={capture_id:args.capture_id,boot_id:'1'.repeat(16),at_ms:5,pages:2,partial:false};break;
+        case 17:data={capture_id:args.capture_id,page:args.page,pages:2,items:args.page?
+          [{group:'events',at_ms:5,status:'ok',values:{events:[]}}]:
+          [{group:'identity',at_ms:5,status:'ok',values:{model:'bota_pin_pro',serial_number:'PRIVATE-SERIAL'}},
+           {group:'power',at_ms:5,status:'ok',values:{temp_centi_c:3260,current_ma:-120}}]};break;
+        case 18:data={};break;
+        case 32:run=args.run_id;data={run_id:run,state:'running'};break;
+        case 33:data={run_id:run,state:decided?'completed':'waiting_user',page:0,pages:1,revision:decided?2:1,
+          results:[{check_id:'mic_0',status:'failed',judge:'firmware',duration_ms:10},...(decided?[{check_id:'display',status:'passed'}]:[])],
+          ...(!decided?{prompt:{check_id:'display',prompt_id:promptId,instruction:'Confirm red',remaining_ms:9000}}:{})};break;
+        case 34:assert.equal(args.prompt_id,promptId);assert.equal(args.decision,'pass');decided=true;data={};break;
+        case 48:data={};break;
+        default:assert.fail('unexpected operation '+op);
+      }
+      const reply=Buffer.from(JSON.stringify({ok:true,data}));
+      for(let i=0;i<reply.length;i+=6) {
+        const out=Buffer.alloc(14);out[0]=1;out[1]=op|128;out.writeUInt32LE(tx,2);out.writeUInt16LE(i,6);
+        out.writeUInt16LE(reply.length,8);out.writeUInt32LE(crc32(reply),10);
+        const value=Buffer.concat([out,reply.subarray(i,i+6)]);
+        indicate(value); if(i===0)indicate(value);
+      }
+    },
+  });
+  f.ports.randomBytes=n=>new Uint8Array(n).fill(++ids);
+  const runtime=createBotaReactNativeJsRuntime(f.ports);
+  t.after(async()=>{await runtime.client.destroy();await f.adapter.destroy();f.core.dispose();});
+  await runtime.client.configure({logLevel:'NONE'});
+  const device=await runtime.client.devices.connect({id:'selected',rssi:-50,discoveredAt:new Date(0)});
+  const access={profile,async authorize(c){assert.equal(c.challenge,'a'.repeat(32));return {method:'local',proof:'test-only-bound-proof'};}};
+  const signal=new AbortController();
+  await assert.rejects(runtime.openActiveDiagnostics(device,access,signal.signal),{code:'unsupported_firmware'});
+  assert.equal(attached,false);missing=false;
+  const session=await runtime.openActiveDiagnostics(device,access,signal.signal);
+  const snapshot=await session.capture(['identity','power','events']);
+  assert.equal(snapshot.partial,false);assert.deepEqual(snapshot.received_pages,[0,1]);
+  assert.equal(snapshot.items[0].values.model,'bota_pin_pro');assert.ok(session.removed.has('serial_number'));
+  assert.ok(!JSON.stringify(snapshot).includes('PRIVATE-SERIAL'));
+  assert.deepEqual(calls,[1,2,3,16,17,17,18]);
+  await session.start(['mic_0','display']);await session.readTest();
+  assert.equal(decided,false);await assert.rejects(session.confirm('8'.repeat(32),'pass'),{code:'expired_prompt'});
+  await session.confirm(session.prompt.prompt_id,'pass');assert.equal((await session.readTest()).overall,'failed');
+  await session.close();assert.equal(removeCount,1);assert.equal(calls.at(-1),48);
+});

@@ -8,7 +8,7 @@ Pod::Spec.new do |spec|
   spec.author = "Bota"
   spec.source = {
     http: "https://github.com/bota-dev/app-sdk/releases/download/v2.0.0-beta.24/BotaAppSDK.cocoapods.zip",
-    sha256: "bed9c1f3ba95219b28272f23a9469802eae774631d147859b3daf7c13b80adc9",
+    sha256: "b4b507d7e9d5e909a5d245b6331be2b9542ea399466cb516e84ef7dc7cb22bc4",
   }
   spec.platforms = { ios: "15.0", osx: "13.0" }
   spec.cocoapods_version = ">= 1.13"

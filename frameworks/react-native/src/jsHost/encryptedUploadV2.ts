@@ -4,6 +4,7 @@ import type {
 } from './contracts';
 import { BotaJsHostError } from './executor';
 import { JsLocalWifiTransfer } from './localWifi';
+import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 
 export interface JsEncryptedUploadV2Options {
   readonly core: Pick<RawJsCoreFactory, 'codec'>;
@@ -22,6 +23,8 @@ export interface JsEncryptedUploadV2Options {
   readonly gatt?: <T>(context: JsHostContext, body: () => Promise<T>) => Promise<T>;
   readonly material?: JsEncryptedUploadV2Material;
   readonly priorCheckpoint?: JsValue;
+  readonly savedTransfer?: SavedTransfer;
+  readonly allowHotspotJoin?: boolean;
   readonly expectedMarkersRequired?: boolean;
   readonly onCleanupFailure?: (error: unknown, context?: JsHostContext) => void;
 }
@@ -35,6 +38,7 @@ export interface JsEncryptedUploadV2MarkerDocument {
 
 /** App-scoped HTTP/material registrations. These callbacks do not verify signatures or decrypt. */
 export interface JsEncryptedUploadV2Material {
+  readonly transfer?: TransferOwner;
   authorization(context: JsHostContext): Promise<Uint8Array>;
   /** A correlated device RESULT expired the exact retained authorization on the current link. */
   retainedAuthorizationExpired?(context: JsHostContext): Promise<void>;
@@ -485,6 +489,9 @@ export class JsEncryptedUploadV2Host {
   private transferAttempted = false;
   private confirmationAttempted = false;
   private confirmed = false;
+  // A different owner cannot reuse a peer-acknowledged BLE revision. Keep
+  // its file and journal until the device accepts the new signed START.
+  private restartAfterOpen = false;
   private poison: unknown;
   private poisoned = false;
   private exchange: JsUploadContextExchange | undefined;
@@ -508,6 +515,23 @@ export class JsEncryptedUploadV2Host {
       }
     }
     this.key = `encrypted-upload-v2/${options.journalKey}`;
+    const saved = options.savedTransfer;
+    if (saved?.transport === 'local_wifi') {
+      if (saved.journal.sinkId !== options.sink.id) throw new BotaJsHostError('checkpoint_scope_mismatch', 'TransferRecording');
+      if (object(this.request).local_wifi !== true) {
+        this.codec('localWifiTransfer', { op: 'ValidateBleRestart', request: this.request,
+          checkpoint: saved.checkpoint, recovery: handoffProof(options.material?.transfer, this.request) });
+        this.restartAfterOpen = true;
+      }
+    } else if (saved && object(this.request).local_wifi !== true
+      && saved.checkpoint.owner_revision !== object(this.request).owner_revision) {
+      // The planner validates owner advancement. Admission still needs the
+      // original checkpoint to validate the replacement authorization.
+      if (canonical(options.priorCheckpoint ?? null) !== canonical(saved.checkpoint)) {
+        throw new BotaJsHostError('checkpoint_scope_mismatch', 'TransferRecording');
+      }
+      this.restartAfterOpen = true;
+    }
     this.handle = (effect, context) => {
       const pending = this.tail.catch(() => undefined).then(() => this.execute(effect, context));
       this.tail = pending;
@@ -546,6 +570,7 @@ export class JsEncryptedUploadV2Host {
     this.options.core.codec('validateEncryptedUploadV2HostIdentity', { request: this.request, effect });
     switch (kind) {
       case 'LoadCheckpoint': {
+        if (this.restartAfterOpen) return event('CheckpointLoaded', null);
         const journal = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
         this.loadedReceiverCheckpoint = journal === null ? null : object(journal).receiverCheckpoint ?? null;
         return event('CheckpointLoaded', this.readCheckpoint(journal));
@@ -556,6 +581,12 @@ export class JsEncryptedUploadV2Host {
         return null;
       case 'TruncateSink': {
         const fields = object(payload);
+        if (this.restartAfterOpen) {
+          // This attempt has an empty logical sink. No receiver may read it
+          // or acknowledge data until the physical reset commits below.
+          if (decimal(fields.next_ciphertext_offset) !== '0') throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+          return event('SinkTruncated');
+        }
         if (!this.options.ports.files) throw new BotaJsHostError('unsupported_capability', context.operation);
         await this.step(context, () => this.options.ports.files!.truncate(this.options.sink,
           decimal(fields.next_ciphertext_offset), context));
@@ -685,6 +716,8 @@ export class JsEncryptedUploadV2Host {
     if (object(this.request).local_wifi === true) {
       if (!this.options.material!.localWifiControlGrant) throw new BotaJsHostError('unsupported_capability', context.operation);
       this.localWifi = new JsLocalWifiTransfer({ core: this.options.core, ports: { ...this.options.ports, ble: this.options.ports.ble! },
+        savedTransfer: this.options.savedTransfer, transfer: this.options.material!.transfer,
+        allowHotspotJoin: this.options.allowHotspotJoin,
         request: this.request, sink: this.options.sink, journalKey: this.options.journalKey,
         peripheralId: this.options.peripheralId!, maximumWriteBytes: this.options.maximumWriteBytes!,
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,
@@ -793,7 +826,8 @@ export class JsEncryptedUploadV2Host {
       checkpoint: native, markers_required: this.markersRequired,
     } }));
     this.receiverId = number(created.receiverId);
-    await this.applyAction(this.codec('startEncryptedUploadV2Receiver', { receiverId: this.receiverId }), context);
+    const startReceiver = () => this.applyAction(this.codec('startEncryptedUploadV2Receiver', { receiverId: this.receiverId }), context);
+    if (!this.restartAfterOpen) await startReceiver();
     const opened = deferred<JsValue>();
     void opened.promise.catch(() => undefined);
     let accepting = false;
@@ -853,6 +887,19 @@ export class JsEncryptedUploadV2Host {
         const core = this.coreCheckpoint(native);
         this.reconciledCheckpoint = { native, core };
         return event('ResumeReconciled', { checkpoint: core });
+      }
+      if (this.restartAfterOpen) {
+        const store = this.options.ports.persistence;
+        const prior = this.options.savedTransfer!;
+        const key = prior.transport === 'ble' ? this.key : this.key + '/local-wifi';
+        const actual = await this.step(context, () => store.load(key, context));
+        if (canonical(actual) !== canonical(prior.journal)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+        if (prior.staleKey) await this.step(context, () => retireCheckpoint(store, prior.staleKey!, context));
+        await this.step(context, () => retireCheckpoint(store, key, context));
+        // The receiver verifies the empty prefix and truncates excess bytes
+        // before accepting the first new window.
+        await startReceiver();
+        this.restartAfterOpen = false;
       }
       await context.emit(event('TransferStarted'));
       this.pumpPromise = this.pump();
@@ -1213,14 +1260,6 @@ function clone(value: JsValue): JsValue {
 }
 
 /** Generic JSON equality only; it does not interpret Bota checkpoint fields. */
-function canonical(value: JsValue): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    return `{${Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function publicMetadataBytes(value: JsGattValue): number[] {
   if (!(value instanceof Uint8Array)) throw new BotaJsHostError('public_metadata_unavailable', 'ListRecordings');
@@ -1260,6 +1299,9 @@ async function delay(milliseconds: number, context: JsHostContext): Promise<void
 
 function errorMetadata(error: unknown): JsValue {
   const value = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+  // Keep the actionable host reason through the shared workflow's failure
+  // and cleanup path. Never forward arbitrary native messages or details.
+  if (value.code === 'local_wifi_disabled') return { code: 'feature_unavailable', detail: 'local_wifi_disabled' };
   return { code: typeof value.code === 'string' ? value.code : 'internal',
     ...(typeof value.protocolStatus === 'number' ? { protocolStatus: value.protocolStatus } : {}),
     detail: 'encrypted upload host effect failed' };

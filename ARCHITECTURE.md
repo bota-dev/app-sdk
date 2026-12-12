@@ -8,6 +8,14 @@ link, OS randomness, prompts and atomic secure storage. See the
 off. Shipping facades have no Local entry point. Online provisioning and
 upload authorization remain independent.
 
+The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
+assigns paused to device state `0x08` and extends the existing recording snapshot
+with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)
+reads phase, UUID and duration together on the [23-byte atomic profile](FIRMWARE_PROTOCOL.md#atomic-recording-snapshot-23-bytes-unreleased).
+On 18- and 22-byte devices it matches the session across fresh reads. Keep the active flag set during pause
+and send six-byte command results before activity notifications. Firmware
+support, native binary rebuilds and physical acceptance remain pending.
+
 Unreleased encrypted token delivery adds an opaque HPKE envelope to existing
 provisioning material and a dedicated credential characteristic. Apps retain the
 same bind/provision/confirm flow. See [contract and evidence](docs/parity/device-token-envelope.md).

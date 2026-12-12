@@ -85,6 +85,10 @@ See [sequence diagrams and joint acceptance](docs/parity/ble-link-security.md).
 - [Authenticated factory reset](#authenticated-factory-reset)
 - [Device diagnostics](#device-diagnostics)
 - [Firmware upload](#firmware-upload)
+- [Recording control and status](#recording-control-and-status)
+  - [Recording activity and pause](#recording-activity-and-pause-unreleased)
+  - [Manual BLE Pause and Resume](#manual-ble-pause-and-resume)
+  - [Signed cloud commands over BLE](#signed-cloud-commands-over-ble-command-grant-v1)
 - [Recording markers](#recording-markers)
 - [Nearby find (historical revision 1)](#nearby-find-over-ble-development-contract-october-16)
 - [Nearby Find revision 2](#nearby-find-revision-2-unreleased-october-19)
@@ -157,7 +161,7 @@ Characteristic shorthand `xxxx/yyyy` expands to
 | Device Information | Standard `180A` | Manufacturer `2A29`, model `2A24`, serial `2A25`, hardware `2A27`, firmware `2A26` |
 | Battery | Standard `180F` / `2A19` | Battery level |
 | AUDIO | `0001` | Data `0001`, codec `0002`, control `0003`; allocation alone does not enable a recording relay |
-| CONTROL | `0002` | Device status `0001`, recording control `0002`, recording status `0003`, time sync `0004`, device command `0005` |
+| CONTROL | `0002` | Device status `0001`, recording control `0002`, recording status `0003`, time sync `0004`, device command `0005`, optional recording capabilities `0006` |
 | PROVISIONING | `0003` | Pairing state `0001`, plaintext Token `0002` (compatibility mode), API endpoint `0003`, WiFi config `0004`, result `0005`, settings `0006` |
 | STORAGE | `0004` | Storage info `0001`, legacy list `0002`, legacy transfer `0003`, legacy control `0004`, legacy status `0005`; v2 allocation `0006` through `000C` below |
 | AUTH | `0005` | Device public key `0001`, nonce `0002`, historical backend public key `0003`, device certificate `0004`, link security `0005` |
@@ -242,7 +246,8 @@ Scan starts with `01` on `0006/0004`. Ordinary connection status values remain
 | 7 | Streaming enabled | Boolean byte |
 | 8 | Streaming flush interval | Seconds; encoder caps at 128 |
 | 9 | Heartbeat mask | Bit7 explicit, bit0 WiFi, bit1 cellular |
-| 10..11 | Unset extension bytes | Current shared settings encoder writes zero |
+| 10 | Reserved on BES1700 | The SDK writes zero |
+| 11 | Recording format on READ | Bit0 advertises selection, bit1 is the current connection's selection. Ordinary settings writes send zero here. |
 
 Idle timeout 0 is immediate, 1..254 means 10..2540 seconds, and 255 means
 always on. A positive input below ten seconds encodes as 1. Without heartbeat
@@ -252,6 +257,46 @@ fallback settings. Model normalization can disable unsupported cellular options.
 The archived SDK's explicit `recording_mode` byte10 is not exposed by this
 shared settings model; do not claim that API from the historical document.
 See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
+
+### Device-saved WiFi networks (unreleased)
+
+A scan-complete notification on `0006/0004` is `02 | count:u8 | entries…`.
+Each entry is `ssid_length:u8 | ssid:utf8 | quality:u8 | flags:u8`. The count
+is the number of complete entries sent. The SSID length is in bytes (up to 32).
+
+| Flags bit | Mask | Meaning |
+| --- | --- | --- |
+| 0 | `0x01` | The device is currently connected to this network. |
+| 1 | `0x02` | The network is open. |
+| 2 | `0x04` | The device has a reusable profile for this SSID and supports the saved-profile request below. |
+
+Set bit 2 only when the device can select a matching profile in its current
+binding and the profile is compatible with the scanned network's security. Leave bit 2
+clear if the SSID alone cannot identify a unique eligible profile.
+Never derive it from connection history or the current SSID alone. The flags
+are independent. Receivers ignore reserved bits. Older senders leave bit 2
+clear and older receivers can read the same entry length.
+
+For example, the saved, secured, currently disconnected network `GT-CS` with
+quality 80 is reported as `02 01 05 47 54 2D 43 53 50 04`. The React Native
+SDK exposes bit 2 as `WiFiScanNetwork.isSaved`. On selection the App calls
+`connectSavedWiFi(deviceId, ssid, grant)` using the exact scanned SSID and a
+fresh `set` grant. The firmware must implement the
+[saved-profile selector](protocol/wifi-config-v2.md#reconnect-using-a-device-saved-profile)
+before advertising the bit. Only a connected status for the requested SSID
+confirms the switch.
+
+Run these acceptance checks with matching firmware, SDK and App builds.
+
+- [ ] Scan a current network, a saved secured network and a new secured network
+  together. Verify their independent flags and the App's saved labels.
+- [ ] Tap the saved secured network. Verify the device receives the exact SSID,
+  reuses its own credentials, and the App moves the checkmark only after the
+  device reports the new SSID.
+- [ ] Remove the profile between scan and selection. Verify an authenticated
+  failure and explicit credential entry. Check that a new secured network, an
+  open network and a device with the saved bit clear still follow their usual
+  join flows.
 
 ## Device Status
 
@@ -264,13 +309,37 @@ See [settings codec](core/device-sdk-core/src/protocol/settings.rs).
 | 2 | Device state | u8 |
 | 3 | Pending recordings | u8 |
 | 4..7 | Last time sync | Unix seconds u32LE |
-| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active: bits0..5 |
+| 8 | Flags | Charging, low battery, storage full, WiFi connected, LTE connected, sync active in bits0..5. Bit6 carries WiFi no-Internet evidence only with bit3 set and connected WiFi status at byte14. Bit7 (`0x80`) advertises support for device-direct batch upload. |
 | 9..10 | Total storage | u16LE MB |
 | 11..12 | Used storage | u16LE MB |
 | 13 | LTE signal quality | u8; 99/255 mean unknown |
 | 14 | WiFi status | Optional u8 |
 | 15..16 | Battery voltage | Optional u16LE mV; zero means unavailable |
 | 17.. | Modem information | Optional UTF-8 `KEY=value` lines |
+
+Byte 2 uses `00` idle, `01` recording, `02` syncing, `03` uploading, `04`
+charging, `05` low battery, `06` storage full, `07` error, `08` paused
+and `09` OTA (firmware update in progress, unreleased). Preserve concurrent
+flags in byte 8. For example, a paused device
+that is charging reports `08` with bit 0 set. Keep Find on `B07A0009/0003`.
+A device with only Find active can still report `00`. Check Find activity,
+upload ownership and operation admission independently of this byte.
+Find and sleep have no dedicated codes in this field.
+
+Report `09` only while the **device** is updating its firmware. Set it when
+the device enters the update and publish the transition through the usual
+status read and notification. Keep independent flags such as charging.
+A queued assignment, an available release or a download on the phone alone
+does not qualify. Clear OTA when the update ends, fails or is cancelled and
+report the current mode. After reconnect, read fresh status. Disconnection
+alone establishes neither the current mode nor installation success.
+
+This optional report lets another observer see a device update. Continue to
+use the [firmware workflow](#firmware-upload) for progress, recovery and
+installed-version confirmation. The separate STORAGE verify opcode also
+uses `09` on a different characteristic. Device status supplies no new
+authorization or command. Upgrade readers before enabling this report on
+firmware. Older React Native decoders can display the value as idle.
 
 `STORAGE_INFO` (`0004/0001`) is at least 12 bytes: total KiB u32LE, used KiB
 u32LE, total recordings u16LE, pending-sync count u16LE. Storage-info KiB and
@@ -340,6 +409,11 @@ the device admitted work, not that cloud verification or cleanup finished.
 
 Canonical encrypted storage keeps audio ciphertext and authenticated manifests
 unchanged through the SDK. It is independent of legacy plaintext and P10 relay.
+
+The environment byte in upload-context challenges/results, audio authorization
+and completion receipts is `DEV=0`, `PROD=1`, `GAMMA=2`, matching BOTATOK1
+and Highlight. Use the matching backend and device implementation. The
+separate Find binding confirmation retains its existing encoding.
 
 | STORAGE characteristic | Suffix | Use |
 | --- | --- | --- |
@@ -598,6 +672,52 @@ read ID. The shared report decoder ignores ACK/capability frames instead of
 treating them as report completion. See the [complete detail and ABI contract](docs/parity/diagnostics-codec.md)
 and [native integration](docs/parity/native-diagnostics.md).
 
+### Nonfatal fault reasons (unreleased)
+
+[DES-003](https://app.notion.com/p/DES-003-Heartbeat-3defb1290ea080f692e8ca5f307b9ab9)
+uses the existing type and u16LE reason fields. This additive mapping keeps
+META, SIGNATURE and the 176-byte V1 DETAIL layout unchanged:
+
+| Reason | Code | Event type |
+| --- | --- | --- |
+| `storage_read_failed` | 13 | storage |
+| `storage_write_failed` | 14 | storage |
+| `radio_init_failed` | 15 | radio |
+| `security_check_failed` | 16 | security |
+| `abnormal_reset` | 17 | reset |
+| `unknown_storage_fault` | 18 | storage |
+| `unknown_power_fault` | 19 | power |
+| `unknown_radio_fault` | 20 | radio |
+| `unknown_security_fault` | 21 | security |
+
+Codes 1–12 and 255 retain their previous meanings. A supported reason does not
+establish that a particular board collects it. Nonfatal events omit the crash
+report. Runtime mask bit 1 admits `task_stack_remaining_bytes` only when measured
+for the named task; allocated stack size is not a remaining-space measurement.
+`fault_address`, `access_type` and breadcrumb `arg1` have no V1 wire position.
+
+Firmware may retain an acknowledged event locally. Legacy LIST still returns
+only pending events, and ACK still requires exact durable backend acceptance.
+Reading or exporting local history must never generate ACK.
+
+### User-initiated diagnostics (DES-005, candidate)
+
+The React Native runtime implements the candidate
+[DES-005](https://app.notion.com/p/DES-005-42ffb1290ea081d8b6a4f3375c425a2c)
+request and indication pair in the diagnostics service. The candidate service
+is `B07A0007-0000-1000-8000-00805F9B34FB`, with `0003` for requests and
+`0004` for responses in the second UUID group. The host checks both properties
+before subscribing and writing. A board without the pair can still provide
+previously authorized basic status.
+
+Active sessions require diagnostic authorization independent of recording, Find
+and reset credentials. Reading or exporting a report leaves fault acknowledgement
+to the existing delivery flow. Production UUIDs and the proof format still
+require confirmation. The [active diagnostics contract and qualification checklist](docs/parity/active-diagnostics.md)
+covers framing, report generation and App rollout. The
+[firmware completion checklist](https://github.com/bota-dev/firmware/blob/main/docs/device-active-diagnostics.md)
+tracks GATT registration, DSNP mapping, self-test adapters and Note/Pin validation.
+
 ## Firmware Upload
 
 BLE firmware upload uses legacy STORAGE control `0004/0004`, transfer
@@ -645,19 +765,38 @@ allowed.
 
 ### Recording Control and Status
 
-Use the existing secure connection/binding and a valid recording-scope grant.
-Connection alone grants no recording or upload permission. The native SDK should
-own GATT operations; an App should not handcraft signed material in JavaScript.
+Connection alone grants no recording or upload permission. The SDK owns GATT
+operations. Apps pass signed material unchanged.
+
+Each manual Start, Stop, Pause or Resume requires its own grant, even within
+one recording. On the secure, bound link, read a fresh nonzero `AUTH_NONCE`
+and send its hex value as `nonce_d` to the recording grant API. If the phone
+cannot obtain authorization, send no control byte.
+The 300-second validity window limits when a grant can authorize one attempt.
+Expiry never stops an ongoing recording.
+
+Firmware verifies the signature, recording scope (`0x01`), nonce and expiry.
+Retire the nonce when accepting the grant so replay cannot reinstall it. The
+signature omits the opcode and UUID. Bind the challenge and pending grant to
+the current link, binding and recording UUID (idle for Start). Clear both on
+disconnect, binding change or session change. Under the same lock as button
+and remote controls, consume the grant on the next manual control attempt,
+recheck expiry, session and source state, and apply only a valid transition.
+Even a rejected attempt needs a fresh grant to retry. Remote commands retain
+their [signed delivery path](#signed-cloud-commands-over-ble-command-grant-v1).
 
 UUIDs below are complete: replace `xxxx` in
-`B07A0002-xxxx-1000-8000-00805F9B34FB` or `B07A0004-xxxx-1000-8000-00805F9B34FB`
-with the listed four hex digits.
+`B07A0002-xxxx-1000-8000-00805F9B34FB`, `B07A0004-xxxx-1000-8000-00805F9B34FB` or
+`B07A0005-xxxx-1000-8000-00805F9B34FB` with the listed four hex digits.
 
 | Service / characteristic | Direction / use |
 | --- | --- |
 | `B07A0002 / 0001` DEVICE_STATUS | Device status; native `getStatus().flags.syncActive` reports upload ownership |
-| `B07A0002 / 0002` RECORDING_CONTROL | App → device: one-byte `10` hex START or `11` hex STOP, after existing grant admission |
+| `B07A0002 / 0002` RECORDING_CONTROL | App → device: one byte in hex after ordinary recording grant admission. Start `10`, Stop `11`, optional Pause `12` or Resume `13` |
 | `B07A0002 / 0003` RECORDING_STATUS | Device → App: read/notify activity snapshot or result notification |
+| `B07A0002 / 0005` DEVICE_COMMAND | App → device, decoded recording grant bytes |
+| `B07A0002 / 0006` RECORDING_CAPABILITIES | Optional device → App read for [manual Pause/Resume](#manual-ble-pause-and-resume) |
+| `B07A0005 / 0002` AUTH_NONCE | Device → App, fresh 16-byte nonce |
 | `B07A0004 / 0006` CAPABILITIES_V2 | Read existing 24-byte transfer capability document and enforce resource ceilings |
 | `B07A0004 / 0007` SIGNED_BLOB_V2 | App → device signed opaque bundle transport; receive result through the existing characteristic mechanism |
 | `B07A0004 / 0008` CONTROL_V2 | App → device transfer commands |
@@ -671,18 +810,202 @@ Device dispatch goes through `ble_recording_control → orchestrator → recorde
 enabled protected mode enters the direct worker after admission. Protected
 ownership is established before recording=true is notified.
 
-RECORDING_STATUS has two distinct packet shapes:
+RECORDING_STATUS uses these exact packet lengths.
 
 | Length | Bytes | Meaning |
 | --- | --- | --- |
 | 18 | active u8@0; initiated_by u8@1; UUID[16]@2 | Activity/recording identity. Current firmware writes initiated_by=0, so do not use it to infer actual button versus App origin. |
-| 6 | active u8@0; zero bytes@1..4; result u8@5 | Command result. Never interpret byte 5 of an 18-byte snapshot as a result. |
+| 22 | Same 18-byte prefix followed by media_duration_ms u32LE@18 | Extended activity snapshot. |
+| 23 | Same 22-byte prefix followed by paused u8@22 | Atomic session snapshot. See [field and compatibility rules](#atomic-recording-snapshot-23-bytes-unreleased). |
+| 6 | active u8@0, zero bytes@1..4, result u8@5 | Command result. Byte 5 of each snapshot belongs to its UUID. |
 
 Result values: `00` success, `01` error, `02` already recording, `03` not
 recording, `04` invalid grant, `05` grant expired, `06` invalid state. These are
 recording-control results, not marker persistence or upload completion proofs. A
 successful control ATT write alone is not confirmation that capture
 started/stopped.
+
+### Recording activity and pause (unreleased)
+
+Read activity from the existing control service. Reporting a pause works
+independently of the optional [manual controls](#manual-ble-pause-and-resume).
+
+| Condition | DEVICE_STATUS byte 2 | RECORDING_STATUS active | UUID | Extended duration |
+| --- | --- | --- | --- | --- |
+| No recording session | Applicable non-recording state | 0 | All zero | 0 |
+| Capturing | 01 | 1 | Current session | Accumulating |
+| Paused | 08 | 1 | Same session | Frozen |
+| Resumed | 01 | 1 | Same session | Continues |
+
+Keep the capture session and Stop available throughout a pause. A pause never
+seals the file, starts a second session or makes the device available for a
+second Start. Count captured media milliseconds only, excluding every pause.
+Use unsigned little-endian bytes 18..21. Legacy 18-byte reads have unknown
+duration. Do not infer zero from absence. Only Stop ends the session.
+
+Commit both readable snapshots before notifying on Start, Pause, Resume and
+Stop. Send a command's unchanged **six-byte result first**, including failures.
+Older clients may complete a pending command on the first notification. The
+updated SDK ignores 22- and 23-byte frames for command completion. It still accepts a
+matching 18-byte legacy acknowledgment for Start or Stop only. Avoid
+interleaving unrelated snapshots ahead of a result. A command result never
+supplies a session UUID or elapsed time.
+
+Earlier firmware using the fixed 22-byte format exposes a coherent read, including ATT Read
+Blob at nonzero offsets. Latch one snapshot for the sequence. At negotiated
+ATT MTU 25 or higher, notify the full 22 bytes. At MTU 23 or 24, notify the
+18-byte prefix and let the host read the full value. Never send 19–21 bytes.
+The six-byte result fits every supported link. Notify both characteristics
+on pause and resume, even when the prefix and rounded duration are unchanged.
+
+With the 18- and 22-byte formats, the generated RN runtime uses notifications as refresh hints. It brackets
+a fresh DEVICE_STATUS read with two RECORDING_STATUS reads. Both snapshots
+must agree on active, initiator and UUID, with a nonzero UUID for an active
+session. Paused duration must stay fixed across that read. Reject regressions
+within a session and contradictions between the two characteristics. No
+sequence number exists on the wire, so a read cannot prove that no intermediate
+transition occurred. Refresh after reconnect, missed notifications or a
+conflict. Scope callbacks to the physical link and the selected account,
+project and binding. A fresh read supersedes delayed notification payloads.
+
+Verify old firmware with the updated client and older clients with the planned
+firmware, including the handling of unknown device state 08 and 22-byte
+notifications. Some older clients display unknown states as idle or inspect
+UUID bytes as command outcomes. Qualify each supported client before enabling
+pause on boards. The SDK changes alone do not establish firmware support.
+See the [React Native API](frameworks/react-native/README.md#optional-recording-activity).
+
+#### Atomic recording snapshot (23 bytes, unreleased)
+
+Reuse `RECORDING_STATUS` (`B07A0002 / 0003`). A complete 23-byte READ identifies
+the atomic layout. Bytes 0 through 21 retain their existing field definitions.
+
+| Offset | Field | Encoding |
+| --- | --- | --- |
+| 0 | active | u8, 0 idle or 1 active; pause keeps it at 1 |
+| 1 | initiated_by | u8, 0 local or 1 remote |
+| 2..17 | recording_uuid | Existing 16-byte session identity in wire order |
+| 18..21 | media_duration_ms | u32 little-endian, accumulated captured media time |
+| 22 | paused | u8, 0 or 1; meaningful together with active |
+
+| active | paused | State | Identity and clock |
+| --- | --- | --- | --- |
+| 0 | 0 | Idle | Zero UUID and zero duration |
+| 1 | 0 | Recording | Nonzero UUID, accumulating duration |
+| 1 | 1 | Paused | Same nonzero UUID, duration frozen until resume |
+| 0 | 1 | Invalid | Reject the snapshot |
+
+The audio owner publishes active, paused, initiator, UUID and capture-clock data
+at one state transition. Sample the running media clock against that same
+session. The BLE encoder copies the published observation, serializes each
+field explicitly, and latches the bytes across an ATT long read. Commit the
+snapshot before sending the existing six-byte command result. Reject invalid
+booleans, an inconsistent UUID or clock, and a duration regression across
+observations of the same recording. A failed confirmation leaves the outcome
+unconfirmed.
+
+The SDK discovers manual control through the separate read-only
+`RECORDING_CAPABILITIES` characteristic once per physical connection. A replacement
+connection, including one to the same device, obtains its own capability.
+Each subsequent checkpoint needs one fresh recording READ. A device can publish
+the atomic format with manual control disabled.
+
+#### Recording format selection on BES1700
+
+Start every physical connection in legacy format. In a complete 12-byte v2
+`DEVICE_SETTINGS` READ, byte 11 is `00` for firmware without selection,
+`01` for selectable legacy, or `03` for selected atomic format. Bit1 requires
+bit0. Reserve all other bits and ignore them when reading. A valid v1 packet
+or confirmed absence of the settings characteristic uses the legacy reader.
+A malformed v2 value, permission failure or timeout cannot establish support.
+
+On a provisioned, protected connection with actual ATT MTU ≥25, the SDK
+selects on first recording use. Read settings, then on `01` write exactly
+`03 01` with response to `DEVICE_SETTINGS` (PROVISIONING `0003/0006`).
+Read settings again on the same connection. `03` enables atomic reads.
+`01` retains legacy for this connection. Writing `03 00` restores legacy.
+Both selections are idempotent. The independent CONTROL characteristic
+`0002/0006` advertises manual recording commands.
+
+The BES public stack may acknowledge a write before dispatching its business
+callback. Serialize each selector with subsequent settings reads. Return `03`
+only after the recording service can serve 23 bytes. A read returning `01`
+must observe the final disposition of every preceding write. Ignore invalid
+values, malformed selection frames and enable requests below MTU 25. Dispatch
+the selector only for exactly two bytes starting with `03`. Keep the choice
+in the connection context. Overlay byte 11 on reads and exclude it from
+persistent settings, including after ordinary configuration writes.
+
+| Actual ATT MTU | Unselected READ / notification | Selected READ / notification |
+| --- | --- | --- |
+| 23 | 18 / 18 | Unavailable |
+| 24 | 22 / 18 | Unavailable |
+| 25 | 22 / 22 | 23 / 22 |
+| ≥26 | 22 / 22 | 23 / 23 |
+
+Each BES read in this table fits one response without a Read Blob terminator.
+An activity notification requests a fresh READ. On a short READ after verified
+selection, check settings once. If it reports `01`, discard those bytes and
+take a fresh legacy observation. A contradictory or missing confirmation
+leaves the format uncertain until reconnect. A write whose ATT completion
+cannot be established also requires a fresh connection. Disconnect releases
+the selection. A recording active across disconnect retains its UUID and
+media clock, including a frozen clock while paused.
+
+### Manual BLE Pause and Resume
+
+Read the optional `RECORDING_CAPABILITIES` characteristic
+(`B07A0002-0006-1000-8000-00805F9B34FB`) over the same protected connection.
+Version 1 begins with two bytes: version `01`, then capability flags. Bit 0 of
+the flags covers Pause and Resume together. Return `01 01` when both commands,
+session checks, six-byte results and coherent 22- or 23-byte recording reads work.
+Otherwise return `01 00` or omit the characteristic. Readers ignore other flag
+bits and appended flag bytes. Unknown versions and short values grant no controls.
+A successful v1 read or confirmed absence is stable for that physical connection.
+A generated RN client enables manual controls only when the link can also
+write the complete 171-byte grant (ATT MTU ≥174). It can display a verified
+pause below that threshold. A lost command receipt on an issued write
+requires a fresh connection before another recording command can use a receipt.
+A reconnect discovers capabilities again. Keep `DEVICE_STATUS[8] & 0x80`
+exclusively for device-direct batch upload; status reports cannot grant recording controls.
+Old firmware keeps its existing Start and Stop behavior. Clients can still
+display Paused and offer Stop when support is absent. Never probe support by
+writing a command.
+
+| Operation | Single byte (hex) | Required source | Successful target |
+| --- | --- | --- | --- |
+| Pause | `12` | Recording `01` | Paused `08`, media time frozen |
+| Resume | `13` | Paused `08` | Recording `01`, media time continues |
+
+1. Serialize the attempt on the current BLE link. Read the coherent active
+   session as described above. Require the capability, snapshots with duration,
+   expected source state and the UUID selected by the user.
+2. Obtain a [single-use recording grant](#recording-control-and-status).
+   Recheck the link, capability, UUID and source after the grant
+   returns. Duration cannot regress and must remain frozen while paused.
+   Subscribe to `RECORDING_STATUS` before writing. Decode the Base64 grant
+   and write its 171 bytes unchanged to `DEVICE_COMMAND`. Ensure the link can
+   carry that write. Write exactly the single byte above to `RECORDING_CONTROL`.
+   This manual operation requires no heartbeat registration or queued command.
+3. Firmware applies the single-use checks above and keeps the active UUID
+   unchanged across Pause and Resume.
+4. Commit both readable snapshots before reporting success. Send the six-byte
+   result first, including on rejection. Success is exactly `01 00 00 00 00 00`.
+   Return failures with the current active byte, four zeros and a nonzero
+   result code. After a transition notify both status characteristics.
+5. The generated React Native runtime accepts results only after starting
+   the control write. It ignores activity hints for command completion. After
+   success it reads fresh activity again (one atomic snapshot or the legacy
+   three-read check) and requires coherent activity
+   with the same UUID, capability, target state and nondecreasing duration.
+   With the App's current-binding check, only an explicit rejection of an
+   active recording's grant (`01 00 00 00 00 04` or `01 00 00 00 00 05`)
+   permits one automatic retry. Repeat the checks above on the same link,
+   with the same source state, UUID and opcode, a new nonce and a new grant.
+   Firmware must never apply the rejected command. Other rejections fail.
+   A timeout, lost link or mismatched readback leaves the result unconfirmed.
+   Refresh the display without resending. Never overlap attempts because
+   six-byte results have no command ID.
 
 ### Signed cloud commands over BLE (command-grant-v1)
 
@@ -711,7 +1034,7 @@ Scope assembly to this connection, kind and write ID. Validate offsets, bounds, 
 5. Only for a new ID, find its supported handler and verify its permitted transport, exact parameters and local business preconditions. For start/stop the signed parameters are `{}`. Start requires an idle recorder and stop an active or paused recording. Unknown or disallowed actions produce no physical effect. Journal the verified intent durably before the side effect, then persist the real success or failure. Maintain one admission owner across recovery and execution. The cloud-envelope dispatcher must never fall back to a broad grant or send a manual recording opcode.
 6. Once online, the device submits `POST /v1/devices/me/commands/{command_id}/ack` with its current device token and the recorded outcome. For a successful start or stop, include `{"status":"executed","result":{"recording_uuid":"<32 lowercase hex digits>"}}` using the actual recording's UUID. A failure carries `status="failed"` and `error.code`/`error.message`. Preserve unacknowledged results across disconnect and reboot. After a lost ACK response retry the same ID and result. The grant's expiry bars a new execution; the device can still reconcile its previously recorded result on its original binding. The App never sends a terminal ACK. A RESULT of zero, a successful GATT write, and a cloud row in `delivered` each leave the physical outcome open.
 
-Manual start/stop continues to use the existing 171-byte recording grant and `RECORDING_CONTROL` opcodes `0x10`/`0x11`. Those opcodes cannot identify which App UI or caller wrote them. Cloud-originated operations enter exclusively through the signed envelope on kind 9 or the device heartbeat. BLE capability enrollment must preserve the manual path for existing Apps.
+Manual Start/Stop (`0x10`/`0x11`) and [optional Pause/Resume](#manual-ble-pause-and-resume) (`0x12`/`0x13`) use the existing 171-byte recording grant and `RECORDING_CONTROL`. Those opcodes cannot identify which App UI or caller wrote them. Cloud-originated operations enter exclusively through the signed envelope on kind 9 or the device heartbeat. BLE capability enrollment must preserve the manual path for existing Apps.
 
 **Offline interoperability.** The [fixed vector](protocol/vectors/command-grant-v1.json) contains public synthetic keys, a frozen test clock, a direct heartbeat item and the matching BLE envelope. Its test recipient scalar is 1. The example's `dev` label uses the vector's disposable signing key. Use these keys only in the offline fixture. DEV, Gamma and production builds must pin their respective environment's Grant public key. Decrypt the 839-byte envelope at the fixture time and recover the identical 670-byte JWS. Run `node --test tools/baseline/command-grant-v1-vector.test.mjs` from the SDK root to check the envelope, both signatures, the wrong recipient and modified inputs independently of the cloud issuer. Each target implementation should run the vector with its own crypto library before device testing.
 
@@ -892,7 +1215,7 @@ proof/key is part of the new JS status interface.
 
 Verify: marked LIST negotiation; 864-byte admission; interrupted/replayed `0x4A`
 and missing EOF documents; exact 632-byte receipts; wrong-owner rejection;
-durable-terminal-before-delete; ordinary unmarked compatibility; 6/18-byte
+durable-terminal-before-delete; ordinary unmarked compatibility; 6/18/22/23-byte
 recording status distinction; protected direct versus legacy BLE ownership;
 pending versus final playback; account/project/binding changes cancelling stale
 results.

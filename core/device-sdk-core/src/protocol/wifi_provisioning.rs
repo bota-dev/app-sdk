@@ -78,23 +78,38 @@ impl WifiProvisioning {
         ssid: &str,
         password: &str,
     ) -> Result<Vec<u8>, DeviceSdkError> {
+        self.seal(ssid, Some(password))
+    }
+
+    pub fn seal_saved_network(&mut self, ssid: &str) -> Result<Vec<u8>, DeviceSdkError> {
+        self.seal(ssid, None)
+    }
+
+    fn seal(&mut self, ssid: &str, password: Option<&str>) -> Result<Vec<u8>, DeviceSdkError> {
         if self.sent || self.finished {
             return Err(invalid());
         }
         // A failed attempt also retires the key; never reuse a one-shot nonce.
         self.sent = true;
+        let use_saved = password.is_none();
+        let password = password.unwrap_or_default();
         if ssid.len() > 32
             || password.len() > 64
             || ssid.contains('\0')
             || password.contains('\0')
             || (self.action == 1 && ssid.is_empty())
-            || (self.action == 2 && (!ssid.is_empty() || !password.is_empty()))
+            || (self.action == 2 && (use_saved || !ssid.is_empty() || !password.is_empty()))
         {
             self.finished = true;
             return Err(invalid());
         }
         let mut plaintext = Zeroizing::new(Vec::with_capacity(98));
-        plaintext.extend_from_slice(&[ssid.len() as u8, password.len() as u8]);
+        let password_length = if use_saved {
+            p::WIFI_USE_SAVED_PASSWORD
+        } else {
+            password.len() as u8
+        };
+        plaintext.extend_from_slice(&[ssid.len() as u8, password_length]);
         plaintext.extend_from_slice(ssid.as_bytes());
         plaintext.extend_from_slice(password.as_bytes());
         let header = self.header(1);

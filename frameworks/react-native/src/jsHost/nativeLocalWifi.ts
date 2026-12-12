@@ -20,6 +20,8 @@ export interface NativeLocalWifiOptions {
   /** Verify the captured App/physical connection owner, including retirement.
    * Cryptographic device proof is enforced in the shared control protocol. */
   assertOwner(peripheralId: string, context: JsHostContext): Promise<void>;
+  /** The host Activity can pause while the system handles this association. */
+  onSystemNetworkChooserChange?(pending: boolean): void;
 }
 
 /** Safe to import from /runtime without loading React Native or a native engine. */
@@ -42,11 +44,22 @@ export function createNativeLocalWifiPort(
     }
     return native;
   };
+  const preflight = async (os: NativeLocalWifiTransport, context: JsHostContext, requiresNetwork = true) => {
+    try { await os.preflight(); }
+    catch (error) {
+      check(context);
+      if ((error as { code?: unknown } | null)?.code !== 'local_wifi_disabled') throw error;
+      // Android checks foreground, permissions and lease ownership first. Only
+      // defer the radio check when a full checkpoint might avoid joining.
+      if (requiresNetwork) fail('local_wifi_disabled', context);
+    }
+    check(context);
+  };
   return {
-    async preflight(peripheralId, context) {
+    async preflight(peripheralId, context, requiresNetwork) {
       check(context); admission = undefined;
       const os = module(context);
-      await os.preflight(); check(context);
+      await preflight(os, context, requiresNetwork);
       await options.assertOwner(peripheralId, context); check(context);
       admission = { key: key(context), peripheralId };
     },
@@ -66,7 +79,7 @@ export function createNativeLocalWifiPort(
       const address = { ipv4: material.ipv4.join('.'), port: material.port,
         spkiHex: Buffer.from(material.tlsSpkiSha256).toString('hex'),
         bearer: encodeBase64Url(material.downloadToken) };
-      await os.preflight(); check(context);
+      await preflight(os, context);
       await options.assertOwner(captured.peripheralId, context); check(context);
       const handle = await os.createLease();
       let retired = false, closing: Promise<void> | undefined;
@@ -100,7 +113,15 @@ export function createNativeLocalWifiPort(
         check(context, owner);
         const remainingMs = material.expiresInSeconds * 1000 - (performance.now() - began);
         if (remainingMs <= 0) fail('timeout', context);
-        await execute(context, () => os.join(handle, JSON.stringify({ ssid, password, remainingMs })));
+        await execute(context, async () => {
+          try {
+            options.onSystemNetworkChooserChange?.(true);
+            check(context, owner);
+            await os.join(handle, JSON.stringify({ ssid, password, remainingMs }));
+          } finally {
+            options.onSystemNetworkChooserChange?.(false);
+          }
+        });
       } catch (error) { await close(); throw error; }
       let opened = false;
       return {

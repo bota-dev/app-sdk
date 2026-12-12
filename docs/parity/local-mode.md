@@ -14,7 +14,11 @@ Use the [Rust entry and compiling example](../../core/device-sdk-core/src/protoc
 
 ## Trust and recovery
 
-The core validates the pinned ECDSA P-256/SHA-256 factory path and exact leaf identity, then verifies possession over a fresh transcript during binding. The leaf must explicitly permit the approved signing use. A TLS client-auth-only certificate is rejected. Provisioned HTTPS credentials have no role here. The device creates a separate random binding credential. Possession of a copied credential would grant the same access, so the native host and its storage are trusted.
+The core validates the pinned ECDSA P-256/SHA-256 factory path and exact leaf identity, then verifies possession over a fresh transcript during binding.
+
+For a qualified board and batch, set `FactoryPolicy.signing_purpose` to `DEVICE_IDENTITY_SIGNING_OID`. This is the only accepted value. Hosts using a placeholder OID must update their policy. The leaf must contain only the device identity signing EKU (`2.25.23724691111113583587961337807395349098`). The verifier checks the full DER value, including its 128-bit UUID arc. A CA may omit EKU. If present it must declare the same single use. A legacy `clientAuth` certificate (profile 1), a mixed-use leaf or a missing leaf EKU stops binding before the physical prompt.
+
+Provisioned HTTPS credentials have no role here. The device creates a separate random binding credential. Possession of a copied credential would grant the same access, so the native host and its storage are trusted.
 
 | Observation | Host action |
 | --- | --- |
@@ -23,6 +27,19 @@ The core validates the pinned ECDSA P-256/SHA-256 factory path and exact leaf id
 | Previous attempt expired and the device is still clean | After explicit user action, `RetryPendingBind` requires the same identity, a fresh physical offer and an atomic replacement of the exact pending record. |
 | Different leaf, committed slot, conflicting ownership or uncertain reset | Preserve the record and stop. A clean discovery read cannot authorize clearing an active slot. Verified reset reconciliation is separate. |
 | Session expires, a frame is corrupt or a catalog is incomplete | Discard the session and partial results. Reconnect explicitly. Never switch to Online as a recovery step. |
+
+## Factory identity acceptance
+
+- [x] Verify the manufacturing encoding offline. The [binding test](../../core/device-sdk-core/src/protocol/local_mode/workflow/tests.rs) uses a single in-memory test CA and the simulated device key. The [test runner](../../tools/test-factory-cert.mjs) generates ephemeral certificates with `buildAuthorityCertificate` and `buildDeviceCertificate` in [Manufacturing #255](https://github.com/bota-dev/manufacturing/blob/d93e0394af106828b94f2db9a4db9cc823de9e9a/amplify/functions/shared/factory-identity.ts) and the [previous issuer](https://github.com/bota-dev/manufacturing/blob/656fb419ae9eaa64e24e94ac73af438c732dbbb4/amplify/functions/shared/factory-identity.ts). The test binds `TEST000001` with `NOTE` and `PIN-C-US` separately. A wrong SKU, invalid proof or the old leaf fails before prompting or storing a credential.
+- [x] Reject a wrong root, revoked key, untrusted time, serial mismatch, and missing, malformed, mixed or duplicate signing purposes. See the [chain tests](../../core/device-sdk-core/src/protocol/local_mode/identity/tests.rs).
+- [ ] Qualify each Note and Pin board, build and batch with the pinned production root, signed station readback, offline time policy, private key isolation and physical pairing evidence. Track [Manufacturing #248](https://github.com/bota-dev/manufacturing/issues/248) and [Bota #797](https://github.com/bota-dev/bota/issues/797).
+- [ ] Independently verify the factory chain and signing use in the Online activation service for profile 2. The Local SDK only verifies offline binding.
+
+Run the cross-repository test with Node 22.13+ and a Manufacturing checkout containing both issuer revisions. The runner reads the pinned Git objects, generates a fresh test CA, runs the opt-in Rust workflow test, and removes the temporary directory. It requires no KMS access or production configuration.
+
+```sh
+node tools/test-factory-cert.mjs /path/to/manufacturing
+```
 
 ## Verification boundary
 

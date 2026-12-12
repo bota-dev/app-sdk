@@ -127,7 +127,7 @@ final class ProtocolCodecTests: XCTestCase {
         ))
         XCTAssertEqual(
             try String(contentsOf: digestURL, encoding: .utf8),
-            "352b1b042406b5d67f61fd99fdb876f54501aa80ee370dcc15ac756bbfb2583a\n"
+            "aacc325121fef9e627212a95659fdc8a9af3910284d1f0479077d0cb5c46ed3f\n"
         )
     }
 

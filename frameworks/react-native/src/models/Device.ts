@@ -29,6 +29,8 @@ export type ConnectionState =
 export type DeviceState =
   | 'idle'
   | 'recording'
+  | 'paused'
+  | 'ota'
   | 'syncing'
   | 'uploading'
   | 'charging'
@@ -211,6 +213,15 @@ export type DeviceDiagnosticReasonCode =
   | 'invalid_register_read' | 'invalid_register_write'
   | 'audio_subsystem_fault' | 'wireless_subsystem_fault'
   | 'flash_mmu_fault' | 'low_voltage_reset'
+  | 'storage_read_failed'
+  | 'storage_write_failed'
+  | 'radio_init_failed'
+  | 'security_check_failed'
+  | 'abnormal_reset'
+  | 'unknown_storage_fault'
+  | 'unknown_power_fault'
+  | 'unknown_radio_fault'
+  | 'unknown_security_fault'
   | 'unknown_cpu_exception';
 
 /** A retained device fault. Reading does not acknowledge or delete it. */
@@ -522,6 +533,8 @@ export interface WiFiScanNetwork {
   isCurrent: boolean;
   /** Open network (no password required) */
   isOpen?: boolean;
+  /** The device can reconnect to this SSID with a profile it has stored. */
+  isSaved?: boolean;
 }
 
 /**
