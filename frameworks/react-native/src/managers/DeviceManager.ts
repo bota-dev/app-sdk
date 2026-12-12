@@ -1,6 +1,7 @@
 import { ConnectionAuthorization, grantControlLeases } from './connectionAuthorization';
 import { RecordingTiming, timed, type RecordingTimingObserver } from './recordingTiming';
 import type { AuthorizationAttempt, OwnedCommandControls } from './connectionAuthorization';
+import type { FactoryProofRequest } from '../factoryProof';
 import type { CloudCommandEnvelope } from '../cloudCommandEnvelope';
 import type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from '../regulatory';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from '../countryConfiguration';
@@ -371,6 +372,21 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   ): Promise<void> {
     this.requireConnected(device.id);
     await this.client.controls.setApiEndpoint(device, environment);
+  }
+
+  /** The server verifies this signature against the manufacturing record. */
+  async signFactoryChallenge(device: ConnectedDevice, request: FactoryProofRequest): Promise<string> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    const signature = await this.client.controls.signFactoryChallenge(device, request);
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    return signature;
+  }
+
+  /** A matching storage receipt does not confirm the subsequent server connection trial. */
+  async writeDeviceCertificateWithReceipt(device: ConnectedDevice, certPem: string, privkeyPem: string): Promise<void> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    await this.client.controls.writeDeviceCertificateWithReceipt(device, certPem, privkeyPem);
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
   }
 
   async deliverCert(

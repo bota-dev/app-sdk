@@ -162,6 +162,144 @@ function controlFixture(options = {}) {
   return { ...f, settings, gate };
 }
 
+async function factorySession(t, secure = true) {
+  const f = controlFixture(), m = f.metadata, writes = [], probes = [];
+  const proof = m.CHAR_FACTORY_CHALLENGE, leaf = m.CHAR_DEVICE_CERT, ack = m.CHAR_CERTIFICATE_RECEIPT;
+  const first = [1, 0, ...Array(16).fill(0)];
+  const state = { page: 0, pending: 0, preflight: first, result: undefined, malformed: false };
+  let received = [];
+  if (secure) f.ports.ble.ensureSecure = async () => { probes.push('secured'); };
+  f.ports.ble.getMtu = async () => 23;
+  const read = f.ports.ble.read;
+  f.ports.ble.read = async (address, context) => {
+    const id = address.characteristicUuid;
+    if (id === m.CHAR_FACTORY_SIGNATURE) {
+      return Uint8Array.of(state.malformed ? 0 : state.page, 4, ...Array(16).fill(state.page + 1));
+    }
+    if (id === ack) {
+      if (!received.length) return Uint8Array.from(state.preflight);
+      if (state.readReceipt) return state.readReceipt(context);
+      if (state.pending-- > 0) return Uint8Array.from(first);
+      if (state.result) return Uint8Array.from(state.result);
+      return Uint8Array.of(1, 1, ...createHash('sha256').update(Buffer.from(received)).digest().subarray(0, 16));
+    }
+    return read(address, context);
+  };
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, payload, response, context) => {
+    const id = address.characteristicUuid;
+    if (![proof, leaf].includes(id)) return write(address, payload, response, context);
+    assert.equal(response, true);
+    assert.equal(address.serviceUuid, m.SERVICE_BOTA_AUTH);
+    assert.ok(payload.length <= 20);
+    writes.push([...payload]);
+    if (id === proof && payload[0] === 3) state.page = payload[1];
+    if (id === leaf) received.push(...payload.subarray(2));
+    state.onWrite?.();
+  };
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const runtime = createBotaReactNativeJsRuntime(f.ports);
+  await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+  const manager = runtime.client.devices;
+  t.after(async () => {
+    await runtime.client.destroy();
+    await f.adapter.destroy();
+    f.core.dispose();
+  });
+  const device = await manager.connect({ id: 'pin', rssi: -50, discoveredAt: new Date(0) });
+  probes.length = 0;
+  return { ...f, device, manager, state, writes, probes, received };
+}
+
+for (const purpose of ['bind', 'recover']) {
+  test('Online factory proof signs only the selected purpose on a protected link: ' + purpose, async t => {
+    const { manager, device, writes, probes } = await factorySession(t);
+    const signature = await manager.signFactoryChallenge(device, { purpose, challenge: '0a'.repeat(16) + 'bb'.repeat(16) });
+    assert.deepEqual(probes, ['secured']);
+    assert.equal(signature, ['01','02','03','04'].map(s => s.repeat(16)).join(''));
+    const tag = purpose === 'bind' ? 1 : 2;
+    assert.deepEqual(writes, [[tag,0,...Array(16).fill(10)], [tag,1,...Array(16).fill(187)], [3,0], [3,1], [3,2], [3,3]]);
+  });
+}
+
+test('Online factory proof rejects stale handles and malformed requests before any write', async t => {
+  const { manager, device, writes, state } = await factorySession(t);
+  const request = { purpose:'bind', challenge:'0a'.repeat(32) };
+  await assert.rejects(manager.signFactoryChallenge({ ...device }, request));
+  await assert.rejects(manager.writeDeviceCertificateWithReceipt({ ...device }, 'cert', 'key'));
+  await assert.rejects(manager.signFactoryChallenge(device, { ...request, challenge:'aa' }));
+  await assert.rejects(manager.signFactoryChallenge(device, { ...request, purpose:'other' }));
+  assert.equal(writes.length, 0);
+  state.malformed = true;
+  await assert.rejects(manager.signFactoryChallenge(device, request));
+});
+
+test('Online factory proof refuses a basic BLE port without writing any credentials', async t => {
+  const { manager, device, writes } = await factorySession(t, false);
+  await assert.rejects(manager.signFactoryChallenge(device, { purpose:'bind', challenge:'0a'.repeat(32) }), /ble_security_required/);
+  await assert.rejects(manager.writeDeviceCertificateWithReceipt(device, 'cert', 'key'), /ble_security_required/);
+  assert.equal(writes.length, 0);
+});
+
+test('Online certificate receipt covers exact reassembled bytes including both line feeds', async t => {
+  const { manager, device, state, writes, probes, received } = await factorySession(t);
+  state.pending = 1;
+  await manager.writeDeviceCertificateWithReceipt(device, ' cert data '.repeat(3), ' key\n');
+  assert.deepEqual(probes, ['secured']);
+  assert.equal(Buffer.from(received).toString(), ' cert data '.repeat(3).trim() + '\nkey\n');
+  assert.ok(writes.length > 1);
+  writes.forEach((packet, i) => assert.deepEqual(packet.slice(0,2), [i,writes.length]));
+});
+
+test('Online certificate preflight rejects incompatible firmware before a write', async t => {
+  const { manager, device, state, writes } = await factorySession(t);
+  state.preflight = [1, 1];
+  await assert.rejects(manager.writeDeviceCertificateWithReceipt(device, 'cert', 'key'));
+  assert.equal(writes.length, 0);
+});
+
+for (const status of [1,2]) {
+  test('Online certificate rejects stale digest or failed storage without replay, status ' + status, async t => {
+    const { manager, device, state, writes } = await factorySession(t);
+    state.result = [1, status, ...Array(16).fill(255)];
+    await assert.rejects(manager.writeDeviceCertificateWithReceipt(device, 'cert', 'key'));
+    assert.equal(writes.length, 1);
+  });
+}
+
+test('Online certificate drops remaining chunks after a scope change', async t => {
+  const { manager, device, state, writes, ports } = await factorySession(t);
+  state.onWrite = () => { ports.persistence.namespace = 'other-project'; };
+  await assert.rejects(manager.writeDeviceCertificateWithReceipt(device, 'cert'.repeat(45), 'key'));
+  assert.equal(writes.length, 1);
+});
+
+test('Online certificate cancels an overdue receipt read without replay or leaving a live request', async t => {
+  const { manager, device, state, writes, gate } = await factorySession(t);
+  const started = gate();
+  let cancelled = false;
+  state.readReceipt = context => new Promise((_, reject) => {
+    context.signal.addEventListener('abort', () => { cancelled = true; reject(new Error('cancelled')); }, { once: true });
+    started.enter();
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = manager.writeDeviceCertificateWithReceipt(device, 'cert', 'key');
+  const rejected = assert.rejects(pending, error => error.code === 'timeout');
+  await started.entered;
+  t.mock.timers.tick(8000);
+  assert.equal(cancelled, true);
+  await rejected;
+  assert.equal(writes.length, 1);
+});
+
+test('Online certificate errors do not echo credentials from a failed write', async t => {
+  const { manager, device, state, writes } = await factorySession(t);
+  state.onWrite = () => { throw Error('peripheral echoed sensitive-material'); };
+  await assert.rejects(manager.writeDeviceCertificateWithReceipt(device, 'cert', 'sensitive-material'),
+    error => error.code === 'certificate_installation_unconfirmed' && !error.message.includes('sensitive-material'));
+  assert.equal(writes.length, 1);
+});
+
 async function connectionOwnershipFixture(t, { samePeripheral = false } = {}) {
   const f = controlFixture(), observers = new Map(), removed = [], statusReads = [];
   const oldSerial = 'PIN0000001', nextSerial = 'NOTE000001';

@@ -1,4 +1,5 @@
 import type { EncryptedUploadV2SyncTarget, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
+import type { FactoryProofRequest } from './factoryProof';
 import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 import type { RegulatoryAdapter } from './regulatory';
 import type { CountryConfigurationAdapter } from './countryConfiguration';
@@ -12,6 +13,8 @@ export const BOTA_RUNTIME_API_VERSION = 1 as const;
 /** Optional JS-host extension; native ABI remains unchanged and fails preflight. */
 export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & RecordingActivityAdapter & FindDeviceAdapter & RegulatoryAdapter & CountryConfigurationAdapter & {
   updateFirmware(device: NativeConnectedDevice, image: NativeFirmwareImage & { sha256?: string; restartRequested?: boolean; grantBlob?: string | (() => Promise<string>) }): Promise<void>;
+  signFactoryChallenge(device: NativeConnectedDevice, request: FactoryProofRequest): Promise<string>;
+  writeDeviceCertificateWithReceipt(device: NativeConnectedDevice, certPem: string, privkeyPem: string): Promise<void>;
   deliverCloudCommandEnvelope: (device: Parameters<Spec['readAuthNonce']>[0], delivery: CloudCommandEnvelope) => Promise<void>;
   configureSecureWiFi: Spec['configureWiFi'];
   connectSavedWiFi: (device: NativeConnectedDevice, ssid: string, grant: string) => ReturnType<Spec['configureWiFi']>;

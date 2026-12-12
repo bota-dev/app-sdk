@@ -5,6 +5,10 @@ publication target. It retains its internal identity/version and compiles the
 authoritative RN facade and generated Rust artifact without React Native imports,
 native autolinking, CocoaPods/Maven dependencies or a Codegen module.
 
+The [Online factory proof and storage receipt](../react-native/README.md#online-binding-and-certificate-storage-unreleased)
+are source-only additions to the shared runtime. Both require an encrypted
+BLE port and matching firmware.
+
 The optional local WiFi adapter follows the same rule: its exported declarations
 are structural interfaces, and importing or constructing the port loads no
 React Native module. The host supplies the installed network module explicitly.

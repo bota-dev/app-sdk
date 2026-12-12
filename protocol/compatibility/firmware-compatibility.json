@@ -243,6 +243,7 @@
     }
   ],
   "notes": [
+    "online-factory-proof-v1 requires protected AUTH 0006/0007/0008 on qualified firmware. Generated React Native source only. No published or board support is inferred.",
     "1.0.17 is the earliest version established by the frozen firmware baseline; earlier introduction versions have not been audited.",
     "Supported means at least one positive and one malformed, rejected, or recovery fixture exists.",
     "Workflow support covers deterministic core behavior only, not native transports or physical-device acceptance.",
