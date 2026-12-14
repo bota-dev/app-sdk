@@ -12,7 +12,8 @@
     "Recording-owner compatibility review (2026-11-16): lib.rs changes only Rustfmt re-export layout/order; the entire body from command capability exports onward, including every annotated unsafe boundary, is unchanged. The launcher exception follows RecordingActivity, which ignores Intent URI/extras, requires explicit Start and microphone permission, keeps the operator code out of saved state and clears it on departure. recordingLauncherIgnoresIntentAuthority exercises the current public launcher; no rule or scan scope is removed.",
     "Unified-upload retirement review (2026-11-22): command.rs removes only the unused BYO bounded-copy wrapper; remaining PacketFields shape, ownership and bounds checks are unchanged. protocol.rs removes the four unpublished BYO dispatches and their unsafe calls; remaining dispatch validation and unsafe boundaries are unchanged. packet.rs reserves the retired numeric slots without reassignment. Deleted BYO source dispositions remain historical; no active suppression or scan scope is added.",
     "Ordinary recipient profiles (2026-12-03). Compared v2_demo.rs with 315efb8b. Its five annotated operations, pointer lifetimes, PacketFields validation order and catalog bounds are unchanged. The existing bounded traversal now also checks optional manifest bytes before copying. Grants and manifests are capped at 670 and 692 bytes respectively, followed by exact profile validation in the shared codec. No new annotation or disposition.",
-    "Wi-Fi no-Internet flag: protocol.rs adds only one bit to the existing device_flags output encoder. The input validation, packet ownership, unsafe operations and existing scan scope are unchanged."
+    "Wi-Fi no-Internet flag: protocol.rs adds only one bit to the existing device_flags output encoder. The input validation, packet ownership, unsafe operations and existing scan scope are unchanged.",
+    "Recipient-envelope test vector (2026-12-13): an updated community rule flags the RSA-2048 key in protocol/vectors/byo-recipient-envelopes/test_recipient_envelope.py. RSA-2048 OAEP-SHA256 is the specified customer recipient profile with a fixed 670/692-byte envelope layout (FIRMWARE_PROTOCOL.md), so the test key size is part of the protocol. Only a reasoned annotation was added; the test logic is unchanged."
   ],
   "original_source_revision": "dc51e35dd5f968ad2b2847d0a08742757cf9fdbb",
   "reviewed_files": {
@@ -32,7 +33,8 @@
     "tools/flutter/verify-pigeon.mjs": "7075ea28256ea6f3307a220b8d29117bad4721dfa4e7b74863aea8c84784f2e0",
     "tools/release/wait-cocoapods.mjs": "96d05f66038c98d44a6d3f046216d00b8d14a1172430e570db251319e0bc5a8d",
     "tools/xtask/src/main.rs": "a47014fe411b655db72de809f5f1dc16d1658f840cccce72e8ff6fbe86585fcc",
-    "platforms/android/speech-companion/src/main/AndroidManifest.xml": "42f1463e75abd2204153c60f072c2a5f3b0c664e2453f71752e1794fca97aec3"
+    "platforms/android/speech-companion/src/main/AndroidManifest.xml": "42f1463e75abd2204153c60f072c2a5f3b0c664e2453f71752e1794fca97aec3",
+    "protocol/vectors/byo-recipient-envelopes/test_recipient_envelope.py": "4ef862722c833c2218af67b6f8ca6d99effcbcd8db0611dc72e40f10fff9ba75"
   },
   "findings": [
     {
@@ -637,6 +639,14 @@
       "original_line": 12,
       "scope": "reviewed public launcher boundary",
       "rationale": "Android requires the launcher Activity to be exported. RecordingActivity does not consume Intent extras or URI authority; it starts in Ready state with no admission or microphone capture. Explicit operator code, Start and microphone permission remain required; operator code is not saved and is cleared on departure. The Robolectric recordingLauncherIgnoresIntentAuthority regression covers injected host, code, autoJoin and input extras on the actual launcher."
+    },
+    {
+      "rule": "python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size",
+      "path": "protocol/vectors/byo-recipient-envelopes/test_recipient_envelope.py",
+      "original_line": 22,
+      "scope": "reviewed test-only key for the specified RSA-2048 recipient profile",
+      "rationale": "The key is generated only inside the unit test to exercise the RSA-2048 OAEP-SHA256 customer recipient profile. That profile and its 670/692-byte envelope sizes are fixed by FIRMWARE_PROTOCOL.md and the shared codec; a larger key would not fit the specified layout. No production key is generated here.",
+      "source_revision_basis": "origin/main plus this annotation"
     }
   ]
 }
