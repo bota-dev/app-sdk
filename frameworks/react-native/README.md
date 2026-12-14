@@ -34,6 +34,15 @@ attempt. If the link or storage acknowledgement fails, request recovery
 through the server. Never retry with `deliverCert`. A matching receipt confirms
 staging only. The new connection still needs a server trial and confirmation.
 
+The host allows 30 seconds for serial verification and a separate 30 seconds
+for the complete proof after pairing. Certificate preflight and the final
+receipt each have an eight-second window. All credential writes share a
+120-second deadline. Each trimmed field is limited to 2,046 UTF-8 bytes.
+At MTU 23, the combined size including both line feeds cannot exceed 4,080
+bytes. A timed-out request cancels the port operation and waits for it to
+settle before the next command. Custom BLE ports must honor the abort
+signal and settle their pending requests.
+
 ## Device-saved WiFi networks
 
 Use `devices.scanWiFiNetworks(device)` to populate the list. In the generated

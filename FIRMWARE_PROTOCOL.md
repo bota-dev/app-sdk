@@ -201,7 +201,11 @@ The factory private key stays on the device.
    `0005/0004` with the existing ordered `index:u8 | count:u8 | data` frames
    and write responses. The payload is UTF-8 of the trimmed certificate,
    LF, trimmed private key and a final LF. Each trimmed field is at most
-   2,046 bytes. Require 1–255 frames within 120 seconds.
+   2,046 bytes. Require 1–255 frames within 120 seconds. The existing
+   React Native provisioning encoder uses up to `MTU - 7` data bytes per
+   frame. At MTU 23 the combined limit is 4,080 bytes including both LFs.
+   An oversized pair fails before the first credential write. MTU 24 or
+   greater accommodates the full 4,094-byte pair.
 4. Read the 18-byte storage receipt on `0005/0008`. Require version 1, status
    and the first 16 bytes of SHA-256 of the reassembled payload, including the
    final LF and excluding the fragment headers. Poll status 0 every 250 ms for

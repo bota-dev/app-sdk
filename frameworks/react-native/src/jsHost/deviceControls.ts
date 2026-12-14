@@ -190,7 +190,12 @@ export class JsDeviceControls {
       return;
     }
     const connection = this.capture(args[0], context);
-    await this.verifySerial(connection, context);
+    if (operation === 'signFactoryChallenge' || operation === 'writeDeviceCertificateWithReceipt') {
+      await this.factoryPhase(connection, context, this.numberMetadata('operationTimeoutMs'),
+        (owner, check) => this.verifySerial(connection, owner, check));
+    } else {
+      await this.verifySerial(connection, context);
+    }
     const update = UPDATE_OPERATIONS[operation as keyof typeof UPDATE_OPERATIONS];
     if (update) {
       const [key, service, characteristic, decoder, event] = update;
@@ -362,8 +367,8 @@ export class JsDeviceControls {
     }
   }
 
-  private async verifySerial(connection: JsControlConnection, context: JsHostContext): Promise<void> {
-    const actual = await this.decodeRead('decodeText', 'SERVICE_DEVICE_INFO', 'CHAR_SERIAL_NUMBER', connection, context, { required: true });
+  private async verifySerial(connection: JsControlConnection, context: JsHostContext, check?: () => void): Promise<void> {
+    const actual = await this.decodeRead('decodeText', 'SERVICE_DEVICE_INFO', 'CHAR_SERIAL_NUMBER', connection, context, { required: true }, check);
     if (actual !== connection.device.serialNumber) throw controlError('identity_mismatch', context.operation);
   }
 
@@ -427,82 +432,104 @@ export class JsDeviceControls {
     } finally { value.fill(0); }
   }
 
+  // Ask the native port to cancel on expiry, but keep the control lease until
+  // it settles. A delayed timer must not let a late reply advance the transfer.
+  private async factoryPhase<T>(connection: JsControlConnection, context: JsHostContext, timeoutMs: number,
+    run: (owner: JsHostContext, check: () => void) => Promise<T>, sensitive = false): Promise<T> {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const deadline = performance.now() + timeoutMs;
+    const check = () => {
+      this.requireOwner(connection, context);
+      if (controller.signal.aborted || performance.now() >= deadline) throw controlError('timeout', context.operation);
+    };
+    context.signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, timeoutMs);
+    try {
+      check();
+      const result = await run({ ...context, signal: controller.signal }, check);
+      check();
+      return result;
+    } catch (error) {
+      check();
+      // BLE providers can echo the submitted credential bytes in an exception.
+      if (sensitive) throw controlError('certificate_installation_unconfirmed', context.operation);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      context.signal.removeEventListener('abort', cancel);
+    }
+  }
+
   private async ensureFactorySecurity(connection: JsControlConnection, context: JsHostContext): Promise<void> {
     const ble = this.options.ports.ble;
     const secure = ble.ensureSecure;
     if (!secure) throw controlError('ble_security_required', context.operation);
-    await this.step(connection, context, () => {
-      this.requireOwner(connection, context);
-      return secure.call(ble, connection.device.id, context);
-    });
+    // Allow the secure port its full configurable pairing window.
+    await this.factoryPhase(connection, context, 120_000, (owner, check) =>
+      this.step(connection, owner, () => {
+        check();
+        return secure.call(ble, connection.device.id, owner);
+      }));
   }
 
   private async signFactoryChallenge(request: unknown, connection: JsControlConnection,
     context: JsHostContext): Promise<string> {
     const plan = record(this.codec('encodeFactoryChallenge', json(request)));
     await this.ensureFactorySecurity(connection, context);
-    const write = (frame: JsValue) => this.writeBytes(bytes(frame), 'SERVICE_BOTA_AUTH',
-      'CHAR_FACTORY_CHALLENGE', connection, context, () => this.requireOwner(connection, context));
-    for (const chunk of array(plan.chunks)) await write(chunk);
-    const pages: number[][] = [];
-    for (const selector of array(plan.selectors)) {
-      await write(selector);
-      const value = await this.step(connection, context, () => {
-        this.requireOwner(connection, context);
-        return this.options.ports.ble.read(this.address('SERVICE_BOTA_AUTH', 'CHAR_FACTORY_SIGNATURE', connection), context);
-      });
-      pages.push(publicBytes(value));
-    }
-    const signature = this.codec('decodeFactorySignature', { pages });
-    if (typeof signature !== 'string') throw controlError('invalid_response', context.operation);
-    return signature;
+    return this.factoryPhase(connection, context, this.numberMetadata('operationTimeoutMs'), async (owner, check) => {
+      const write = (frame: JsValue) => this.writeBytes(bytes(frame), 'SERVICE_BOTA_AUTH',
+        'CHAR_FACTORY_CHALLENGE', connection, owner, check);
+      for (const chunk of array(plan.chunks)) await write(chunk);
+      const pages: number[][] = [];
+      for (const selector of array(plan.selectors)) {
+        await write(selector);
+        const value = await this.step(connection, owner, () => {
+          check();
+          return this.options.ports.ble.read(this.address('SERVICE_BOTA_AUTH', 'CHAR_FACTORY_SIGNATURE', connection), owner);
+        });
+        pages.push(publicBytes(value));
+      }
+      const signature = this.codec('decodeFactorySignature', { pages });
+      if (typeof signature !== 'string') throw controlError('invalid_response', context.operation);
+      return signature;
+    });
   }
 
   private async installCertificate(certificate: unknown, key: unknown, connection: JsControlConnection,
     context: JsHostContext): Promise<void> {
     await this.ensureFactorySecurity(connection, context);
-    const check = () => this.requireOwner(connection, context);
-    const receipt = (input: Record<string, JsValue>, owner = context) => this.decodeRead('decodeCertificateReceipt',
-      'SERVICE_BOTA_AUTH', 'CHAR_CERTIFICATE_RECEIPT', connection, owner, input, check);
-    // Require receipt support before sending any part of a credential. No legacy retry.
-    if (await receipt({}) !== 'ready') throw controlError('unsupported_capability', context.operation);
     const timeout = this.numberMetadata('CERTIFICATE_RECEIPT_TIMEOUT_MS');
     const poll = this.numberMetadata('CERTIFICATE_RECEIPT_POLL_MS');
+    const receipt = (owner: JsHostContext, check: () => void, input: Record<string, JsValue>) =>
+      this.decodeRead('decodeCertificateReceipt', 'SERVICE_BOTA_AUTH', 'CHAR_CERTIFICATE_RECEIPT', connection, owner, input, check);
+    // Require receipt support before sending any part of a credential. No legacy retry.
+    const ready = await this.factoryPhase(connection, context, timeout, (owner, check) => receipt(owner, check, {}));
+    if (ready !== 'ready') throw controlError('unsupported_capability', context.operation);
     const plan = record(this.codec('encodeCertificateInstallation', {
       certificatePem: json(certificate), privateKeyPem: json(key), mtu: connection.device.mtu,
     }));
     const chunks = array(plan.chunks);
-    const controller = new AbortController();
-    const cancel = () => controller.abort();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      for (const chunk of chunks) {
-        await this.writeBytes(bytes(chunk), 'SERVICE_BOTA_AUTH', 'CHAR_DEVICE_CERT', connection, context, check);
-      }
-      check();
-      const owner = { ...context, signal: controller.signal };
-      context.signal.addEventListener('abort', cancel, { once: true });
-      const deadline = performance.now() + timeout;
-      timer = setTimeout(cancel, timeout);
-      // Ask the port to cancel overdue reads and join the native request before releasing the lane.
-      while (performance.now() < deadline) {
-        const state = await receipt({ digest: plan.digest }, owner);
-        if (owner.signal.aborted || performance.now() >= deadline) break;
-        if (state === 'installed') return;
-        if (state !== 'pending') throw controlError('invalid_response', context.operation);
-        await this.delay(poll, owner);
-      }
-    } catch {
-      // BLE providers can echo a write payload in an exception. Never forward those details.
-      check();
-      throw controlError(controller.signal.aborted ? 'timeout' : 'certificate_installation_unconfirmed', context.operation);
+      // One deadline covers every fragment. Polling has its own window after the final write.
+      await this.factoryPhase(connection, context, 120_000, async (owner, check) => {
+        for (const chunk of chunks) {
+          await this.writeBytes(bytes(chunk), 'SERVICE_BOTA_AUTH', 'CHAR_DEVICE_CERT', connection, owner, check);
+        }
+      }, true);
+      await this.factoryPhase(connection, context, timeout, async (owner, check) => {
+        for (;;) {
+          const state = await receipt(owner, check, { digest: plan.digest });
+          check();
+          if (state === 'installed') return;
+          if (state !== 'pending') throw controlError('invalid_response', context.operation);
+          await this.delay(poll, owner);
+        }
+      }, true);
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
-      context.signal.removeEventListener('abort', cancel);
       for (const chunk of chunks) if (Array.isArray(chunk)) chunk.fill(0);
       if (Array.isArray(plan.digest)) plan.digest.fill(0);
     }
-    throw controlError('timeout', context.operation);
   }
 
   private async applyCountryConfiguration(value: unknown, connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {

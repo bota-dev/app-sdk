@@ -274,6 +274,84 @@ test('Online certificate drops remaining chunks after a scope change', async t =
   assert.equal(writes.length, 1);
 });
 
+for (const [phase, characteristic, proof, timeout, expectedWrites] of [
+  ['serial read', 'CHAR_SERIAL_NUMBER', true, 30_000, 0],
+  ['security probe', null, false, 120_000, 0],
+  ['challenge write', 'CHAR_FACTORY_CHALLENGE', true, 30_000, 1],
+  ['signature read', 'CHAR_FACTORY_SIGNATURE', true, 30_000, 3],
+  ['certificate preflight', 'CHAR_CERTIFICATE_RECEIPT', false, 8_000, 0],
+  ['credential write', 'CHAR_DEVICE_CERT', false, 120_000, 1],
+]) {
+  test('Online factory cancels a stalled ' + phase + ' and joins the port before releasing the lane', async t => {
+    const { manager, device, ports, metadata, gate, writes, probes } = await factorySession(t);
+    const ble = ports.ble, started = gate();
+    const method = !characteristic ? 'ensureSecure' : phase.endsWith('write') ? 'write' : 'read';
+    const original = ble[method];
+    let stalled;
+    ble[method] = async (...args) => {
+      const result = await original(...args);
+      if (!stalled && (!characteristic || args[0].characteristicUuid === metadata[characteristic])) {
+        stalled = args.at(-1).signal;
+        started.enter();
+        await started.pending; // The provider acknowledges cancellation late.
+      }
+      return result;
+    };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sign = () => manager.signFactoryChallenge(device, { purpose: 'bind', challenge: 'ab'.repeat(32) });
+    let settled = false;
+    const first = (proof ? sign() : manager.writeDeviceCertificateWithReceipt(device, 'cert'.repeat(30), 'key'))
+      .then(() => 'unexpected success', error => error.code).finally(() => { settled = true; });
+    await started.entered;
+    const before = probes.length;
+    const second = sign();
+    try {
+      t.mock.timers.tick(timeout - 1);
+      assert.equal(stalled.aborted, false);
+      t.mock.timers.tick(1);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(stalled.aborted, true);
+      assert.equal(settled, false);
+      assert.equal(probes.length, before);
+      assert.equal(writes.length, expectedWrites);
+    } finally {
+      started.release();
+      await second;
+    }
+    assert.equal(await first, 'timeout');
+    assert.equal(writes.length, expectedWrites + 6);
+  });
+}
+
+for (const proof of [true, false]) {
+  test('Online factory discards a late ' + (proof ? 'signature' : 'receipt') + ' before timer dispatch', async t => {
+    const { manager, device, ports, metadata, writes } = await factorySession(t);
+    let now = 0, pages = 0;
+    t.mock.method(performance, 'now', () => now);
+    const read = ports.ble.read;
+    ports.ble.read = async (address, context) => {
+      const value = await read(address, context);
+      if (address.characteristicUuid === metadata.CHAR_FACTORY_SIGNATURE && ++pages === 4) now = 30_000;
+      if (address.characteristicUuid === metadata.CHAR_CERTIFICATE_RECEIPT && writes.length) now = 8_000;
+      return value;
+    };
+    await assert.rejects(proof
+      ? manager.signFactoryChallenge(device, { purpose: 'recover', challenge: 'ab'.repeat(32) })
+      : manager.writeDeviceCertificateWithReceipt(device, 'cert', 'key'), { code: 'timeout' });
+    assert.equal(writes.length, proof ? 6 : 1);
+  });
+}
+
+test('Online certificate caps MTU 23 transfers at 255 existing provisioning frames', async t => {
+  const { manager, device, writes } = await factorySession(t);
+  await assert.rejects(manager.writeDeviceCertificateWithReceipt(device, 'c'.repeat(2039), 'k'.repeat(2040)),
+    { code: 'payload_too_large' });
+  assert.equal(writes.length, 0);
+  await manager.writeDeviceCertificateWithReceipt(device, 'c'.repeat(2039), 'k'.repeat(2039));
+  assert.equal(writes.length, 255);
+  assert.deepEqual(writes.at(-1).slice(0, 2), [254, 255]);
+});
+
 test('Online certificate cancels an overdue receipt read without replay or leaving a live request', async t => {
   const { manager, device, state, writes, gate } = await factorySession(t);
   const started = gate();
