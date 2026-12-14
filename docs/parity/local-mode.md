@@ -2,6 +2,8 @@
 
 Enable `local-mode` only for integration with a matching test device. No production profile ships here. Existing Online discovery, provisioning and upload remain unchanged. Mobile and JavaScript packages do not expose this path.
 
+The [experimental wire profile](../../protocol/manifest/local-mode-v1.json) describes the protected control frame and plain binding replies. Only a two-byte bind poll reply with the matching command and status 17 means pending. A successful poll carries a 76-byte offer. The [compatibility matrix](../../protocol/compatibility/firmware-compatibility.json) records the opt-in Rust feature. Command IDs and discovery and control UUIDs remain board-specific.
+
 ## Native host integration
 
 Use the [Rust entry and compiling example](../../core/device-sdk-core/src/protocol/local_mode/mod.rs). Keep one worker per operation. Allow Bluetooth callbacks and cancellation to run while the worker waits.
