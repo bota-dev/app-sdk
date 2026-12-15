@@ -11,6 +11,9 @@ publish = false
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[features]
+local-mode = ["bota-device-sdk-core/local-mode"]
+
 [dependencies]
 bota-device-sdk-core = { path = "../../core/device-sdk-core", version = "=2.0.0-beta.25" }
 zeroize = "1.8.2"

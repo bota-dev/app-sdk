@@ -192,6 +192,7 @@ struct Device {
     state_seq: u8,
     prompts: usize,
     commands: Vec<u8>,
+    diagnostic: Option<(u8, [u8; 6])>,
     closed: Vec<u64>,
     draws: u8,
     fault: Fault,
@@ -223,6 +224,7 @@ impl Device {
             state_seq: 0,
             prompts: 0,
             commands: vec![],
+            diagnostic: None,
             closed: vec![],
             draws: 0,
             fault: Fault::None,
@@ -324,6 +326,13 @@ impl Channel for Device {
     }
     fn discover(&mut self, generation: u64, end: u64) -> Result<Discovery, DeviceSdkError> {
         self.check(generation, end)?;
+        if let Some((legacy, state)) = self.diagnostic {
+            return Ok(Discovery {
+                serial: SN.into(),
+                legacy,
+                state,
+            });
+        }
         let ty = if self.occupied { 2 } else { 0 };
         Ok(Discovery {
             serial: SN.into(),

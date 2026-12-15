@@ -1,0 +1,232 @@
+import CryptoKit
+import Foundation
+
+// Simulated RC1 board with synthetic identity and credentials.
+enum LocalBoardChecks {
+    static func run(directory: String) async throws {
+        let fixtures = URL(fileURLWithPath: directory, isDirectory: true)
+        let root = try Data(contentsOf: fixtures.appendingPathComponent("root.der"))
+        for (name, sku) in [("pin", "PIN-C-US"), ("note", "NOTE")] {
+            let board = LocalBoard(
+                ble: .rc1,
+                sku: sku, root: root, deniedKeys: [], commands: [2, 3, 4, 5, 6, 7, 17, 18, 19, 48, 112],
+                trustedTime: { 1_800_000_000 }
+            )
+            let leaf = try Data(contentsOf: fixtures.appendingPathComponent(name + ".der"))
+            let peer = try BoardPeer(leaf: leaf)
+            let keychain = TestSlotKeychain()
+            let id = UUID().uuidString
+            let home = fixtures.appendingPathComponent(name + "-owner")
+            let other = fixtures.appendingPathComponent(name + "-other")
+            func phase() throws -> UInt8? {
+                let slot = hash(transcript("store")).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").dropLast()
+                let slots = try LocalSecureSlots(root: home, backend: keychain)
+                return try slots.read("local." + slot)?[1]
+            }
+            func perform(_ install: URL, _ request: LocalRequest) async throws -> LocalSnapshot {
+                let slots = try LocalSecureSlots(root: install, backend: keychain)
+                let link = LocalBLELink(peripheralID: id, profile: board.ble, driver: peer)
+                let worker = LocalWorker(link: link, slots: slots, prompt: { try await peer.confirm($0) })
+                return try await worker.perform(board: board, request: request)
+            }
+            // A protected device exposes only its public chain. Never open
+            // a credential store or prompt the user during this inspection.
+            await peer.setProtection(true)
+            let diagnosticLink = LocalBLELink(peripheralID: id, profile: board.ble, driver: peer)
+            let inspector = LocalWorker(link: diagnosticLink, slots: nil, prompt: { _ in throw BoardFailure.bind })
+            let report = try await inspector.perform(board: board, request: .inspectProtection(expectedSerial: nil))
+            guard report.serial == testSerial, report.protection == .inconsistent, report.entries.isEmpty,
+                  await peer.commands == [2] else { throw BoardFailure.protocolError }
+            await peer.setProtection(false)
+            let reconnect = LocalRequest.reconnect(serial: testSerial)
+            do {
+                _ = try await perform(home, .bind(expectedSerial: testSerial))
+                throw BoardFailure.lostReply
+            } catch LocalHostError.rejected {}
+            guard await peer.commands == [2, 3, 4, 5, 6], await peer.occupied, try phase() == 0 else {
+                throw BoardFailure.bind
+            }
+            do {
+                _ = try await perform(other, reconnect)
+                throw BoardFailure.foreign
+            } catch LocalHostError.rejected {}
+            guard await peer.commands == [2] else { throw BoardFailure.foreign }
+            for _ in 0..<2 {
+                let result = try await perform(home, reconnect)
+                guard result.serial == testSerial, await peer.commands == [2, 17, 18, 19], try phase() == 1 else {
+                    throw BoardFailure.recovery
+                }
+            }
+            print("PASS: \(sku) issuer, protected diagnostics, lost confirmation, foreign store refusal and authenticated reconnect")
+        }
+    }
+}
+
+private let testSerial = "TEST000001"
+private enum BoardFailure: Error { case bind, lostReply, foreign, recovery, protocolError }
+
+// Independently construct both transcripts from the actual Swift/Rust requests.
+private actor BoardPeer: LocalBLEDriver {
+    private let leaf: Data
+    private let signing: P256.Signing.PrivateKey
+    private let agreement = P256.KeyAgreement.PrivateKey()
+    private let key = SymmetricKey(size: .bits256)
+    private let binding = random16()
+    private var connection: String?
+    private var discovery = ""
+    private var stream = AsyncThrowingStream<Data, Error>.makeStream()
+    private var challenge = Data()
+    private var commitment = Data()
+    private var digest = Data()
+    private var offer = Data()
+    private var pressed = false
+    private var protectedState = false
+    func setProtection(_ value: Bool) { protectedState = value }
+    private(set) var occupied = false
+    private(set) var commands: [UInt8] = []
+
+    init(leaf: Data) throws {
+        self.leaf = leaf
+        // Same synthetic key as tools/test-factory-cert.mjs.
+        signing = try P256.Signing.PrivateKey(rawRepresentation: hash(Data("workflow test only factory".utf8)))
+    }
+
+    func confirm(_ presses: [Bool]) throws {
+        guard !pressed, digest.count == 32,
+              presses == (0..<4).map({ digest[0] & (128 >> $0) != 0 }) else { throw BoardFailure.bind }
+        pressed = true
+    }
+
+    private func proof(_ reveal: Data) throws -> Data {
+        guard reveal.count == 80, hash(reveal) == commitment else { throw BoardFailure.bind }
+        let message = transcript("bind") + hash(leaf) + reveal + challenge
+        digest = hash(message)
+        let point = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + reveal.suffix(64))
+        let shared = try agreement.sharedSecretFromKeyAgreement(with: point)
+        let wrap = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: digest,
+            sharedInfo: Data("bota/local/offer/v1".utf8), outputByteCount: 32)
+        offer = try ChaChaPoly.seal(binding + key.withUnsafeBytes { Data($0) },
+                                   using: wrap, authenticating: digest).combined
+        // CryptoKit may choose either S. Request a fresh randomized signature
+        // until it is unequivocally in the lower half of the P-256 order.
+        for _ in 0..<64 {
+            let signature = try signing.signature(for: message).rawRepresentation
+            if signature[32] < 0x7f { return signature }
+        }
+        throw BoardFailure.bind
+    }
+
+    private func mac(_ label: String, _ tail: Data = Data()) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: Data(label.utf8) + digest + tail, using: key))
+    }
+
+    private func trafficKey(_ direction: String) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: digest,
+                               info: Data("bota/local/v1/\(direction)".utf8), outputByteCount: 32)
+    }
+
+    private func seal(_ op: UInt8, _ seq: UInt8, _ body: Data) throws -> Data {
+        let header = Data([1, op, seq]) + Data(count: 7) + Data([UInt8(body.count), 0, 0, 0])
+        var nonce = Data(count: 12)
+        nonce[4] = seq
+        let box = try ChaChaPoly.seal(body, using: trafficKey("d2c"),
+            nonce: ChaChaPoly.Nonce(data: nonce), authenticating: digest + header)
+        return header + box.ciphertext + box.tag
+    }
+
+    private func reply(_ request: Data) throws -> Data? {
+        let op = request[0] == 1 ? request[1] : request[0]
+        commands.append(op)
+        let body = Data(request.dropFirst())
+        let ok = Data([op, 0])
+        switch op {
+        case 2: return ok + Data([1]) + le16(leaf.count) + leaf
+        case 3 where !occupied && body.first == 1:
+            commitment = Data(body.dropFirst())
+            challenge = random16() + agreement.publicKey.x963Representation.dropFirst()
+            return ok + challenge
+        case 4: return try ok + proof(body)
+        case 5 where pressed: return ok + offer
+        case 6 where pressed && !occupied:
+            guard body == binding + mac("bind-confirm", binding) else { throw BoardFailure.bind }
+            occupied = true
+            return nil // Device committed. Simulate losing the reply on disconnect.
+        case 17 where occupied && body.prefix(16) == binding:
+            let nonce = random16()
+            digest = hash(transcript("auth") + body + nonce)
+            return ok + nonce + mac("device")
+        case 18 where body == mac("client"):
+            return try seal(op, 0, Data([0, 2]) + binding)
+        case 19:
+            let header = Data([1, op]) + Data(count: 12)
+            guard request.prefix(14) == header else { throw BoardFailure.recovery }
+            let box = try ChaChaPoly.SealedBox(combined: Data(count: 12) + request.dropFirst(14))
+            let payload = try ChaChaPoly.open(box, using: trafficKey("c2d"), authenticating: digest + header)
+            guard payload.isEmpty else { throw BoardFailure.recovery }
+            return try seal(op, 1, Data([0, 1, 2, 2, 0, 3, 0]))
+        default: throw BoardFailure.protocolError
+        }
+    }
+
+    func connect(peripheralID: String) {
+        connection = UUID().uuidString
+        commands.removeAll()
+        digest.removeAll()
+        stream = AsyncThrowingStream<Data, Error>.makeStream()
+    }
+    func prepareForLocal() {}
+    func connectionIdentity(peripheralID: String) -> String? { connection }
+    func validateLocalProfile(_ profile: LocalBLEProfile, peripheralID: String) { discovery = profile.discovery }
+    func retireLocal(peripheralID: String, identity: String?) { disconnect(peripheralID: peripheralID) }
+    func connectedPeripherals(serviceUUIDs: [String]) -> [CentralAdvertisement] { [] }
+    func startScan(allowDuplicates: Bool) throws -> AsyncThrowingStream<CentralAdvertisement, Error> {
+        throw BoardFailure.protocolError
+    }
+    func stopScan() {}
+    func discoverServices(peripheralID: String, serviceUUIDs: [String]) -> [String] { serviceUUIDs }
+    func discoverCharacteristics(peripheralID: String, serviceUUIDs: [String]) {}
+    func disconnect(peripheralID: String) { connection = nil; stream.continuation.finish() }
+    func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) throws -> Data {
+        if protectedState {
+            if characteristicUUID == discovery { return Data([1, 0, 3, 4, 3, 0]) }
+            if characteristicUUID == ProtocolIdentifiers.CHAR_PAIRING_STATE { return Data([3]) }
+        }
+        let state: UInt8 = occupied ? 2 : 0
+        if characteristicUUID == discovery { return Data([1, state, state, 0, 3, 0]) }
+        switch characteristicUUID {
+        case ProtocolIdentifiers.CHAR_PAIRING_STATE: return Data([state])
+        case ProtocolIdentifiers.CHAR_LINK_SECURITY: return Data([1, 1, 16, 0])
+        case ProtocolIdentifiers.CHAR_SERIAL_NUMBER: return Data(testSerial.utf8)
+        default: throw CentralDriverError.characteristicNotFound(characteristicUUID)
+        }
+    }
+    func maximumWriteValueLength(peripheralID: String, withResponse: Bool) -> Int { 182 }
+    func write(peripheralID: String, serviceUUID: String, characteristicUUID: String,
+               data: Data, withResponse: Bool) throws {
+        guard withResponse, data.count > 4, data.prefix(4) == le16(0) + le16(data.count - 4) else {
+            throw BoardFailure.protocolError
+        }
+        guard let response = try reply(Data(data.dropFirst(4))) else {
+            disconnect(peripheralID: peripheralID)
+            return
+        }
+        for offset in stride(from: 0, to: response.count, by: 178) {
+            let header = le16(offset) + le16(response.count)
+            stream.continuation.yield(header + response.dropFirst(offset).prefix(178))
+        }
+    }
+    func subscribe(peripheralID: String, serviceUUID: String, characteristicUUID: String) -> AsyncThrowingStream<Data, Error> {
+        stream.stream
+    }
+    func unsubscribe(peripheralID: String, serviceUUID: String, characteristicUUID: String) {
+        stream.continuation.finish()
+    }
+}
+
+private func transcript(_ purpose: String) -> Data {
+    Data("bota/local/\(purpose)/v1".utf8) + Data([UInt8(testSerial.utf8.count)]) + Data(testSerial.utf8)
+}
+private func le16(_ n: Int) -> Data { withUnsafeBytes(of: UInt16(n).littleEndian) { Data($0) } }
+private func random16() -> Data { SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) } }
+private func hash(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }

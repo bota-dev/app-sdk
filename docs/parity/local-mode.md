@@ -2,7 +2,7 @@
 
 Enable `local-mode` only for integration with a matching test device. No production profile ships here. Existing Online discovery, provisioning and upload remain unchanged. Mobile and JavaScript packages do not expose this path.
 
-The [experimental wire profile](../../protocol/manifest/local-mode-v1.json) describes the protected control frame and plain binding replies. Only a two-byte bind poll reply with the matching command and status 17 means pending. A successful poll carries a 76-byte offer. The [compatibility matrix](../../protocol/compatibility/firmware-compatibility.json) records the opt-in Rust feature. Command IDs and discovery and control UUIDs remain board-specific.
+The [experimental wire profile](../../protocol/manifest/local-mode-v1.json) describes the protected control frame and plain binding replies. Only a two-byte bind poll reply with the matching command and status 17 means pending. A successful poll carries a 76-byte offer. The [compatibility matrix](../../protocol/compatibility/firmware-compatibility.json) records the opt-in Rust feature. Use the [RC1 assignments](../../protocol/local-mode-v1-interop.md) for both boards. The integration supplies the agreed command IDs and its trusted certificate policy.
 
 ## Native host integration
 
@@ -13,6 +13,16 @@ Use the [Rust entry and compiling example](../../core/device-sdk-core/src/protoc
 3. Back [SecureSlots](../../core/device-sdk-core/src/protocol/local_mode/storage.rs) with installation-only storage. Serialize conditional writes across all writers and return success only after durable commit. Keep values native. Exclude them from backups, generic effects, diagnostics and plugin settings. On Apple isolate non-synchronizing ThisDeviceOnly Keychain entries by installation, including reinstall. On Android bind Keystore encryption to the slot name and use atomic files in no-backup storage. A locked or damaged slot must return an error. Refuse hosts without isolation.
 4. Call `LocalTransport::connect` with `Intent::Bind` for a clean device chosen by the user. Compare the full serial if supplied. Show the four presses only after verification. Firmware checks the physical input and grants one attempt. Four binary inputs have only 16 patterns. Concurrent pairing and the OS pairing method need physical evaluation before enabling user data.
 5. On success, retain the serial for reconnect. Use `refresh_state` for current permissions and `list_recordings` for one complete verified catalog. An empty catalog also requires an authenticated end event. Dropping the handle closes this link. No recording bytes are transferred or deleted. Keep Local out of Online startup, recovery and upload queues.
+
+## Read-only diagnosis
+
+Call `transport.inspect_protection(&policy, commands, expected_serial)` on a fresh
+encrypted connection. It accepts only legacy state 3 plus Local v1, no active
+owner, phase 3 and reason 1–4. The SDK checks the public factory chain and exact
+serial and rereads discovery before returning. No prompt or secure slot is used.
+A report cannot establish live possession of the factory private key, authorize
+a new claim or clear an old credential. Reject all-zero IDs and secrets on both
+the offer and stored-record paths. A damaged record must never appear absent.
 
 ## Trust and recovery
 
@@ -45,7 +55,10 @@ node tools/test-factory-cert.mjs /path/to/manufacturing
 
 ## Verification boundary
 
+The [Apple qualification host](local-apple.md) exercises the native callbacks
+without adding a shipping entry point.
+
 Run `cargo test -p bota-device-sdk-core --features local-mode --lib local_mode` and `cargo test -p bota-device-sdk-core --features local-mode --doc`.
 The [simulated peripheral](../../core/device-sdk-core/src/protocol/local_mode/workflow/tests/transport.rs) exercises the public adapter at MTU 23, lost confirmation, store reopen, a second installation and authenticated catalog delivery. It cannot establish board entropy, physical button behavior, OS storage durability or device-side denial of direct and legacy requests.
 
-Before exposing this in a shipping facade, qualify the board and factory profile, freeze wire assignments, connect native Bluetooth and protected storage through the existing host runtime, and exercise competing clients and interrupted commits on hardware. Keep secrets out of serialized bridge payloads. No production certificate, default command mapping or mobile ABI change is included.
+Before exposing this in a shipping facade, qualify the board and factory profile, freeze wire assignments, qualify native Bluetooth and protected storage on the intended OS, and exercise competing clients and interrupted commits on hardware. Keep secrets out of serialized bridge payloads. No production certificate, default command mapping or mobile ABI change is included.

@@ -13,13 +13,14 @@
     "Unified-upload retirement review (2026-11-22): command.rs removes only the unused BYO bounded-copy wrapper; remaining PacketFields shape, ownership and bounds checks are unchanged. protocol.rs removes the four unpublished BYO dispatches and their unsafe calls; remaining dispatch validation and unsafe boundaries are unchanged. packet.rs reserves the retired numeric slots without reassignment. Deleted BYO source dispositions remain historical; no active suppression or scan scope is added.",
     "Ordinary recipient profiles (2026-12-03). Compared v2_demo.rs with 315efb8b. Its five annotated operations, pointer lifetimes, PacketFields validation order and catalog bounds are unchanged. The existing bounded traversal now also checks optional manifest bytes before copying. Grants and manifests are capped at 670 and 692 bytes respectively, followed by exact profile validation in the shared codec. No new annotation or disposition.",
     "Wi-Fi no-Internet flag: protocol.rs adds only one bit to the existing device_flags output encoder. The input validation, packet ownership, unsafe operations and existing scan scope are unchanged.",
-    "Recipient-envelope test vector (2026-12-13): an updated community rule flags the RSA-2048 key in protocol/vectors/byo-recipient-envelopes/test_recipient_envelope.py. RSA-2048 OAEP-SHA256 is the specified customer recipient profile with a fixed 670/692-byte envelope layout (FIRMWARE_PROTOCOL.md), so the test key size is part of the protocol. Only a reasoned annotation was added; the test logic is unchanged."
+    "Recipient-envelope test vector (2026-12-13): an updated community rule flags the RSA-2048 key in protocol/vectors/byo-recipient-envelopes/test_recipient_envelope.py. RSA-2048 OAEP-SHA256 is the specified customer recipient profile with a fixed 670/692-byte envelope layout (FIRMWARE_PROTOCOL.md), so the test key size is part of the protocol. Only a reasoned annotation was added; the test logic is unchanged.",
+    "Local Apple host (#172). Removing only the feature-gated module declaration from FFI lib.rs reproduces the exact 081dd438 source. All existing pointer operations and 87 dispositions are unchanged. The new adapter has no unsafe blocks or scan exclusions."
   ],
   "original_source_revision": "dc51e35dd5f968ad2b2847d0a08742757cf9fdbb",
   "reviewed_files": {
     "bindings/device-sdk-ffi/src/command.rs": "cb78a4101c4168bfcd80d384a4f6855db90e1de1b6eda0441c859d3c43ff2bb5",
     "bindings/device-sdk-ffi/src/event.rs": "ef75367e23d5c50e3688a76b6e02b6b669a808eb194e47a7691aed56e14183e1",
-    "bindings/device-sdk-ffi/src/lib.rs": "03483156ac6c5d8a4f8403a950d94ae615c5edbd907cb40bb6212100d698a9d1",
+    "bindings/device-sdk-ffi/src/lib.rs": "7fe97219e6f8588b2b538aaa216c473a169e489f4f12fe2aa91dda56b60523fb",
     "bindings/device-sdk-ffi/src/output.rs": "937ec7839d7d3cee8627b7f2b4ddaf79d99e4598184a9645eadbef35ad8f5f46",
     "bindings/device-sdk-ffi/src/packet.rs": "8965c151066431ed3e5c5d2d7a1791a7aa711eee119c129ec8d4aed0e12b4ecb",
     "bindings/device-sdk-ffi/src/protocol.rs": "dcc2123dcec9a1dacf204f13a61ce446eb57f35b1243c37a7bba0d5c206f763f",

@@ -230,3 +230,31 @@ fn zero_filled_storage_or_offer_never_establishes_a_known_credential() {
             .is_err()
     );
 }
+
+#[test]
+fn zero_id_is_never_persisted_or_used_for_reconnect() {
+    let offer = offer();
+    let mut wire = vec![9; 12];
+    let body = [[0; 16].as_slice(), &seed("K_bind")].concat();
+    let encrypted = ChaCha20Poly1305::new((&*offer.key).into())
+        .encrypt(
+            (&[9; 12]).into(),
+            Payload {
+                msg: &body,
+                aad: &offer.t,
+            },
+        )
+        .unwrap();
+    wire.extend(encrypted);
+    assert!(
+        offer
+            .save_and_confirm(&wire, |_, _| panic!("invalid offer reached storage"))
+            .is_err()
+    );
+    assert!(
+        Reconnect::new(SN, [0; 16], Zeroizing::new(seed("K_bind")), |_| panic!(
+            "unexpected challenge"
+        ))
+        .is_err()
+    );
+}

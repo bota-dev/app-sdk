@@ -19,7 +19,7 @@ impl Reconnect {
         key: Zeroizing<[u8; 32]>,
         fill_random: impl FnOnce(&mut [u8]) -> Result<(), DeviceSdkError>,
     ) -> Result<Self, DeviceSdkError> {
-        check_binding_key(&key)?;
+        check_credential(&binding, &key)?;
         let mut nonce = [0; 16];
         fill_random(&mut nonce)?;
         if nonce == [0; 16] {
@@ -127,7 +127,8 @@ fn state_features(reply: &[u8]) -> Result<u16, DeviceSdkError> {
     if features & 3 != 3 {
         return Err(invalid());
     }
-    Ok(features)
+    // Ignore future bits. Only Local flags from authenticated GET_STATE apply.
+    Ok(features & 0x001f)
 }
 
 /// Authenticated control framing only. The caller owns operation permissions,
@@ -242,6 +243,14 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_flags_do_not_grant_capabilities_or_replace_mandatory_bits() {
+        assert_eq!(state_features(&[0, 1, 2, 2, 0, 0xe3, 0xff]).unwrap(), 3);
+        for missing in [0xfc, 0xfd, 0xfe] {
+            assert!(state_features(&[0, 1, 2, 2, 0, missing, 0xff]).is_err());
+        }
+    }
 
     #[test]
     fn nonce_encodes_the_full_direction_counter_without_truncation() {
