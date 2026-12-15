@@ -45,6 +45,8 @@
   },
   "localMode": {
     "manifest": "protocol/manifest/local-mode-v1.json",
+    "interopCandidate": "protocol/manifest/local-mode-v1-interop.json",
+    "testVectors": "protocol/vectors/local-mode-v1/vectors.json",
     "rustFeature": "local-mode",
     "enabledByDefault": false,
     "firmwareAdvertised": false,

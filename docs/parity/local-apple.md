@@ -27,12 +27,19 @@ The second uses the pinned issuer versions from a local checkout. It creates a
 temporary CA and test leaves, runs the Rust issuer tests, then drives the same
 Swift worker through a synthetic peripheral. It requires no platform credentials.
 
+## Inspect a protected device
+
+Use `.inspectProtection(expectedSerial:)` on its own connection. Read
+`snapshot.protection` and `snapshot.serial`. The worker needs no installation
+slot. Show revocation, erasure in progress, erasure failure or conflicting
+records as advisory states. A report never confirms a wipe or signs in a user.
+
 ## Integration
 
 1. Use a user-selected peripheral UUID and an approved local `LocalBoard` with
-   service, discovery and control UUIDs, exact SKU, pinned DER root, denied
-   public-key digests, trusted time and eleven distinct command bytes. The order
-   matches Rust `Commands`. Never accept configuration from an advertisement.
+   `ble: .rc1`, exact SKU, pinned DER root, denied public-key digests, trusted
+   time and `commands: LocalBoard.rc1Commands`. The worker rejects older
+   assignments that collide with Online AUTH. Never accept configuration from an advertisement.
 2. Call `CoreEngineActor.runLocal(peripheralID:board:request:prompt:)` inside the
    integration build with `.bind(expectedSerial:)`. The main-actor callback
    displays four short or long presses and returns promptly. Only the peripheral
@@ -57,7 +64,7 @@ write one record and verify the readback. A new container gets a new namespace.
 
 | Requirement | Automated check | Still needs hardware |
 | --- | --- | --- |
-| RC1 assignments | [Interop tests](../../scripts/local-mode-interop.test.mjs) check Local UUIDs, command order in the Rust peer and Apple worker, state bytes, certificate bounds and the first protected reply | Confirm the GATT layout on both boards and complete the remaining vectors |
+| RC1 assignments | [Interop tests](../../scripts/local-mode-interop.test.mjs) check Local UUIDs, command order in the Rust peer and Apple worker, state bytes, certificate bounds and the first protected reply | Replay the [vectors](../../protocol/vectors/local-mode-v1/README.md) on both boards and confirm the GATT layout |
 | Offline bind and restart | Swift worker with temporary Note and Pin identities, lost confirmation, new worker, second installation rejected | Factory readback, protected GATT and four physical presses on both boards |
 | Exclusive operation | Cancellation, competing clients, identity replacement and late callbacks in the Apple smoke suite | Service changes and interrupted writes on physical peripherals |
 | Durable installation scope | Real file lock and non-backup marker, simulated Keychain backend, concurrent CAS, failed write, missing marker | Signed app entitlements, locked phone, process death, uninstall and restore |

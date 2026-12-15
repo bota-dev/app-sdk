@@ -1,14 +1,14 @@
 import CryptoKit
 import Foundation
 
-// Test-only board. No production identifiers, identity roots or credentials.
+// Simulated RC1 board with synthetic identity and credentials.
 enum LocalBoardChecks {
     static func run(directory: String) async throws {
         let fixtures = URL(fileURLWithPath: directory, isDirectory: true)
         let root = try Data(contentsOf: fixtures.appendingPathComponent("root.der"))
         for (name, sku) in [("pin", "PIN-C-US"), ("note", "NOTE")] {
             let board = LocalBoard(
-                ble: .init(service: UUID().uuidString, discovery: UUID().uuidString, control: UUID().uuidString),
+                ble: .rc1,
                 sku: sku, root: root, deniedKeys: [], commands: [2, 3, 4, 5, 6, 7, 17, 18, 19, 48, 112],
                 trustedTime: { 1_800_000_000 }
             )
@@ -30,6 +30,15 @@ enum LocalBoardChecks {
                 let worker = LocalWorker(link: link, slots: slots, prompt: { try await peer.confirm($0) })
                 return try await worker.perform(board: board, request: request)
             }
+            // A protected device exposes only its public chain. Never open
+            // a credential store or prompt the user during this inspection.
+            await peer.setProtection(true)
+            let diagnosticLink = LocalBLELink(peripheralID: id, profile: board.ble, driver: peer)
+            let inspector = LocalWorker(link: diagnosticLink, slots: nil, prompt: { _ in throw BoardFailure.bind })
+            let report = try await inspector.perform(board: board, request: .inspectProtection(expectedSerial: nil))
+            guard report.serial == testSerial, report.protection == .inconsistent, report.entries.isEmpty,
+                  await peer.commands == [2] else { throw BoardFailure.protocolError }
+            await peer.setProtection(false)
             let reconnect = LocalRequest.reconnect(serial: testSerial)
             do {
                 _ = try await perform(home, .bind(expectedSerial: testSerial))
@@ -49,7 +58,7 @@ enum LocalBoardChecks {
                     throw BoardFailure.recovery
                 }
             }
-            print("PASS: \(sku) issuer, lost confirmation, foreign store refusal and authenticated reconnect")
+            print("PASS: \(sku) issuer, protected diagnostics, lost confirmation, foreign store refusal and authenticated reconnect")
         }
     }
 }
@@ -72,6 +81,8 @@ private actor BoardPeer: LocalBLEDriver {
     private var digest = Data()
     private var offer = Data()
     private var pressed = false
+    private var protectedState = false
+    func setProtection(_ value: Bool) { protectedState = value }
     private(set) var occupied = false
     private(set) var commands: [UInt8] = []
 
@@ -177,6 +188,10 @@ private actor BoardPeer: LocalBLEDriver {
     func discoverCharacteristics(peripheralID: String, serviceUUIDs: [String]) {}
     func disconnect(peripheralID: String) { connection = nil; stream.continuation.finish() }
     func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) throws -> Data {
+        if protectedState {
+            if characteristicUUID == discovery { return Data([1, 0, 3, 4, 3, 0]) }
+            if characteristicUUID == ProtocolIdentifiers.CHAR_PAIRING_STATE { return Data([3]) }
+        }
         let state: UInt8 = occupied ? 2 : 0
         if characteristicUUID == discovery { return Data([1, state, state, 0, 3, 0]) }
         switch characteristicUUID {

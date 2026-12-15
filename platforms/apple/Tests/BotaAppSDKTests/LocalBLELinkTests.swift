@@ -26,6 +26,11 @@ enum LocalBLEChecks {
             discovery: "B07A0005-0009-1000-8000-00805F9B34FB",
             control: "B07A0005-000A-1000-8000-00805F9B34FB"
         )
+        for legacy in ["0006", "0007", "0008"] {
+            let occupied = "B07A0005-" + legacy + "-1000-8000-00805F9B34FB"
+            try await reject { try LocalBLEProfile(service: board.service, discovery: occupied, control: board.control).validate() }
+            try await reject { try LocalBLEProfile(service: board.service, discovery: board.discovery, control: occupied).validate() }
+        }
         let id = UUID().uuidString
         let a = LocalBLETestDriver()
         let link = LocalBLELink(peripheralID: id, profile: board, driver: a)

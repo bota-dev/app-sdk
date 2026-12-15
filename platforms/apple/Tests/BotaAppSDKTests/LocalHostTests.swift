@@ -30,8 +30,8 @@ enum LocalHostChecks {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let board = LocalBoard(
-            ble: .init(service: UUID().uuidString, discovery: UUID().uuidString, control: UUID().uuidString),
-            sku: "NOTE", root: Data([0]), deniedKeys: [], commands: Array(2...12), trustedTime: { 1 }
+            ble: .rc1,
+            sku: "NOTE", root: Data([0]), deniedKeys: [], commands: LocalBoard.rc1Commands, trustedTime: { 1 }
         )
         let slots = try LocalSecureSlots(root: root, backend: UnusedKeychain())
         for intent in [LocalRequest.bind(expectedSerial: "SERIAL"), .list(serial: "SERIAL")] {

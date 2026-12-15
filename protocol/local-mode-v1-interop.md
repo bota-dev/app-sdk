@@ -127,8 +127,7 @@ The 500 ms poll interval and 30 s button window apply only to the live claim.
 The following reservations prevent overlap. **Do not enable a handler from
 a reservation.** Import, update and retirement require their own approved
 contracts. The host still supplies the operation IDs. Old draft operations
-08, 60 and 61 have no handler in this profile. Synthetic peers may exercise
-a configurable bit with a different value. Use 0010 for the reserved
+08, 60 and 61 have no handler in this profile. Use 0010 for the reserved
 retirement capability here. A marker bit must never enable a reset.
 
 | Codes | Reserved operations in order |
@@ -146,9 +145,10 @@ retirement capability here. A marker bit must never enable a reset.
   after verifying the same ownership, committed migration and readback.
 - In protection allow coarse status, serial and public factory chain over
   protected BLE, plus authorized recovery. Block claims and media on every
-  entry. The SDK's normal bind/reconnect stops at the state check. A separate
-  diagnostic UI and explicit all-zero ID rejection in the generic SDK remain
-  follow-ups.
+  entry. The SDK's normal bind/reconnect stops at the state check. Use the separate
+  `inspect_protection` operation for a stable reason (01–04) and serial. This
+  checks the certificate chain only. It does not prove live key possession.
+  A zero binding ID fails before saving, using or promoting the credential.
 - Compare four releases as one attempt. Persist completed mismatch count
   and cooldown across connection changes and reboot. After three failures
   return BUSY to a new Local claim for 60 seconds. With no reliable elapsed
@@ -157,5 +157,6 @@ retirement capability here. A marker bit must never enable a reset.
   Clear on a correct sequence or completed cooldown.
 - Verify the table with `node --test scripts/local-mode-*.test.mjs`.
   The [Apple checks](../docs/parity/local-apple.md) exercise a simulated
-  connection. The example session key and transcript hash are deterministic
-  test inputs only. Full cross-end vectors and hardware acceptance are pending.
+  connection. Follow the [RC1 replay instructions](vectors/local-mode-v1/README.md)
+  for complete bind, reconnect, catalog and failure exchanges. All keys and
+  certificates in the vectors are test fixtures. Physical acceptance is pending.
