@@ -526,7 +526,15 @@ jobs:
           if [[ "$SLACK_SDK_PRODUCTION_APPROVAL_ENABLED" == true ]]; then
             node tools/release/slack-sdk-release.mjs refresh
           fi
-          gh release upload "$RELEASE_TAG" target/apple-release/* target/react-native-release/* target/web-release/* --clobber
+          tools/release/attach-static-ios.sh required "$RELEASE_TAG" target/apple-release
+          apple_assets=()
+          for file in target/apple-release/*; do
+            case "${file##*/}" in
+              BotaAppSDK.xcframework.zip|BotaAppSDK.xcframework.zip.sha256) ;;
+              *) apple_assets+=("$file") ;;
+            esac
+          done
+          gh release upload "$RELEASE_TAG" "${apple_assets[@]}" target/react-native-release/* target/web-release/* --clobber
           gh release edit "$RELEASE_TAG" --draft=false --prerelease
           APPLE_BINARY=target/apple-release/BotaDeviceSDKCore.xcframework.zip
           curl --fail --location --retry 5 --retry-all-errors \
@@ -844,8 +852,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tools/release/attach-static-ios.sh legacy-ok "$RELEASE_TAG" target/recovered/apple-release
+          apple_assets=()
+          for file in target/recovered/apple-release/*; do
+            case "${file##*/}" in
+              BotaAppSDK.xcframework.zip|BotaAppSDK.xcframework.zip.sha256) ;;
+              *) apple_assets+=("$file") ;;
+            esac
+          done
           gh release upload "$RELEASE_TAG" \
-            target/recovered/apple-release/* \
+            "${apple_assets[@]}" \
             target/recovered/react-native-release/* \
             target/recovered/web-release/* \
             --clobber
