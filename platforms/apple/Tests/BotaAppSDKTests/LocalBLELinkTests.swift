@@ -22,7 +22,9 @@ enum LocalBLEChecks {
 
     static func run() async throws {
         let board = LocalBLEProfile(
-            service: UUID().uuidString, discovery: UUID().uuidString, control: UUID().uuidString
+            service: "B07A0005-0000-1000-8000-00805F9B34FB",
+            discovery: "B07A0005-0009-1000-8000-00805F9B34FB",
+            control: "B07A0005-000A-1000-8000-00805F9B34FB"
         )
         let id = UUID().uuidString
         let a = LocalBLETestDriver()
