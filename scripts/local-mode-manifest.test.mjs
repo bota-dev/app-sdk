@@ -34,6 +34,10 @@ test('Local retirement receipt is a gated experiment with a separate signing dom
   const source = read('core/device-sdk-core/src/protocol/local_mode/workflow/retirement.rs');
   assert.equal(localMode.retirement.firmwareQualified, false);
   assert.equal(profile.commandAssignments, 'host-supplied');
+  const candidate = JSON.parse(read(localMode.interopCandidate));
+  assert.equal(profile.capability, candidate.flags.verifiedRetirement);
+  assert.equal(profile.submit, candidate.reservations.retirement_submit);
+  assert.equal(profile.query, candidate.reservations.retirement_query);
   assert.equal(profile.status, 'experimental-board-approval-required');
   assert.notEqual(profile.commitmentDomain, profile.resultDomain);
   assert.equal(profile.commitmentDomain, source.match(/OPERATION_DOMAIN: .* = b"([^"]+)"/)?.[1]);

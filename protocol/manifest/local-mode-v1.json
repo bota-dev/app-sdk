@@ -13,7 +13,9 @@
   "retirement": {
     "status": "experimental-board-approval-required",
     "commandAssignments": "host-supplied",
-    "capability": "additional-host-supplied-single-bit",
+    "capability": 16,
+    "submit": 84,
+    "query": 85,
     "actions": { "revokeOnly": 1, "factoryReset": 2 },
     "verifiedOutcomes": { "protected": 1, "erased": 2 },
     "authenticatedSubmitBody": ["action:u8", "bindingId:16", "operationId:16", "challenge:16"],
