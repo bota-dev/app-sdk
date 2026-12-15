@@ -43,6 +43,14 @@
     "firmwareAdvertised": false,
     "status": "contract_only"
   },
+  "localMode": {
+    "manifest": "protocol/manifest/local-mode-v1.json",
+    "rustFeature": "local-mode",
+    "enabledByDefault": false,
+    "firmwareAdvertised": false,
+    "publishedFacades": [],
+    "status": "experimental"
+  },
   "platformFacades": {
     "apple": {
       "implementationStatus": "automated_verified",

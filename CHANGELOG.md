@@ -23,6 +23,11 @@ tracked separately.
 
 ## Unreleased
 
+- The opt-in Rust [Local Mode adapter](docs/parity/local-mode.md#factory-identity-acceptance)
+  verifies FactoryCert profile 2 for offline binding. Set the trusted signing
+  purpose to `DEVICE_IDENTITY_SIGNING_OID`. Client-auth-only and mixed-use
+  certificates fail before the physical confirmation prompt.
+
 - The generated React Native runtime adds purpose-specific Online factory
   signatures and a separate receipt-checked certificate write. Both require
   a secure BLE port and the [new firmware profile](FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased).

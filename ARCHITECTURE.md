@@ -1,5 +1,13 @@
 # Architecture
 
+The optional Rust [Local Mode adapter](core/device-sdk-core/src/protocol/local_mode/mod.rs)
+binds one installation offline, recovers uncertain confirmation and reads an
+authenticated recording catalog. A native host supplies the exclusive GATT
+link, OS randomness, prompts and atomic secure storage. See the
+[host contract](docs/parity/local-mode.md). The `local-mode` feature defaults
+off. Shipping facades have no Local entry point. Online provisioning and
+upload authorization remain independent.
+
 The unpublished [Online factory proof](FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased)
 uses the existing generated React Native control queue. Rust owns challenge
 framing, P1363 validation and receipt matching. The host owns connection

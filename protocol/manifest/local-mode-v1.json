@@ -1,0 +1,13 @@
+{
+  "protocolVersion": 1,
+  "status": "gated-prototype",
+  "commandAssignments": "host-supplied",
+  "byteOrder": "little_endian",
+  "headerFields": ["version:u8", "kind:u8", "sequence:u64", "bodyLength:u32"],
+  "headerBytes": 14,
+  "tagBytes": 16,
+  "maximumBodyBytes": 4096,
+  "successStatus": 0,
+  "bindPollPendingStatus": 17,
+  "bindOfferBytes": 76
+}
