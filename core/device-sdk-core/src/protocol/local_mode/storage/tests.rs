@@ -160,3 +160,92 @@ fn explicit_retry_requires_a_fresh_offer_and_the_exact_pending_predecessor() {
             .is_err()
     );
 }
+
+#[test]
+fn retiring_or_revoked_records_cannot_authenticate_promote_or_be_replaced() {
+    let mut store = InstallationStore::new(Slots::default());
+    store.insert_pending(SN, LEAF, ID, &key()).unwrap();
+    store.promote(SN, LEAF, ID).unwrap();
+    let mut original = store.host.entries.values().next().unwrap().clone();
+    // Simulate restarting with a durable revoke-only tombstone. Its last
+    // bytes identify retired material and must never become a key again.
+    original[1] = PROTECTED;
+    original.extend_from_slice(&[8; 16]);
+    original[KEY].copy_from_slice(&Sha256::digest(key()));
+    *store.host.entries.values_mut().next().unwrap() = original;
+    let err = store.load(SN, LEAF).err().expect("retired");
+    assert_eq!(err.code, ErrorCode::ProtocolRejected);
+    assert!(store.promote(SN, LEAF, ID).is_err());
+    assert!(store.insert_pending(SN, LEAF, [2; 16], &key()).is_err());
+}
+
+#[test]
+fn reset_matches_exact_committed_slot_and_leaves_other_installation_data_untouched() {
+    let reset = RetirementAction::FactoryReset;
+    let mut store = InstallationStore::new(Slots::default());
+    let old_media = vec![4, 2];
+    let name = "independently imported media";
+    store.host.entries.insert(name.into(), old_media.clone());
+    store.insert_pending(SN, LEAF, ID, &key()).unwrap();
+    assert!(
+        store
+            .begin_retirement(SN, LEAF, ID, reset, [7; 16])
+            .is_err()
+    );
+    store.promote(SN, LEAF, ID).unwrap();
+    for (leaf, binding, op) in [
+        (LEAF, ID, [0; 16]),
+        ([1; 32], ID, [7; 16]),
+        (LEAF, [1; 16], [7; 16]),
+    ] {
+        assert!(
+            store
+                .begin_retirement(SN, leaf, binding, reset, op)
+                .is_err()
+        );
+    }
+    let pending = store
+        .begin_retirement(SN, LEAF, ID, reset, [7; 16])
+        .unwrap();
+    assert!(store.load(SN, LEAF).is_err());
+    assert!(store.promote(SN, LEAF, ID).is_err());
+    assert!(
+        store
+            .begin_retirement(SN, LEAF, ID, reset, [8; 16])
+            .is_err()
+    );
+    let mut store = InstallationStore::new(store.host);
+    let duplicate = store.pending_retirement(SN, LEAF).unwrap();
+    store.finish_retirement(pending).unwrap();
+    assert!(store.load(SN, LEAF).unwrap().is_none());
+    let other_key = Sha256::digest(b"new synthetic key").into();
+    let other_id = [3; 16];
+    assert!(store.insert_pending(SN, LEAF, ID, &other_key).is_err());
+    assert!(store.insert_pending(SN, LEAF, other_id, &key()).is_err());
+    store
+        .insert_pending(SN, LEAF, other_id, &other_key)
+        .unwrap();
+    store.promote(SN, LEAF, other_id).unwrap();
+    assert!(store.finish_retirement(duplicate).is_err());
+    assert_eq!(store.load(SN, LEAF).unwrap().unwrap().binding_id, other_id);
+    assert_eq!(store.host.entries[name], old_media);
+}
+
+#[test]
+fn stale_retirement_ack_cannot_replace_a_changed_pending_operation() {
+    let mut store = InstallationStore::new(Slots::default());
+    store.insert_pending(SN, LEAF, ID, &key()).unwrap();
+    store.promote(SN, LEAF, ID).unwrap();
+    let pending = store
+        .begin_retirement(SN, LEAF, ID, RetirementAction::FactoryReset, [7; 16])
+        .unwrap();
+    let mut replacement = pending.old.to_vec();
+    replacement[SIZE] = 1;
+    store.host.race = Some(replacement);
+    assert!(store.finish_retirement(pending).is_err());
+    assert!(store.load(SN, LEAF).is_err());
+    assert_eq!(
+        store.pending_retirement(SN, LEAF).unwrap().operation()[0],
+        1
+    );
+}

@@ -6,7 +6,10 @@ enum LocalBoardChecks {
     static func run(directory: String) async throws {
         let fixtures = URL(fileURLWithPath: directory, isDirectory: true)
         let root = try Data(contentsOf: fixtures.appendingPathComponent("root.der"))
-        for (name, sku) in [("pin", "PIN-C-US"), ("note", "NOTE")] {
+        let profiles = [("pin", "PIN-C-US"), ("note", "NOTE")]
+        for (name, sku, action) in profiles.flatMap({ name, sku in
+            [UInt8(1), 2].map { (name, sku, $0) }
+        }) {
             let board = LocalBoard(
                 ble: .init(service: UUID().uuidString, discovery: UUID().uuidString, control: UUID().uuidString),
                 sku: sku, root: root, deniedKeys: [], commands: [2, 3, 4, 5, 6, 7, 17, 18, 19, 48, 112],
@@ -16,18 +19,20 @@ enum LocalBoardChecks {
             let peer = try BoardPeer(leaf: leaf)
             let keychain = TestSlotKeychain()
             let id = UUID().uuidString
-            let home = fixtures.appendingPathComponent(name + "-owner")
-            let other = fixtures.appendingPathComponent(name + "-other")
-            func phase() throws -> UInt8? {
+            let home = fixtures.appendingPathComponent("\(name)-\(action)-owner")
+            let other = fixtures.appendingPathComponent("\(name)-\(action)-other")
+            func record() throws -> Data {
                 let slot = hash(transcript("store")).base64EncodedString()
                     .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").dropLast()
                 let slots = try LocalSecureSlots(root: home, backend: keychain)
-                return try slots.read("local." + slot)?[1]
+                guard let bytes = try slots.read("local." + slot) else { throw BoardFailure.recovery }
+                return bytes
             }
-            func perform(_ install: URL, _ request: LocalRequest) async throws -> LocalSnapshot {
+            func perform(_ install: URL, _ request: LocalRequest, on device: BoardPeer? = nil) async throws -> LocalSnapshot {
+                let radio = device ?? peer
                 let slots = try LocalSecureSlots(root: install, backend: keychain)
-                let link = LocalBLELink(peripheralID: id, profile: board.ble, driver: peer)
-                let worker = LocalWorker(link: link, slots: slots, prompt: { try await peer.confirm($0) })
+                let link = LocalBLELink(peripheralID: id, profile: board.ble, driver: radio)
+                let worker = LocalWorker(link: link, slots: slots, prompt: { try await radio.confirm($0) })
                 return try await worker.perform(board: board, request: request)
             }
             let reconnect = LocalRequest.reconnect(serial: testSerial)
@@ -35,7 +40,7 @@ enum LocalBoardChecks {
                 _ = try await perform(home, .bind(expectedSerial: testSerial))
                 throw BoardFailure.lostReply
             } catch LocalHostError.rejected {}
-            guard await peer.commands == [2, 3, 4, 5, 6], await peer.occupied, try phase() == 0 else {
+            guard await peer.commands == [2, 3, 4, 5, 6], await peer.occupied, try record()[1] == 0 else {
                 throw BoardFailure.bind
             }
             do {
@@ -45,11 +50,82 @@ enum LocalBoardChecks {
             guard await peer.commands == [2] else { throw BoardFailure.foreign }
             for _ in 0..<2 {
                 let result = try await perform(home, reconnect)
-                guard result.serial == testSerial, await peer.commands == [2, 17, 18, 19], try phase() == 1 else {
+                guard result.serial == testSerial, await peer.commands == [2, 17, 18, 19], try record()[1] == 1 else {
                     throw BoardFailure.recovery
                 }
             }
             print("PASS: \(sku) issuer, lost confirmation, foreign store refusal and authenticated reconnect")
+
+            let ops = LocalRetirementCommands(submit: 0x54, query: 0x55, capability: 4)
+            let submit: LocalRequest = action == 2 ? .confirmedReset(serial: testSerial, commands: ops)
+                : .confirmedRevoke(serial: testSerial, commands: ops)
+            let recover = LocalRequest.recoverRetirement(serial: testSerial, commands: ops)
+            func reject(_ request: LocalRequest, _ expected: [UInt8]) async throws {
+                do {
+                    _ = try await perform(home, request)
+                    throw BoardFailure.recovery
+                } catch LocalHostError.rejected {}
+                guard await peer.commands == expected else { throw BoardFailure.recovery }
+            }
+            let original = try record()
+            try await reject(submit, [2, 17, 18, 19, 19, 0x54])
+            let pending = try record()
+            guard original.count == 82, pending.count == 98, pending[1] == action + 1,
+                  pending[2..<82] == original[2..<82] else { throw BoardFailure.recovery }
+            // The same factory identity may advertise "clean" after a reboot.
+            // Even this must not retire an unresolved owner or bypass revoke-only.
+            let rebooted = try BoardPeer(leaf: leaf)
+            func attemptClaim() async throws {
+                do {
+                    _ = try await perform(home, .bind(expectedSerial: testSerial), on: rebooted)
+                    throw BoardFailure.bind
+                } catch LocalHostError.rejected {} // This peer drops all bind-confirm replies.
+            }
+            try await attemptClaim()
+            guard await rebooted.commands == [2], try record() == pending else { throw BoardFailure.recovery }
+            // Stale discovery still claims ownership. The journal must block
+            // both normal use and another destructive submission before auth.
+            try await reject(.list(serial: testSerial), [2])
+            try await reject(submit, [2])
+            try await reject(recover, [2, 0x55]) // Correct signer but stale challenge.
+            guard try record() == pending else { throw BoardFailure.recovery }
+            for _ in 0..<2 {
+                let result = try await perform(home, recover)
+                switch (action, result.retirement) {
+                case (1, .protected), (2, .erased): break
+                default: throw BoardFailure.recovery
+                }
+                let terminal = try record()
+                guard result.serial == testSerial, await peer.commands == [2, 0x55],
+                      terminal.count == 98, terminal[1] == action + 3,
+                      terminal[2..<50] == original[2..<50],
+                      terminal[50..<82] == hash(original[50..<82]),
+                      terminal.suffix(16) == pending.suffix(16) else { throw BoardFailure.recovery }
+            }
+            try await reject(reconnect, [2])
+            try await reject(.list(serial: testSerial), [2])
+            guard await peer.submissions == 1 else { throw BoardFailure.recovery }
+            let retired = try record()
+            try await attemptClaim()
+            if action == 1 {
+                guard await rebooted.commands == [2], try record() == retired else { throw BoardFailure.recovery }
+            } else {
+                guard await rebooted.commands == [2, 3, 4, 5, 6], await rebooted.occupied else {
+                    throw BoardFailure.bind
+                }
+                _ = try await perform(home, reconnect, on: rebooted)
+                let fresh = try record()
+                guard fresh.count == 82, fresh[1] == 1, fresh[2..<34] == original[2..<34],
+                      fresh[34..<50] != original[34..<50], fresh[50..<82] != original[50..<82]
+                else { throw BoardFailure.recovery }
+                do {
+                    _ = try await perform(home, recover, on: rebooted)
+                    throw BoardFailure.recovery
+                } catch LocalHostError.rejected {}
+                guard await rebooted.commands == [2], try record() == fresh else { throw BoardFailure.recovery }
+                print("PASS: \(sku) new simulated four-press confirmation and new binding after verified reset")
+            }
+            print("PASS: \(sku) retirement action \(action), lost reply, challenge check and signed recovery")
         }
     }
 }
@@ -62,7 +138,7 @@ private actor BoardPeer: LocalBLEDriver {
     private let leaf: Data
     private let signing: P256.Signing.PrivateKey
     private let agreement = P256.KeyAgreement.PrivateKey()
-    private let key = SymmetricKey(size: .bits256)
+    private var key = SymmetricKey(size: .bits256)
     private let binding = random16()
     private var connection: String?
     private var discovery = ""
@@ -72,6 +148,11 @@ private actor BoardPeer: LocalBLEDriver {
     private var digest = Data()
     private var offer = Data()
     private var pressed = false
+    private var sequence: UInt8 = 0
+    private var journal: (action: UInt8, commitment: Data)?
+    private var lastChallenge = Data()
+    private var replay = true
+    private(set) var submissions = 0
     private(set) var occupied = false
     private(set) var commands: [UInt8] = []
 
@@ -97,6 +178,10 @@ private actor BoardPeer: LocalBLEDriver {
             sharedInfo: Data("bota/local/offer/v1".utf8), outputByteCount: 32)
         offer = try ChaChaPoly.seal(binding + key.withUnsafeBytes { Data($0) },
                                    using: wrap, authenticating: digest).combined
+        return try sign(message)
+    }
+
+    private func sign(_ message: Data) throws -> Data {
         // CryptoKit may choose either S. Request a fresh randomized signature
         // until it is unequivocally in the lower half of the P-256 order.
         for _ in 0..<64 {
@@ -124,6 +209,19 @@ private actor BoardPeer: LocalBLEDriver {
         return header + box.ciphertext + box.tag
     }
 
+    private func open(_ request: Data, op: UInt8, length: UInt8) throws -> Data {
+        let header = Data([1, op, sequence]) + Data(count: 7) + Data([length, 0, 0, 0])
+        guard request.prefix(14) == header, request.count == 30 + Int(length) else {
+            throw BoardFailure.protocolError
+        }
+        var nonce = Data(count: 12)
+        nonce[4] = sequence
+        let box = try ChaChaPoly.SealedBox(combined: nonce + request.dropFirst(14))
+        let body = try ChaChaPoly.open(box, using: trafficKey("c2d"), authenticating: digest + header)
+        sequence += 1
+        return body
+    }
+
     private func reply(_ request: Data) throws -> Data? {
         let op = request[0] == 1 ? request[1] : request[0]
         commands.append(op)
@@ -131,7 +229,7 @@ private actor BoardPeer: LocalBLEDriver {
         let ok = Data([op, 0])
         switch op {
         case 2: return ok + Data([1]) + le16(leaf.count) + leaf
-        case 3 where !occupied && body.first == 1:
+        case 3 where !occupied && journal == nil && body.first == 1:
             commitment = Data(body.dropFirst())
             challenge = random16() + agreement.publicKey.x963Representation.dropFirst()
             return ok + challenge
@@ -146,14 +244,34 @@ private actor BoardPeer: LocalBLEDriver {
             digest = hash(transcript("auth") + body + nonce)
             return ok + nonce + mac("device")
         case 18 where body == mac("client"):
+            sequence = 0
             return try seal(op, 0, Data([0, 2]) + binding)
         case 19:
-            let header = Data([1, op]) + Data(count: 12)
-            guard request.prefix(14) == header else { throw BoardFailure.recovery }
-            let box = try ChaChaPoly.SealedBox(combined: Data(count: 12) + request.dropFirst(14))
-            let payload = try ChaChaPoly.open(box, using: trafficKey("c2d"), authenticating: digest + header)
-            guard payload.isEmpty else { throw BoardFailure.recovery }
-            return try seal(op, 1, Data([0, 1, 2, 2, 0, 3, 0]))
+            _ = try open(request, op: op, length: 0)
+            return try seal(op, sequence, Data([0, 1, 2, 2, 0, 7, 0]))
+        case 0x54:
+            submissions += 1
+            guard occupied, sequence == 2, journal == nil else { throw BoardFailure.protocolError }
+            let payload = try open(request, op: op, length: 49)
+            let action = payload[0]
+            guard (1...2).contains(action), payload[1..<17] == binding else { throw BoardFailure.protocolError }
+            let operation = payload[17..<33]
+            lastChallenge = Data(payload.suffix(16))
+            let context = transcript("retirement") + hash(leaf) + binding + operation + Data([action])
+            journal = (action, hash(context))
+            occupied = false
+            key = SymmetricKey(size: .bits256)
+            return nil // Terminal on device. Lose the reply before the host can verify it.
+        case 0x55:
+            guard let journal, body.count == 48, body.prefix(32) == journal.commitment,
+                  body.suffix(16) != lastChallenge else { throw BoardFailure.protocolError }
+            let challenge = replay ? lastChallenge : Data(body.suffix(16))
+            lastChallenge = Data(body.suffix(16))
+            replay = false
+            let outcome = journal.action
+            let message = Data("bota/local/retirement-result/v1".utf8) + journal.commitment
+                + Data([op, journal.action, outcome]) + challenge
+            return try ok + Data([outcome]) + sign(message)
         default: throw BoardFailure.protocolError
         }
     }
@@ -177,8 +295,9 @@ private actor BoardPeer: LocalBLEDriver {
     func discoverCharacteristics(peripheralID: String, serviceUUIDs: [String]) {}
     func disconnect(peripheralID: String) { connection = nil; stream.continuation.finish() }
     func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) throws -> Data {
-        let state: UInt8 = occupied ? 2 : 0
-        if characteristicUUID == discovery { return Data([1, state, state, 0, 3, 0]) }
+        // Deliberately simulate cached discovery after retirement.
+        let state: UInt8 = occupied || journal != nil ? 2 : 0
+        if characteristicUUID == discovery { return Data([1, state, state, 0, 7, 0]) }
         switch characteristicUUID {
         case ProtocolIdentifiers.CHAR_PAIRING_STATE: return Data([state])
         case ProtocolIdentifiers.CHAR_LINK_SECURITY: return Data([1, 1, 16, 0])

@@ -22,11 +22,33 @@ struct LocalBoard: Sendable {
     }
 }
 
+struct LocalRetirementCommands: Sendable {
+    let submit: UInt8
+    let query: UInt8
+    let capability: UInt16
+}
+
+enum LocalRetirementStatus: UInt8, Sendable {
+    case protected = 1
+    case erased = 2
+}
+
 enum LocalRequest: Sendable {
     case bind(expectedSerial: String?)
     case reconnect(serial: String)
     case retryPending(serial: String)
     case list(serial: String)
+    // Only after transfers have settled and the user explicitly confirms.
+    case confirmedRevoke(serial: String, commands: LocalRetirementCommands)
+    case confirmedReset(serial: String, commands: LocalRetirementCommands)
+    case recoverRetirement(serial: String, commands: LocalRetirementCommands)
+
+    var retirement: LocalRetirementCommands? {
+        switch self {
+        case .confirmedRevoke(_, let ops), .confirmedReset(_, let ops), .recoverRetirement(_, let ops): ops
+        case .bind, .reconnect, .retryPending, .list: nil
+        }
+    }
 
     var arguments: (UInt8, String?) {
         switch self {
@@ -34,6 +56,9 @@ enum LocalRequest: Sendable {
         case .reconnect(let serial): (2, serial)
         case .retryPending(let serial): (3, serial)
         case .list(let serial): (4, serial)
+        case .confirmedRevoke(let serial, _): (5, serial)
+        case .confirmedReset(let serial, _): (6, serial)
+        case .recoverRetirement(let serial, _): (7, serial)
         }
     }
 }
@@ -45,6 +70,7 @@ struct LocalSnapshot: Sendable {
     }
     let serial: String
     let entries: [Entry]
+    let retirement: LocalRetirementStatus?
 }
 
 enum LocalHostError: Error { case invalidProfile, invalidResult, timeout, rejected(UInt32) }
@@ -87,6 +113,7 @@ final class LocalWorker: @unchecked Sendable {
     private var claimed = false
     fileprivate private(set) var profileInputs: [Data] = []
     private var serial: String?
+    private var statusResult: LocalRetirementStatus?
     private var entries: [LocalSnapshot.Entry] = []
     private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000 }
     private var stopped: Bool { lock.withLock { cancelled } }
@@ -120,6 +147,12 @@ final class LocalWorker: @unchecked Sendable {
         if let target, target.isEmpty || target.utf8.count > 255 || target.utf8.contains(0) {
             throw LocalHostError.invalidProfile
         }
+        let ops = request.retirement
+        if let ops {
+            guard ops.capability > 3, ops.capability.nonzeroBitCount == 1, ops.submit != ops.query,
+                  [ops.submit, ops.query].allSatisfy({ $0 > 1 && !board.commands.contains($0) })
+            else { throw LocalHostError.invalidProfile }
+        }
         let size = try blocking(until: Self.now() + 60_000) { [link] in try await link.open() }
         guard (20...512).contains(size) else { throw LocalHostError.invalidProfile }
         let now = try board.trustedTime()
@@ -130,12 +163,14 @@ final class LocalWorker: @unchecked Sendable {
         var call = LMCall(
             context: Unmanaged.passUnretained(self).toOpaque(),
             now: { _ in LocalWorker.now() }, io: localIO, slot: localSlot, profile: localProfile,
-            trusted_time: now, limit: UInt16(size), intent: intent
+            trusted_time: now, limit: UInt16(size), intent: intent,
+            submit: ops?.submit ?? 0, query: ops?.query ?? 0, capability: ops?.capability ?? 0
         )
-        let status = bota_local_qualify(&call)
+        let status = bota_local_qualify_retirement(&call)
         guard status == 0 else { throw LocalHostError.rejected(status) }
         guard let serial, !stopped else { throw LocalHostError.invalidResult }
-        return LocalSnapshot(serial: serial, entries: entries)
+        guard (ops != nil) == (statusResult != nil) else { throw LocalHostError.invalidResult }
+        return LocalSnapshot(serial: serial, entries: entries, retirement: statusResult)
     }
 
     private func blocking<T: Sendable>(
@@ -201,6 +236,10 @@ final class LocalWorker: @unchecked Sendable {
             guard serial == nil, let value = String(data: input, encoding: .utf8), !value.isEmpty
             else { return -1 }
             serial = value
+        case 15:
+            guard input.count == 1, statusResult == nil, let result = LocalRetirementStatus(rawValue: input[0])
+            else { return -1 }
+            statusResult = result
         default: return -1
         }
         return 0

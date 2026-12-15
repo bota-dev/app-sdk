@@ -47,6 +47,9 @@ pub struct NativeCall {
     pub trusted_time: u64,
     pub limit: u16,
     pub intent: u8,
+    pub submit: u8,
+    pub query: u8,
+    pub capability: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -143,7 +146,7 @@ impl Gatt for Port<'_> {
 }
 impl SecureSlots for Port<'_> {
     fn read(&mut self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        let mut out = Zeroizing::new(vec![0; 82]);
+        let mut out = Zeroizing::new(vec![0; 98]);
         let empty = Bytes::from(&[][..]);
         match (self.slot)(
             self.call.context,
@@ -154,7 +157,10 @@ impl SecureSlots for Port<'_> {
             out.len(),
         ) {
             -2 => Ok(None),
-            82 => Ok(Some(out)),
+            n @ (82 | 98) => {
+                out.truncate(n as usize);
+                Ok(Some(out))
+            }
             _ => Err(fail()),
         }
     }
@@ -250,6 +256,45 @@ fn drive(c: &NativeCall) -> Result<()> {
         expected_sku: sku,
         signing_purpose: DEVICE_IDENTITY_SIGNING_OID,
     };
+    // Reject an unconfigured command profile even before authenticating
+    // or promoting a pending slot. The core rechecks it against live state.
+    if matches!(c.intent, 5..=7)
+        && (!c.capability.is_power_of_two()
+            || c.capability & 3 != 0
+            || c.submit == c.query
+            || [c.submit, c.query]
+                .iter()
+                .any(|id| *id < 2 || ids.contains(id)))
+    {
+        return Err(invalid());
+    }
+    let mut store = InstallationStore::new(port);
+    let mut transport = LocalTransport::new(port);
+    if matches!(c.intent, 5..=7) {
+        let ops = RetirementCommands {
+            submit: c.submit,
+            query: c.query,
+            capability: c.capability,
+        };
+        let status = if c.intent == 7 {
+            transport.recover_retirement(&mut store, &policy, commands, ops, serial)?
+        } else {
+            let action = if c.intent == 5 {
+                RetirementAction::RevokeOnly
+            } else {
+                RetirementAction::FactoryReset
+            };
+            let owner =
+                transport.connect(&mut store, &policy, commands, Intent::Reconnect { serial })?;
+            owner.retire(&mut store, ops, action)?
+        };
+        let code = match status {
+            RetirementStatus::Protected => 1,
+            RetirementStatus::Erased => 2,
+        };
+        port.notify(15, 0, &[code])?;
+        return port.notify(14, 0, serial.as_bytes());
+    }
     let intent = match c.intent {
         1 => Intent::Bind {
             expected_serial: (!serial.is_empty()).then_some(serial),
@@ -258,8 +303,6 @@ fn drive(c: &NativeCall) -> Result<()> {
         3 => Intent::RetryPendingBind { serial },
         _ => return Err(invalid()),
     };
-    let mut store = InstallationStore::new(port);
-    let mut transport = LocalTransport::new(port);
     let mut owner = transport.connect(&mut store, &policy, commands, intent)?;
     if c.intent == 4 {
         let catalog = owner.list_recordings()?;
@@ -278,7 +321,7 @@ fn drive(c: &NativeCall) -> Result<()> {
 /// adapter. No call may share its connection or context with another call.
 // SAFETY: this private, feature-gated symbol has one definition per build.
 // Its matching C header requires synchronous callbacks and a live call record.
-#[unsafe(export_name = "bota_local_qualify")]
+#[unsafe(export_name = "bota_local_qualify_retirement")]
 pub extern "C" fn run(input: Option<&NativeCall>) -> u32 {
     let Some(input) = input else {
         return error_code(ErrorCode::InvalidInput);

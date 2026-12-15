@@ -27,3 +27,17 @@ test('Local v1 stays opt-in and matches the Rust control frames and polling stat
   assert.equal(profile.bindPollPendingStatus, Number(workflow.match(/reply != \[op, (0x[\da-f]+|\d+)\]/i)?.[1]));
   assert.equal(profile.bindOfferBytes + 2, Number(workflow.match(/self\.raw\(&\[op\], (\d+), read_end\)/)?.[1]));
 });
+
+test('Local retirement receipt is a gated experiment with a separate signing domain', () => {
+  const { localMode } = JSON.parse(read('protocol/compatibility/firmware-compatibility.json'));
+  const profile = JSON.parse(read(localMode.manifest)).retirement;
+  const source = read('core/device-sdk-core/src/protocol/local_mode/workflow/retirement.rs');
+  assert.equal(localMode.retirement.firmwareQualified, false);
+  assert.equal(profile.commandAssignments, 'host-supplied');
+  assert.equal(profile.status, 'experimental-board-approval-required');
+  assert.notEqual(profile.commitmentDomain, profile.resultDomain);
+  assert.equal(profile.commitmentDomain, source.match(/OPERATION_DOMAIN: .* = b"([^"]+)"/)?.[1]);
+  assert.equal(profile.resultDomain, source.match(/RESULT_DOMAIN: .* = b"([^"]+)"/)?.[1]);
+  assert.equal(profile.resultBytes, Number(source.match(/RESULT_BYTES: usize = (\d+);/)?.[1]));
+  assert.equal(profile.resultBytes, 3 + 64);
+});

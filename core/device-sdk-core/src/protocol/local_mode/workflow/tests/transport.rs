@@ -7,6 +7,8 @@ use crate::protocol::{
 };
 use std::collections::VecDeque;
 
+pub(super) mod retirement;
+
 struct Slots<'a>(&'a mut Option<Zeroizing<Vec<u8>>>);
 impl SecureSlots for Slots<'_> {
     fn read(&mut self, _: &str) -> Result<Option<Zeroizing<Vec<u8>>>, DeviceSdkError> {

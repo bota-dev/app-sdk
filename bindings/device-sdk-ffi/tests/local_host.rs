@@ -59,6 +59,9 @@ fn unqualified_configuration_never_enables_io_and_bad_security_retires() {
         trusted_time: 1,
         limit: 20,
         intent: 2,
+        submit: 0,
+        query: 0,
+        capability: 0,
     };
     let reject = |request: &NativeCall| assert_ne!(run(Some(request)), 0);
     reject(&request);
@@ -72,6 +75,11 @@ fn unqualified_configuration_never_enables_io_and_bad_security_retires() {
     reject(&request);
     assert_eq!(LOG.load(Ordering::Relaxed), 0);
     request.trusted_time = 1;
+    request.intent = 7;
+    PROFILE.store(4, Ordering::Relaxed);
+    reject(&request);
+    assert_eq!(LOG.load(Ordering::Relaxed), 0);
+    request.intent = 2;
     reject(&request);
     assert_eq!(LOG.load(Ordering::Relaxed), 1 | 1 << 12);
 }

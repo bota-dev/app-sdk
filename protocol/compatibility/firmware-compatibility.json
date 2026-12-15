@@ -46,6 +46,7 @@
   "localMode": {
     "manifest": "protocol/manifest/local-mode-v1.json",
     "rustFeature": "local-mode",
+    "retirement": { "status": "experimental", "firmwareQualified": false },
     "enabledByDefault": false,
     "firmwareAdvertised": false,
     "qualificationHosts": ["apple-local"],
