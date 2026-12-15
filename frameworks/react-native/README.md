@@ -7,6 +7,42 @@ OS ports. Canonical artifacts, exact main CI, protected publication and public
 consumer checks are required. See the [candidate preflight](../../release/evidence/2.0.0-beta.23-preflight.md).
 Device acceptance and application delivery remain separate.
 
+## Online binding and certificate storage (unreleased)
+
+The generated JavaScript runtime requires a secure BLE port and matching
+[AUTH characteristics](../../FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased).
+Use the current connection object returned by the manager. A previously
+connected object, even for the same serial, is rejected.
+
+```ts
+const signature = await devices.signFactoryChallenge(device, {
+  purpose: 'bind',
+  challenge: serverChallengeHex,
+})
+```
+
+Submit the 128 lowercase hexadecimal signature characters with the original
+64-character challenge to the authenticated backend. Use `purpose: 'recover'`
+only for a new certificate recovery challenge on an existing binding. The
+server verifies the signature.
+
+After device token installation and binding confirmation, verify the current
+BLE peer and pinned public key before calling
+`devices.writeDeviceCertificateWithReceipt(device, certPem, privkeyPem)`.
+Keep both fields in memory, omit them from logs and discard them after the
+attempt. If the link or storage acknowledgement fails, request recovery
+through the server. Never retry with `deliverCert`. A matching receipt confirms
+staging only. The new connection still needs a server trial and confirmation.
+
+The host allows 30 seconds for serial verification and a separate 30 seconds
+for the complete proof after pairing. Certificate preflight and the final
+receipt each have an eight-second window. All credential writes share a
+120-second deadline. Each trimmed field is limited to 2,046 UTF-8 bytes.
+At MTU 23, the combined size including both line feeds cannot exceed 4,080
+bytes. A timed-out request cancels the port operation and waits for it to
+settle before the next command. Custom BLE ports must honor the abort
+signal and settle their pending requests.
+
 ## Device-saved WiFi networks
 
 Use `devices.scanWiFiNetworks(device)` to populate the list. In the generated

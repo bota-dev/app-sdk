@@ -28,6 +28,10 @@ tracked separately.
   purpose to `DEVICE_IDENTITY_SIGNING_OID`. Client-auth-only and mixed-use
   certificates fail before the physical confirmation prompt.
 
+- The generated React Native runtime adds purpose-specific Online factory
+  signatures and a separate receipt-checked certificate write. Both require
+  a secure BLE port and the [new firmware profile](FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased).
+
 - Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
   `0x09` as OTA across the SDKs. Legacy firmware can still update without
   advertising this mode. Existing transfer and installation checks remain

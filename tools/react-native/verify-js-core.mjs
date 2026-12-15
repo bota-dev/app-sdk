@@ -39,6 +39,23 @@ codec('protocolMetadata', {});
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 16, 0] }).result, true);
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 0, 16, 0] }).ok, false);
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 7, 0] }).ok, false);
+const onlineProof = JSON.parse(readFileSync(resolve(root, 'protocol/vectors/online-factory-proof-v1.json'), 'utf8'));
+const octets = value => Array.from(Buffer.from(value, 'hex'));
+for (const purpose of ['bind', 'recover']) {
+  const wire = codec('encodeFactoryChallenge', { purpose, challenge: onlineProof.challenge }).result;
+  assert.deepEqual(wire.chunks, onlineProof[purpose].map(octets));
+  assert.deepEqual(wire.selectors, onlineProof.selectors.map(octets));
+}
+const signaturePages = onlineProof.pages.map(octets);
+assert.equal(codec('decodeFactorySignature', { pages: signaturePages }).result, onlineProof.signature);
+assert.equal(codec('decodeFactorySignature', { pages: signaturePages.toReversed() }).ok, false);
+const installation = codec('encodeCertificateInstallation', onlineProof.input).result;
+assert.deepEqual(installation.chunks, onlineProof.chunks.map(octets));
+assert.deepEqual(installation.digest, octets(onlineProof.digest));
+const receipt = octets(onlineProof.receipt);
+assert.equal(codec('decodeCertificateReceipt', { bytes: receipt, digest: installation.digest }).result, 'installed');
+assert.equal(codec('decodeCertificateReceipt', { bytes: receipt.with(2, receipt[2] ^ 1), digest: installation.digest }).ok, false);
+
 // Exercise the public dispatch, not just the Rust decoder or a stubbed host.
 const sessionUuid = Array.from({ length: 16 }, (_, index) => index + 1);
 const activity = [1, 0, ...sessionUuid, 0x34, 0x12, 0, 0];

@@ -1,5 +1,19 @@
 # React Native generated JavaScript runtime and OTA boundary
 
+The [Online factory proof](../../FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased)
+uses the public manager's exact connection object, the control queue and
+a fresh security admission before challenge or certificate writes. Tests
+exercise both purposes, malformed frames, incompatible ports, stale handles,
+scope changes, interrupted writes and receipt matching. Mock-clock checks
+cover a stalled serial read, security probe, challenge write, page read,
+preflight and credential write. The host cancels at the phase deadline,
+rejects late replies even before the timer fires and joins the active port
+request before a queued command can start. Security admission preserves
+the port's pairing deadline with a 120-second host ceiling. Native-only adapters
+lack these extension methods and fail before the first write. Publication,
+board qualification, protected key storage and a live connection trial
+remain independent acceptance checks.
+
 The [BLE link security profile](ble-link-security.md) adds mandatory security
 admission for first-party RN Apps, including Android OS bonding. It requires
 matching firmware, a new SDK release and native App rebuilds; existing package

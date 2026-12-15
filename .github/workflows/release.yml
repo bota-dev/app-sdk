@@ -601,7 +601,10 @@ jobs:
 
   publish-apple-pod:
     name: Promote Apple CocoaPod to SDK Specs
-    if: github.event_name == 'push'
+    # One approval path is skipped by design; require the actual publish result.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+          needs.publish.result == 'success' }}
     needs: publish
     permissions:
       actions: write
