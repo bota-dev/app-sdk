@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "package": "@bota.dev/react-native-app-sdk",
-  "packageVersion": "2.0.0-beta.24",
+  "packageVersion": "2.0.0-beta.25",
   "reactNativeVersion": "0.86.3",
   "codegenLibrary": "BotaDeviceSDKSpec",
   "nativeModule": "BotaDeviceSDK",
@@ -4630,5 +4630,5 @@
       }
     ]
   },
-  "contractDigest": "2f4f462542bfb1ca9ade1de3505b0e3633b5842d18f0227a55db3fec636605a4"
+  "contractDigest": "50080b0e0815619de11e3be6d6d0132a2df76c2feaae591cc791d236366f7390"
 }

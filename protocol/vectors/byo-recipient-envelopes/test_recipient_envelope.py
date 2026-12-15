@@ -17,6 +17,8 @@ from recipient_envelope import CURVES, RSA_PROFILE, open_file_key, public_key_by
 
 def key_for(profile):
     if profile == RSA_PROFILE:
+        # RSA-2048 OAEP-SHA256 is the specified customer recipient profile; its 670/692-byte envelope layout is fixed by FIRMWARE_PROTOCOL.md, so this test key cannot be larger.
+        # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size
         return rsa.generate_private_key(public_exponent=65537, key_size=2048)
     if profile == "hpke-x25519":
         return x25519.X25519PrivateKey.generate()
