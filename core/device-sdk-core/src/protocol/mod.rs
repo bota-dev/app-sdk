@@ -1,6 +1,8 @@
 mod active_diagnostics;
 pub use active_diagnostics::*;
 mod ble_link_security;
+mod factory_transport;
+pub use factory_transport::*;
 mod find_device;
 pub use ble_link_security::*;
 pub use find_device::*;

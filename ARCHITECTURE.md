@@ -1,5 +1,11 @@
 # Architecture
 
+The unpublished [Online factory proof](FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased)
+uses the existing generated React Native control queue. Rust owns challenge
+framing, P1363 validation and receipt matching. The host owns connection
+identity and BLE transport. The backend verifies the factory signature and
+controls replacement of the separate connection certificate.
+
 The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 assigns paused to device state `0x08` and extends the existing recording snapshot
 with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)
