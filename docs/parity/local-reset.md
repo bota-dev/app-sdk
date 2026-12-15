@@ -1,8 +1,7 @@
 # Rust Local revocation and reset recovery
 
 This is an opt-in integration prototype for [the Local host](local-mode.md).
-There are no shipping command numbers, capability assignments or production
-permissions. A firmware team and security owner must approve the receipt
+The [RC1 assignments](../../protocol/local-mode-v1-interop.md) are reserved for integration testing. No product permission or default profile is supplied. A firmware team and security owner must approve the receipt
 purpose and test each board before enabling it. Online reset grants, Online
 receipt handling and independent client media are outside the Local slot.
 
@@ -43,9 +42,11 @@ claim success for either case.
 See the [experimental manifest](../../protocol/manifest/local-mode-v1.json).
 All IDs and challenges are 16 random bytes. The firmware verifies the session,
 current binding, authorization and idle state before recording a request.
-The additional capability mask must select one bit beyond the two baseline
-features. Submit and query command numbers must be distinct from each other
-and all other commands.
+Use submit `0x54`, query `0x55` and capability `0x0010`. Enable them only
+for the explicitly configured receipt build. The authenticated state must
+include both baseline bits plus the receipt bit (`0x0013` at minimum).
+Marker-only `0x0007` cannot permit retirement. Never infer success from a
+diagnostic report, even when its reason is revoked or erasing.
 
 - Submit under the existing authenticated control framing. The plaintext is
   `action || old_binding_id || operation_id || fresh_challenge`.

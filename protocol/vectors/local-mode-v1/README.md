@@ -53,3 +53,20 @@ the real Local transport with a scripted GATT peer and in-memory secure slot.
 It checks every client fragment, the four-press prompt, wait, authenticated
 state, complete catalog and rejection points. Production certificate provisioning,
 physical buttons and BLE behavior still need separate Note and Pin qualification.
+
+## Optional receipt profile
+
+Use [retirement.json](retirement.json) with the same test factory leaf and
+binding. Each case starts from an independent snapshot after binding. Replay
+the authenticated state read and refresh before submit. The marker-only
+case must stop before any submission. For revoke and reset, run both direct
+completion and a lost reply. On restart send only the fresh read-only query
+for that pending operation. Verify that altered, stale and cross-owner replies
+leave it pending. A valid terminal receipt replaces the old secret with its
+digest. Only reset permits a later fresh claim. These tests do not measure
+physical erasure.
+
+```sh
+node --test scripts/local-retirement-vectors.test.mjs
+cargo test --offline --locked -p bota-device-sdk-ffi --features local-mode --test local_vectors retirement
+```
