@@ -90,9 +90,9 @@ fn accept<H: SecureSlots>(
     challenge: [u8; 16],
     reply: &[u8],
 ) -> Result<RetirementStatus, DeviceSdkError> {
-    let [result, raw @ ..] = plain_result(command, reply)? else {
-        return Err(invalid());
-    };
+    let (result, raw) = plain_result(command, reply)?
+        .split_first()
+        .ok_or_else(invalid)?;
     let action = pending.action().code();
     let status = match (pending.action(), *result) {
         (RetirementAction::RevokeOnly, 1) => RetirementStatus::Protected,
