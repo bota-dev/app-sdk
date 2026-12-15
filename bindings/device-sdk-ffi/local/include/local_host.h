@@ -13,6 +13,7 @@ typedef struct { const uint8_t *data; size_t len; } LMBytes;
 // 13 delivers verified catalog entries. 14 returns the serial.
 // For intent 8 only, 16 gives one diagnostic reason (1..4) before 14.
 // No owner session, proof of live key possession or secure-store access.
+// 15 delivers a verified terminal outcome after the exact slot is retired.
 typedef int32_t (*LMIO)(void *, uint8_t, uint64_t, LMBytes, uint8_t *, size_t);
 // Separate protected-store port. Read if replacement is empty, otherwise CAS.
 // CAS returns 1 on success, 0 on conflict or -1 on error. Never retain slices.
@@ -28,7 +29,10 @@ typedef struct {
     uint64_t trusted_time;
     uint16_t limit;
     uint8_t intent;
+    // Only on a separately qualified board. 5 revoke, 6 erase, 7 query only.
+    uint8_t submit, query;
+    uint16_t capability;
 } LMCall;
 // 0 succeeds. Other values are SDK error codes. Discard outputs on failure.
-uint32_t bota_local_qualify(const LMCall *);
+uint32_t bota_local_qualify_retirement(const LMCall *);
 #endif

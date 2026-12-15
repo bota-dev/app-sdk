@@ -1,11 +1,13 @@
 //! Installation-local storage. The record format is internal and never sent over BLE.
 
 use super::{
-    DeviceSdkError, Digest, ErrorCode, Operation, Zeroizing, check_credential, transcript,
+    DeviceSdkError, Digest, ErrorCode, Operation, RetirementAction, Zeroizing, check_credential,
+    transcript,
     workflow::{Credential, SecureStore},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::elliptic_curve::ctutils::CtEq;
+use sha2::Sha256;
 use std::ops::Range;
 
 #[cfg(test)]
@@ -22,7 +24,8 @@ pub(super) mod tests;
 /// serializable effects, logs, ordinary checkpoints and JS callbacks.
 pub trait SecureSlots {
     /// Return None only for a genuinely absent slot. A locked, unreadable or
-    /// damaged store is an error. Bound reads to this format's 82 bytes.
+    /// damaged store is an error. Accept only 82-byte records or
+    /// 98-byte retirement records.
     fn read(&mut self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, DeviceSdkError>;
 
     /// Atomically create if absent (None) or replace only the exact prior bytes.
@@ -53,11 +56,14 @@ impl<H: SecureSlots> InstallationStore<H> {
     fn read(&mut self, slot: &Slot) -> Result<Option<Zeroizing<Vec<u8>>>, DeviceSdkError> {
         let value = self.host.read(&slot.name).map_err(|_| failed())?;
         if let Some(bytes) = &value {
-            if bytes.len() != SIZE
-                || bytes[0] != VERSION
-                || !matches!(bytes[1], PENDING | ACTIVE)
-                || bytes[IDENTITY] != slot.identity
-            {
+            let valid = match bytes.get(1) {
+                Some(&PENDING | &ACTIVE) => bytes.len() == SIZE,
+                Some(&REVOKING | &RESETTING | &PROTECTED | &ERASED) => {
+                    bytes.len() == SIZE + 16 && bytes[SIZE..] != [0; 16]
+                }
+                _ => false,
+            };
+            if !valid || bytes[0] != VERSION || bytes[IDENTITY] != slot.identity {
                 return Err(failed());
             }
             check_credential(
@@ -86,7 +92,12 @@ impl<H: SecureSlots> InstallationStore<H> {
 const VERSION: u8 = 1;
 const PENDING: u8 = 0;
 const ACTIVE: u8 = 1;
-// version[1] | phase[1] | identity[32] | binding_id[16] | K_bind[32]
+const REVOKING: u8 = 2;
+const RESETTING: u8 = 3;
+const PROTECTED: u8 = 4;
+const ERASED: u8 = 5;
+// version[1] | phase[1] | identity[32] | binding_id[16] | key or retired key digest[32]
+// Retirement appends operation_id[16] even after completion for lost acknowledgments.
 const IDENTITY: Range<usize> = 2..34;
 const BINDING: Range<usize> = 34..50;
 const KEY: Range<usize> = 50..82;
@@ -134,6 +145,18 @@ impl<H: SecureSlots> SecureStore for InstallationStore<H> {
         let Some(bytes) = self.read(&Slot::new(serial, leaf)?)? else {
             return Ok(None);
         };
+        match bytes[1] {
+            ERASED => return Ok(None),
+            PENDING | ACTIVE => (),
+            phase => {
+                let code = if phase == PROTECTED {
+                    ErrorCode::ProtocolRejected
+                } else {
+                    ErrorCode::OperationInProgress
+                };
+                return Err(DeviceSdkError::new(code, Operation::FactoryReset, false));
+            }
+        }
         let mut key = Zeroizing::new([0; 32]);
         key.copy_from_slice(&bytes[KEY]);
         Ok(Some(Credential {
@@ -152,7 +175,22 @@ impl<H: SecureSlots> SecureStore for InstallationStore<H> {
     ) -> Result<(), DeviceSdkError> {
         let slot = Slot::new(serial, leaf)?;
         let bytes = slot.pending(binding_id, key)?;
-        self.replace(&slot, None, bytes.as_slice())
+        let previous = self.read(&slot)?;
+        if let Some(old) = &previous {
+            // A reset result never grants ownership. Only a new verified,
+            // physically confirmed offer may replace this exact marker.
+            if old[1] != ERASED
+                || old[BINDING] == binding_id
+                || bool::from(old[KEY].ct_eq(Sha256::digest(key).as_slice()))
+            {
+                return Err(failed());
+            }
+        }
+        self.replace(
+            &slot,
+            previous.as_ref().map(|v| v.as_slice()),
+            bytes.as_slice(),
+        )
     }
 
     fn replace_pending(
@@ -183,7 +221,7 @@ impl<H: SecureSlots> SecureStore for InstallationStore<H> {
     ) -> Result<(), DeviceSdkError> {
         let slot = Slot::new(serial, leaf)?;
         let old = self.read(&slot)?.ok_or_else(failed)?;
-        if old[BINDING] != binding_id {
+        if !matches!(old[1], PENDING | ACTIVE) || old[BINDING] != binding_id {
             return Err(failed());
         }
         if old[1] == ACTIVE {
@@ -192,5 +230,99 @@ impl<H: SecureSlots> SecureStore for InstallationStore<H> {
         let mut updated = old.clone();
         updated[1] = ACTIVE;
         self.replace(&slot, Some(old.as_slice()), &updated)
+    }
+}
+
+/// A retirement replaces one exact credential in the same durable slot.
+/// A restart can only re-open the operation for a read-only receipt query.
+pub(super) struct PendingRetirement {
+    slot: Slot,
+    old: Zeroizing<Vec<u8>>,
+}
+impl PendingRetirement {
+    pub(super) fn action(&self) -> RetirementAction {
+        if matches!(self.old[1], REVOKING | PROTECTED) {
+            RetirementAction::RevokeOnly
+        } else {
+            RetirementAction::FactoryReset
+        }
+    }
+    pub(super) fn binding(&self) -> &[u8] {
+        &self.old[BINDING]
+    }
+    pub(super) fn operation(&self) -> &[u8] {
+        &self.old[SIZE..]
+    }
+}
+
+impl<H: SecureSlots> InstallationStore<H> {
+    pub(super) fn begin_retirement(
+        &mut self,
+        serial: &str,
+        leaf: [u8; 32],
+        binding: [u8; 16],
+        action: RetirementAction,
+        operation: [u8; 16],
+    ) -> Result<PendingRetirement, DeviceSdkError> {
+        let slot = Slot::new(serial, leaf)?;
+        let old = self.read(&slot)?.ok_or_else(failed)?;
+        if old[1] != ACTIVE || old[BINDING] != binding || operation == [0; 16] {
+            return Err(failed());
+        }
+        // Reserve the full size up front so appending the operation ID
+        // cannot leave a copy of the secret in a released allocation.
+        let mut next = Zeroizing::new(Vec::with_capacity(SIZE + 16));
+        next.extend_from_slice(&old);
+        next[1] = match action {
+            RetirementAction::RevokeOnly => REVOKING,
+            RetirementAction::FactoryReset => RESETTING,
+        };
+        next.extend_from_slice(&operation);
+        self.replace(&slot, Some(&old), &next)?;
+        let saved = self.pending_retirement(serial, leaf)?;
+        if !bool::from(saved.old.as_slice().ct_eq(&next)) {
+            return Err(failed());
+        }
+        Ok(saved)
+    }
+
+    pub(super) fn pending_retirement(
+        &mut self,
+        serial: &str,
+        leaf: [u8; 32],
+    ) -> Result<PendingRetirement, DeviceSdkError> {
+        let slot = Slot::new(serial, leaf)?;
+        let old = self.read(&slot)?.ok_or_else(failed)?;
+        if !matches!(old[1], REVOKING | RESETTING | PROTECTED | ERASED) {
+            return Err(failed());
+        }
+        Ok(PendingRetirement { slot, old })
+    }
+
+    pub(super) fn finish_retirement(
+        &mut self,
+        pending: PendingRetirement,
+    ) -> Result<(), DeviceSdkError> {
+        // Neither tombstone retains a usable key. Remember the prior ID
+        // and key digest to reject an accidentally repeated offer.
+        let mut marker = [0; SIZE + 16];
+        marker[..KEY.start].copy_from_slice(&pending.old[..KEY.start]);
+        marker[1] = match pending.action() {
+            RetirementAction::RevokeOnly => PROTECTED,
+            RetirementAction::FactoryReset => ERASED,
+        };
+        if matches!(pending.old[1], PROTECTED | ERASED) {
+            marker[KEY].copy_from_slice(&pending.old[KEY]);
+        } else {
+            marker[KEY].copy_from_slice(&Sha256::digest(&pending.old[KEY]));
+        }
+        marker[SIZE..].copy_from_slice(pending.operation());
+        if marker != pending.old.as_slice() {
+            self.replace(&pending.slot, Some(&pending.old), &marker)?;
+        }
+        if self.read(&pending.slot)?.as_deref().map(Vec::as_slice) != Some(marker.as_slice()) {
+            return Err(failed());
+        }
+        Ok(())
     }
 }

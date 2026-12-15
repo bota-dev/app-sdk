@@ -1,6 +1,7 @@
 //! Opt-in Local pairing on an exclusive BLE connection. Run on a worker.
 //! Host calls must obey their absolute deadlines, including queued operations.
-//! No online fallback, retry of an ambiguous write, reset or credential deletion.
+//! No online fallback or automatic retry of an ambiguous write.
+//! Retirement requires an explicit, separately qualified profile.
 
 use super::{
     BindStart, DeviceSdkError, ErrorCode, LocalSession, Operation, Reconnect,
@@ -11,6 +12,7 @@ use zeroize::Zeroizing;
 
 mod catalog;
 mod protection;
+pub(super) mod retirement;
 pub use protection::{ProtectionReason, ProtectionReport};
 
 #[cfg(test)]
@@ -452,7 +454,7 @@ pub fn connect<'a, C: Channel>(
     }
     link.check(expires)?;
     Ok(Authenticated {
-        serial: serial.to_owned(),
+        identity,
         active: Some((link, session)),
         expires,
         binding_id,
@@ -462,7 +464,7 @@ pub fn connect<'a, C: Channel>(
 /// Owns the live authenticated channel. Drop closes this exact generation.
 /// Use the typed operations on this handle. Traffic keys stay inside the SDK.
 pub struct Authenticated<'a, C: Channel> {
-    serial: String,
+    identity: identity::VerifiedIdentity,
     active: Option<(Link<'a, C>, LocalSession)>,
     expires: u64,
     binding_id: [u8; 16],
@@ -472,7 +474,7 @@ impl<C: Channel> Authenticated<'_, C> {
         self.binding_id
     }
     pub fn serial(&self) -> &str {
-        &self.serial
+        self.identity.serial()
     }
     /// Last authenticated capabilities. Zero once the handle is retired.
     pub fn features(&self) -> u16 {

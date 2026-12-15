@@ -48,6 +48,7 @@
     "interopCandidate": "protocol/manifest/local-mode-v1-interop.json",
     "testVectors": "protocol/vectors/local-mode-v1/vectors.json",
     "rustFeature": "local-mode",
+    "retirement": { "status": "experimental", "firmwareQualified": false },
     "enabledByDefault": false,
     "firmwareAdvertised": false,
     "qualificationHosts": ["apple-local"],

@@ -13,6 +13,9 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
+#[path = "local_vectors/retirement.rs"]
+mod retirement;
+
 const VECTORS: &str = include_str!("../../../protocol/vectors/local-mode-v1/vectors.json");
 const SIGNED: &str = include_str!("../../../protocol/vectors/local-mode-v1/signed-fixture.json");
 const PROFILE: &str = include_str!("../../../protocol/manifest/local-mode-v1-interop.json");
@@ -70,6 +73,8 @@ enum Step {
     Indicate(Vec<u8>),
     Prompt([bool; 4]),
     Wait,
+    Random(Vec<u8>),
+    LostReply,
 }
 
 fn fragments(frame: &Value) -> impl Iterator<Item = Step> {
@@ -155,6 +160,14 @@ impl Gatt for Replay<'_> {
         Ok(())
     }
     fn indicate(&mut self, _: u64) -> Result<Vec<u8>, DeviceSdkError> {
+        if self.queue.front() == Some(&Step::LostReply) {
+            self.queue.pop_front();
+            return Err(DeviceSdkError::new(
+                ErrorCode::Timeout,
+                bota_device_sdk_core::error::Operation::Connect,
+                false,
+            ));
+        }
         let Some(Step::Indicate(value)) = self.queue.pop_front() else {
             panic!("unexpected indication")
         };
@@ -165,6 +178,11 @@ impl Gatt for Replay<'_> {
         assert_eq!(self.generation(), g);
     }
     fn fill_random(&mut self, b: &mut [u8]) -> Result<(), DeviceSdkError> {
+        if let Some(Step::Random(value)) = self.queue.front() {
+            b.copy_from_slice(value);
+            self.queue.pop_front();
+            return Ok(());
+        }
         let v = self.v;
         b.copy_from_slice(&match b.len() {
             48 => [

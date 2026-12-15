@@ -179,6 +179,7 @@ enum Fault {
     StaleAuth,
 }
 struct Device {
+    retirement: Option<transport::retirement::Journal>,
     fixture: std::rc::Rc<Fixture>,
     signing: SigningKey,
     ephemeral: SecretKey,
@@ -211,6 +212,7 @@ impl Device {
     fn new() -> Self {
         let signing = SigningKey::from_slice(&seed("factory")).unwrap();
         Self {
+            retirement: None,
             fixture: std::rc::Rc::new(Fixture::new(SN, &signing)),
             signing,
             ephemeral: SecretKey::from_slice(&seed("peer")).unwrap(),
@@ -341,7 +343,14 @@ impl Channel for Device {
             } else {
                 ty
             },
-            state: [1, ty, ty, 0, 3, 0],
+            state: [
+                1,
+                ty,
+                ty,
+                0,
+                if self.retirement.is_some() { 0x13 } else { 3 },
+                0,
+            ],
         })
     }
     fn fill_random(&mut self, bytes: &mut [u8]) -> Result<(), DeviceSdkError> {
@@ -455,6 +464,7 @@ impl Channel for Device {
                 }
                 return Ok(self.protected(0, op, &[[0, 2].as_slice(), &ID].concat()));
             }
+            0x54 | 0x55 => return self.retirement_result(op, request),
             0x13 => {
                 assert_eq!(request[0], 1);
                 assert_eq!(&request[2..10], &(self.state_seq as u64).to_le_bytes());
@@ -477,7 +487,8 @@ impl Channel for Device {
                         .is_empty()
                 );
                 self.state_seq += 1;
-                let mut response = self.protected(self.state_seq, op, &[0, 1, 2, 2, 0, 3, 0]);
+                let bits = if self.retirement.is_some() { 0x13 } else { 3 };
+                let mut response = self.protected(self.state_seq, op, &[0, 1, 2, 2, 0, bits, 0]);
                 if self.fault == Fault::CorruptState {
                     response[14] ^= 1;
                 }

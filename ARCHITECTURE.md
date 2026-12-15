@@ -14,6 +14,11 @@ link, OS randomness, prompts and atomic secure storage. See the
 off. Shipping facades have no Local entry point. Online provisioning and
 upload authorization remain independent.
 
+[Local retirement](docs/parity/local-reset.md) uses the same installation slot
+and an explicit board capability. The original owner submits once. A new
+connection only queries a signed result scoped to the old binding and operation.
+A device signature never authorizes recording access or a new owner.
+
 The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 assigns paused to device state `0x08` and extends the existing recording snapshot
 with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)
