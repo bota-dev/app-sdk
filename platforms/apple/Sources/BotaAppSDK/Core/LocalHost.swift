@@ -6,6 +6,7 @@ import Security
 // Internal qualification API. No board, trust root or command defaults.
 // Configuration comes from a trusted integration, never a BLE advertisement.
 struct LocalBoard: Sendable {
+    static let rc1Commands: [UInt8] = [2, 3, 4, 5, 6, 7, 17, 18, 19, 48, 112]
     let ble: LocalBLEProfile
     let sku: String
     let root: Data
@@ -16,7 +17,7 @@ struct LocalBoard: Sendable {
     func validate() throws {
         guard !sku.isEmpty, sku.utf8.count <= 255, (1...4096).contains(root.count),
               deniedKeys.count <= 4096, deniedKeys.allSatisfy({ $0.count == 32 }),
-              commands.count == 11, Set(commands).count == 11, commands.allSatisfy({ $0 > 1 })
+              commands == Self.rc1Commands
         else { throw LocalHostError.invalidProfile }
         try ble.validate()
     }
@@ -33,7 +34,16 @@ enum LocalRetirementStatus: UInt8, Sendable {
     case erased = 2
 }
 
+// Advisory only. Never use a reason as evidence of erasure or ownership.
+enum LocalProtectionReason: UInt8, Sendable {
+    case revoked = 1
+    case erasing = 2
+    case eraseFailed = 3
+    case inconsistent = 4
+}
+
 enum LocalRequest: Sendable {
+    case inspectProtection(expectedSerial: String?)
     case bind(expectedSerial: String?)
     case reconnect(serial: String)
     case retryPending(serial: String)
@@ -46,12 +56,13 @@ enum LocalRequest: Sendable {
     var retirement: LocalRetirementCommands? {
         switch self {
         case .confirmedRevoke(_, let ops), .confirmedReset(_, let ops), .recoverRetirement(_, let ops): ops
-        case .bind, .reconnect, .retryPending, .list: nil
+        case .bind, .reconnect, .retryPending, .list, .inspectProtection: nil
         }
     }
 
     var arguments: (UInt8, String?) {
         switch self {
+        case .inspectProtection(let serial): (8, serial)
         case .bind(let serial): (1, serial)
         case .reconnect(let serial): (2, serial)
         case .retryPending(let serial): (3, serial)
@@ -71,6 +82,7 @@ struct LocalSnapshot: Sendable {
     let serial: String
     let entries: [Entry]
     let retirement: LocalRetirementStatus?
+    let protection: LocalProtectionReason?
 }
 
 enum LocalHostError: Error { case invalidProfile, invalidResult, timeout, rejected(UInt32) }
@@ -90,7 +102,9 @@ extension CoreEngineActor {
         try await localCoordinator.begin(id, operation: .connect)
         do {
             let link = LocalBLELink(peripheralID: peripheralID, profile: board.ble)
-            let worker = LocalWorker(link: link, slots: try LocalSecureSlots(), prompt: prompt)
+            let slots: LocalSecureSlots?
+            if case .inspectProtection = request { slots = nil } else { slots = try LocalSecureSlots() }
+            let worker = LocalWorker(link: link, slots: slots, prompt: prompt)
             let result = try await worker.perform(board: board, request: request)
             await localCoordinator.end(id)
             return result
@@ -106,7 +120,7 @@ extension CoreEngineActor {
 // accesses the result, and cancellation is the sole cross-thread mutation.
 final class LocalWorker: @unchecked Sendable {
     private let link: LocalBLELink
-    private let slots: LocalSecureSlots
+    private let slots: LocalSecureSlots?
     private let prompt: LocalPrompt
     private let lock = NSLock()
     private var cancelled = false
@@ -114,11 +128,12 @@ final class LocalWorker: @unchecked Sendable {
     fileprivate private(set) var profileInputs: [Data] = []
     private var serial: String?
     private var statusResult: LocalRetirementStatus?
+    private var protection: LocalProtectionReason?
     private var entries: [LocalSnapshot.Entry] = []
     private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000 }
     private var stopped: Bool { lock.withLock { cancelled } }
 
-    init(link: LocalBLELink, slots: LocalSecureSlots, prompt: @escaping LocalPrompt) {
+    init(link: LocalBLELink, slots: LocalSecureSlots?, prompt: @escaping LocalPrompt) {
         self.link = link
         self.slots = slots
         self.prompt = prompt
@@ -149,7 +164,7 @@ final class LocalWorker: @unchecked Sendable {
         }
         let ops = request.retirement
         if let ops {
-            guard ops.capability > 3, ops.capability.nonzeroBitCount == 1, ops.submit != ops.query,
+            guard ops.capability == 0x10, ops.submit == 0x54, ops.query == 0x55,
                   [ops.submit, ops.query].allSatisfy({ $0 > 1 && !board.commands.contains($0) })
             else { throw LocalHostError.invalidProfile }
         }
@@ -168,9 +183,10 @@ final class LocalWorker: @unchecked Sendable {
         )
         let status = bota_local_qualify_retirement(&call)
         guard status == 0 else { throw LocalHostError.rejected(status) }
-        guard let serial, !stopped else { throw LocalHostError.invalidResult }
+        guard let serial, !stopped, (intent == 8) == (protection != nil),
+              intent == 4 || entries.isEmpty else { throw LocalHostError.invalidResult }
         guard (ops != nil) == (statusResult != nil) else { throw LocalHostError.invalidResult }
-        return LocalSnapshot(serial: serial, entries: entries, retirement: statusResult)
+        return LocalSnapshot(serial: serial, entries: entries, retirement: statusResult, protection: protection)
     }
 
     private func blocking<T: Sendable>(
@@ -232,6 +248,10 @@ final class LocalWorker: @unchecked Sendable {
                 .init(recordingID: UUID(uuid: bytes.loadUnaligned(as: uuid_t.self)),
                       generation: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 16, as: UInt32.self)))
             })
+        case 16:
+            guard serial == nil, protection == nil, input.count == 1, let raw = input.first,
+                  let value = LocalProtectionReason(rawValue: raw) else { return -1 }
+            protection = value
         case 14:
             guard serial == nil, let value = String(data: input, encoding: .utf8), !value.isEmpty
             else { return -1 }
@@ -249,7 +269,7 @@ final class LocalWorker: @unchecked Sendable {
         _ name: LMBytes, _ previous: LMBytes, _ replacement: LMBytes,
         _ output: UnsafeMutablePointer<UInt8>?, _ limit: Int
     ) throws -> Int32 {
-        guard !stopped, let key = String(data: try name.copyBytes(), encoding: .utf8) else { return -1 }
+        guard !stopped, let slots, let key = String(data: try name.copyBytes(), encoding: .utf8) else { return -1 }
         if replacement.len == 0 {
             guard var bytes = try slots.read(key) else { return -2 }
             defer { bytes.resetBytes(in: 0..<bytes.count) }

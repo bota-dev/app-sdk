@@ -25,6 +25,9 @@ tracked separately.
 
 - Add [opt-in Local revocation and reset receipt recovery](docs/parity/local-reset.md)
   for Rust and Apple test hosts. Firmware qualification and physical erasure checks are pending.
+- Align the opt-in Apple host with [Local v1 RC1](protocol/local-mode-v1-interop.md).
+  Reject all-zero binding IDs, isolate protected-state diagnostics from owner
+  access and replay the [offline vectors](protocol/vectors/local-mode-v1/README.md).
 
 - The opt-in Rust [Local Mode adapter](docs/parity/local-mode.md#factory-identity-acceptance)
   verifies FactoryCert profile 2 for offline binding. Set the trusted signing

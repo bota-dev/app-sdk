@@ -3,6 +3,12 @@ import Foundation
 
 /// The qualified board profile is supplied by the SDK, never by an advertisement.
 struct LocalBLEProfile: Sendable {
+    static let rc1 = LocalBLEProfile(
+        service: ProtocolIdentifiers.SERVICE_BOTA_AUTH,
+        discovery: "B07A0005-0009-1000-8000-00805F9B34FB",
+        control: "B07A0005-000A-1000-8000-00805F9B34FB"
+    )
+
     let service: String
     let discovery: String
     let control: String
@@ -19,13 +25,10 @@ struct LocalBLEProfile: Sendable {
     }
 
     func validate() throws {
-        let custom = [service, discovery, control]
-        guard custom.allSatisfy({ UUID(uuidString: $0) != nil }),
-              Set(custom.map { $0.uppercased() }).count == custom.count,
-              !reads.dropLast().contains(where: {
-                  $0.characteristic.uppercased() == control.uppercased() ||
-                      $0.characteristic.uppercased() == discovery.uppercased()
-              }) else { throw LocalBLEFailure.profile }
+        // Online factory challenges and certificate receipts own 0006...0008.
+        guard service.uppercased() == Self.rc1.service.uppercased(),
+              discovery.uppercased() == Self.rc1.discovery,
+              control.uppercased() == Self.rc1.control else { throw LocalBLEFailure.profile }
     }
 }
 

@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-// Test-only board. No production identifiers, identity roots or credentials.
+// Simulated RC1 board with synthetic identity and credentials.
 enum LocalBoardChecks {
     static func run(directory: String) async throws {
         let fixtures = URL(fileURLWithPath: directory, isDirectory: true)
@@ -11,7 +11,7 @@ enum LocalBoardChecks {
             [UInt8(1), 2].map { (name, sku, $0) }
         }) {
             let board = LocalBoard(
-                ble: .init(service: UUID().uuidString, discovery: UUID().uuidString, control: UUID().uuidString),
+                ble: .rc1,
                 sku: sku, root: root, deniedKeys: [], commands: [2, 3, 4, 5, 6, 7, 17, 18, 19, 48, 112],
                 trustedTime: { 1_800_000_000 }
             )
@@ -35,6 +35,15 @@ enum LocalBoardChecks {
                 let worker = LocalWorker(link: link, slots: slots, prompt: { try await radio.confirm($0) })
                 return try await worker.perform(board: board, request: request)
             }
+            // A protected device exposes only its public chain. Never open
+            // a credential store or prompt the user during this inspection.
+            await peer.setProtection(true)
+            let diagnosticLink = LocalBLELink(peripheralID: id, profile: board.ble, driver: peer)
+            let inspector = LocalWorker(link: diagnosticLink, slots: nil, prompt: { _ in throw BoardFailure.bind })
+            let report = try await inspector.perform(board: board, request: .inspectProtection(expectedSerial: nil))
+            guard report.serial == testSerial, report.protection == .inconsistent, report.entries.isEmpty,
+                  await peer.commands == [2] else { throw BoardFailure.protocolError }
+            await peer.setProtection(false)
             let reconnect = LocalRequest.reconnect(serial: testSerial)
             do {
                 _ = try await perform(home, .bind(expectedSerial: testSerial))
@@ -54,9 +63,9 @@ enum LocalBoardChecks {
                     throw BoardFailure.recovery
                 }
             }
-            print("PASS: \(sku) issuer, lost confirmation, foreign store refusal and authenticated reconnect")
+            print("PASS: \(sku) issuer, protected diagnostics, lost confirmation, foreign store refusal and authenticated reconnect")
 
-            let ops = LocalRetirementCommands(submit: 0x54, query: 0x55, capability: 4)
+            let ops = LocalRetirementCommands(submit: 0x54, query: 0x55, capability: 0x10)
             let submit: LocalRequest = action == 2 ? .confirmedReset(serial: testSerial, commands: ops)
                 : .confirmedRevoke(serial: testSerial, commands: ops)
             let recover = LocalRequest.recoverRetirement(serial: testSerial, commands: ops)
@@ -67,6 +76,12 @@ enum LocalBoardChecks {
                 } catch LocalHostError.rejected {}
                 guard await peer.commands == expected else { throw BoardFailure.recovery }
             }
+            let markerOnly = LocalRetirementCommands(submit: 0x54, query: 0x55, capability: 0x04)
+            do {
+                _ = try await perform(home, .confirmedReset(serial: testSerial, commands: markerOnly))
+                throw BoardFailure.recovery
+            } catch LocalHostError.invalidProfile {}
+            guard await peer.submissions == 0 else { throw BoardFailure.recovery }
             let original = try record()
             try await reject(submit, [2, 17, 18, 19, 19, 0x54])
             let pending = try record()
@@ -153,6 +168,8 @@ private actor BoardPeer: LocalBLEDriver {
     private var lastChallenge = Data()
     private var replay = true
     private(set) var submissions = 0
+    private var protectedState = false
+    func setProtection(_ value: Bool) { protectedState = value }
     private(set) var occupied = false
     private(set) var commands: [UInt8] = []
 
@@ -248,7 +265,7 @@ private actor BoardPeer: LocalBLEDriver {
             return try seal(op, 0, Data([0, 2]) + binding)
         case 19:
             _ = try open(request, op: op, length: 0)
-            return try seal(op, sequence, Data([0, 1, 2, 2, 0, 7, 0]))
+            return try seal(op, sequence, Data([0, 1, 2, 2, 0, 0x13, 0]))
         case 0x54:
             submissions += 1
             guard occupied, sequence == 2, journal == nil else { throw BoardFailure.protocolError }
@@ -295,9 +312,13 @@ private actor BoardPeer: LocalBLEDriver {
     func discoverCharacteristics(peripheralID: String, serviceUUIDs: [String]) {}
     func disconnect(peripheralID: String) { connection = nil; stream.continuation.finish() }
     func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) throws -> Data {
+        if protectedState {
+            if characteristicUUID == discovery { return Data([1, 0, 3, 4, 3, 0]) }
+            if characteristicUUID == ProtocolIdentifiers.CHAR_PAIRING_STATE { return Data([3]) }
+        }
         // Deliberately simulate cached discovery after retirement.
         let state: UInt8 = occupied || journal != nil ? 2 : 0
-        if characteristicUUID == discovery { return Data([1, state, state, 0, 7, 0]) }
+        if characteristicUUID == discovery { return Data([1, state, state, 0, 0x13, 0]) }
         switch characteristicUUID {
         case ProtocolIdentifiers.CHAR_PAIRING_STATE: return Data([state])
         case ProtocolIdentifiers.CHAR_LINK_SECURITY: return Data([1, 1, 16, 0])

@@ -215,7 +215,7 @@ fn drive(c: &NativeCall) -> Result<()> {
         || root.is_empty()
         || !revoked.len().is_multiple_of(32)
         || serial.as_bytes().contains(&0)
-        || (serial.is_empty() && c.intent != 1)
+        || (serial.is_empty() && !matches!(c.intent, 1 | 8))
     {
         return Err(invalid());
     }
@@ -256,15 +256,21 @@ fn drive(c: &NativeCall) -> Result<()> {
         expected_sku: sku,
         signing_purpose: DEVICE_IDENTITY_SIGNING_OID,
     };
+    // Protected-state diagnostics do not construct an installation store.
+    if c.intent == 8 {
+        let report = LocalTransport::new(port).inspect_protection(
+            &policy,
+            commands,
+            (!serial.is_empty()).then_some(serial),
+        )?;
+        port.notify(16, 0, &[report.reason as u8])?;
+        return port.notify(14, 0, report.serial.as_bytes());
+    }
     // Reject an unconfigured command profile even before authenticating
     // or promoting a pending slot. The core rechecks it against live state.
     if matches!(c.intent, 5..=7)
-        && (!c.capability.is_power_of_two()
-            || c.capability & 3 != 0
-            || c.submit == c.query
-            || [c.submit, c.query]
-                .iter()
-                .any(|id| *id < 2 || ids.contains(id)))
+        && ((c.submit, c.query, c.capability) != (0x54, 0x55, 0x0010)
+            || [c.submit, c.query].iter().any(|id| ids.contains(id)))
     {
         return Err(invalid());
     }

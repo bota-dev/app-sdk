@@ -10,7 +10,9 @@ typedef struct { const uint8_t *data; size_t len; } LMBytes;
 // Return a byte count, -1 for failure or -2 for an absent optional read.
 // 0..4 read security, serial, alias, pairing, discovery. 5 check, 6 subscribe,
 // 7 write, 8 indication, 9 OS entropy, 10 prompt, 11 wait, 12 retire.
-// 13 and 14 deliver verified catalog entries and the authenticated identity.
+// 13 delivers verified catalog entries. 14 returns the serial.
+// For intent 8 only, 16 gives one diagnostic reason (1..4) before 14.
+// No owner session, proof of live key possession or secure-store access.
 // 15 delivers a verified terminal outcome after the exact slot is retired.
 typedef int32_t (*LMIO)(void *, uint8_t, uint64_t, LMBytes, uint8_t *, size_t);
 // Separate protected-store port. Read if replacement is empty, otherwise CAS.

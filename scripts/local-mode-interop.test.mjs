@@ -23,6 +23,10 @@ test('Local discovery has distinct UUIDs above Online AUTH 0001 through 0008', (
   }
   const smoke = read('platforms/apple/Tests/BotaAppSDKTests/LocalBLELinkTests.swift');
   for (const id of [service, discovery.uuid, control.uuid]) assert.ok(smoke.includes(id));
+  const swift = read('platforms/apple/Sources/BotaAppSDK/Bluetooth/LocalBLELink.swift');
+  for (const id of [discovery.uuid, control.uuid]) assert.ok(swift.includes(id));
+  const ids = read('platforms/apple/Sources/BotaAppSDK/Bluetooth/ProtocolIdentifiers.swift');
+  assert.ok(ids.includes('SERVICE_BOTA_AUTH = "' + service + '"'));
 });
 
 test('Local command numbers match the existing Rust peer and Apple worker in host order', () => {
@@ -33,6 +37,8 @@ test('Local command numbers match the existing Rust peer and Apple worker in hos
   const swift = read('tests/conformance/native/local/Board.swift');
   const ids = JSON.parse(swift.match(/commands: (\[[0-9, ]+\])/)[1]);
   assert.deepEqual(Object.values(profile.commands), ids);
+  const host = read('platforms/apple/Sources/BotaAppSDK/Core/LocalHost.swift');
+  assert.deepEqual(JSON.parse(host.match(/rc1Commands: \[UInt8\] = (\[[0-9, ]+\])/)[1]), ids);
   const all = [...ids, ...Object.values(profile.reservations), ...profile.unavailable];
   assert.equal(new Set(all).size, all.length);
   assert.ok(all.every(n => n >= 2 && n <= 255));
