@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0-beta.25 (candidate)
+
+- Prepare a synchronized release from the reviewed SDK main for iOS and Android Demo native adoption. Includes the already merged saved-Wi-Fi, recording controls and encrypted upload changes. Publication and device qualification are not implied.
+
 ## 2.0.0-beta.24 (candidate)
 
 - Prepare the current main SDK for Demo Android development delivery, including mandatory BLE security admission in the generated React Native host.
