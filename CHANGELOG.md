@@ -23,6 +23,8 @@ tracked separately.
   verifies FactoryCert profile 2 for offline binding. Set the trusted signing
   purpose to `DEVICE_IDENTITY_SIGNING_OID`. Client-auth-only and mixed-use
   certificates fail before the physical confirmation prompt.
+- Connect the [Apple Local qualification host](docs/parity/local-apple.md)
+  to protected Bluetooth and installation-scoped storage behind disabled flags.
 
 - Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
   `0x09` as OTA across the SDKs. Legacy firmware can still update without

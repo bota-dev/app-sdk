@@ -45,7 +45,10 @@ node tools/test-factory-cert.mjs /path/to/manufacturing
 
 ## Verification boundary
 
+The [Apple qualification host](local-apple.md) exercises the native callbacks
+without adding a shipping entry point.
+
 Run `cargo test -p bota-device-sdk-core --features local-mode --lib local_mode` and `cargo test -p bota-device-sdk-core --features local-mode --doc`.
 The [simulated peripheral](../../core/device-sdk-core/src/protocol/local_mode/workflow/tests/transport.rs) exercises the public adapter at MTU 23, lost confirmation, store reopen, a second installation and authenticated catalog delivery. It cannot establish board entropy, physical button behavior, OS storage durability or device-side denial of direct and legacy requests.
 
-Before exposing this in a shipping facade, qualify the board and factory profile, freeze wire assignments, connect native Bluetooth and protected storage through the existing host runtime, and exercise competing clients and interrupted commits on hardware. Keep secrets out of serialized bridge payloads. No production certificate, default command mapping or mobile ABI change is included.
+Before exposing this in a shipping facade, qualify the board and factory profile, freeze wire assignments, qualify native Bluetooth and protected storage on the intended OS, and exercise competing clients and interrupted commits on hardware. Keep secrets out of serialized bridge payloads. No production certificate, default command mapping or mobile ABI change is included.

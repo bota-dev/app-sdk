@@ -48,6 +48,7 @@
     "rustFeature": "local-mode",
     "enabledByDefault": false,
     "firmwareAdvertised": false,
+    "qualificationHosts": ["apple-local"],
     "publishedFacades": [],
     "status": "experimental"
   },

@@ -1,5 +1,9 @@
 # Architecture
 
+The [Apple Local qualification build](docs/parity/local-apple.md) routes an
+exclusive CoreBluetooth connection and installation-scoped Keychain operations
+through a private, synchronous Rust adapter. It has no Online dependencies.
+
 The optional Rust [Local Mode adapter](core/device-sdk-core/src/protocol/local_mode/mod.rs)
 binds one installation offline, recovers uncertain confirmation and reads an
 authenticated recording catalog. A native host supplies the exclusive GATT
