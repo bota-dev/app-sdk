@@ -11,7 +11,9 @@ use super::{
 use zeroize::Zeroizing;
 
 mod catalog;
+mod protection;
 pub(super) mod retirement;
+pub use protection::{ProtectionReason, ProtectionReport};
 
 #[cfg(test)]
 mod tests;

@@ -6,6 +6,10 @@ Online runtime. Only a sandboxed app with an isolated installation directory
 and device-only Keychain storage can use this source integration. Unsupported
 hosts fail closed. The feature is off in packages and public facades.
 
+Use the [Local v1 interoperability table](../../protocol/local-mode-v1-interop.md)
+for the Note and Pin qualification candidate. The host still supplies the
+reviewed profile explicitly. Reserved extensions stay disabled.
+
 ## Run offline
 
 Cache the locked Cargo dependencies first. On macOS, from the SDK root, run
@@ -53,6 +57,7 @@ write one record and verify the readback. A new container gets a new namespace.
 
 | Requirement | Automated check | Still needs hardware |
 | --- | --- | --- |
+| RC1 assignments | [Interop tests](../../scripts/local-mode-interop.test.mjs) check Local UUIDs, command order in the Rust peer and Apple worker, state bytes, certificate bounds and the first protected reply | Confirm the GATT layout on both boards and complete the remaining vectors |
 | Offline bind and restart | Swift worker with temporary Note and Pin identities, lost confirmation, new worker, second installation rejected | Factory readback, protected GATT and four physical presses on both boards |
 | Exclusive operation | Cancellation, competing clients, identity replacement and late callbacks in the Apple smoke suite | Service changes and interrupted writes on physical peripherals |
 | Durable installation scope | Real file lock and non-backup marker, simulated Keychain backend, concurrent CAS, failed write, missing marker | Signed app entitlements, locked phone, process death, uninstall and restore |

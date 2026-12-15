@@ -5,7 +5,7 @@ use crate::protocol::local_mode::{RetirementAction, RetirementCommands, Retireme
 const OPS: RetirementCommands = RetirementCommands {
     submit: 0x54,
     query: 0x55,
-    capability: 4,
+    capability: 0x10,
 };
 
 #[derive(Default)]
@@ -285,4 +285,27 @@ fn missing_capability_command_collision_or_wrong_slot_blocks_submission() {
     );
     drop(link);
     assert!(!d.commands.contains(&OPS.submit));
+}
+
+#[test]
+fn marker_ota_or_other_assignments_cannot_authorize_retirement() {
+    for capability in [0x04, 0x08, 0x20, 0x14] {
+        assert!(
+            RetirementCommands { capability, ..OPS }
+                .validate(COMMANDS)
+                .is_err()
+        );
+    }
+    for (submit, query) in [(0x50, 0x55), (0x54, 0x53), (0x55, 0x54)] {
+        assert!(
+            RetirementCommands {
+                submit,
+                query,
+                ..OPS
+            }
+            .validate(COMMANDS)
+            .is_err()
+        );
+    }
+    OPS.validate(COMMANDS).unwrap();
 }

@@ -1,7 +1,7 @@
 //! Installation-local storage. The record format is internal and never sent over BLE.
 
 use super::{
-    DeviceSdkError, Digest, ErrorCode, Operation, RetirementAction, Zeroizing, check_binding_key,
+    DeviceSdkError, Digest, ErrorCode, Operation, RetirementAction, Zeroizing, check_credential,
     transcript,
     workflow::{Credential, SecureStore},
 };
@@ -66,8 +66,11 @@ impl<H: SecureSlots> InstallationStore<H> {
             if !valid || bytes[0] != VERSION || bytes[IDENTITY] != slot.identity {
                 return Err(failed());
             }
-            check_binding_key(bytes[KEY].try_into().map_err(|_| failed())?)
-                .map_err(|_| failed())?;
+            check_credential(
+                bytes[BINDING].try_into().map_err(|_| failed())?,
+                bytes[KEY].try_into().map_err(|_| failed())?,
+            )
+            .map_err(|_| failed())?;
         }
         Ok(value)
     }
@@ -122,7 +125,7 @@ impl Slot {
         binding_id: [u8; 16],
         key: &[u8; 32],
     ) -> Result<Zeroizing<[u8; SIZE]>, DeviceSdkError> {
-        check_binding_key(key)?;
+        check_credential(&binding_id, key)?;
         let mut bytes = Zeroizing::new([0; SIZE]);
         bytes[0] = VERSION;
         bytes[1] = PENDING;

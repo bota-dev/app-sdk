@@ -38,14 +38,12 @@ pub struct RetirementCommands {
     pub capability: u16,
 }
 impl RetirementCommands {
-    fn validate(self, commands: Commands) -> Result<(), DeviceSdkError> {
+    pub(super) fn validate(self, commands: Commands) -> Result<(), DeviceSdkError> {
         commands.validate()?;
-        if !self.capability.is_power_of_two()
-            || self.capability & 3 != 0
-            || self.submit == self.query
+        if (self.submit, self.query, self.capability) != (0x54, 0x55, 0x0010)
             || [self.submit, self.query]
                 .iter()
-                .any(|id| *id < 2 || commands.ids().contains(id))
+                .any(|id| commands.ids().contains(id))
         {
             return Err(error(ErrorCode::InvalidInput));
         }
@@ -189,6 +187,11 @@ impl<G: Gatt> LocalTransport<G> {
         let discovery = link.discovery()?;
         if discovery.serial != serial {
             return Err(error(ErrorCode::IdentityMismatch));
+        }
+        // Never query across incompatible layouts. Boot state by itself
+        // is neither evidence of erasure nor authority to submit again.
+        if discovery.state[0] != 1 {
+            return Err(error(ErrorCode::UnsupportedCapability));
         }
         let identity = link.identity(serial, policy)?;
         let pending = store.pending_retirement(serial, identity.leaf_hash())?;

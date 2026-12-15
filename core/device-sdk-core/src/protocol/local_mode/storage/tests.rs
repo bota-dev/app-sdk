@@ -249,3 +249,21 @@ fn stale_retirement_ack_cannot_replace_a_changed_pending_operation() {
         1
     );
 }
+
+#[test]
+fn zero_id_in_a_committed_or_pending_slot_is_not_a_free_slot() {
+    let mut store = InstallationStore::new(Slots::default());
+    assert!(store.insert_pending(SN, LEAF, [0; 16], &key()).is_err());
+    assert!(store.host.entries.is_empty());
+    store.insert_pending(SN, LEAF, ID, &key()).unwrap();
+    for phase in [PENDING, ACTIVE] {
+        let bytes = store.host.entries.values_mut().next().unwrap();
+        bytes[1] = phase;
+        bytes[BINDING].fill(0);
+        let before = store.host.entries.clone();
+        assert!(store.load(SN, LEAF).is_err());
+        assert!(store.promote(SN, LEAF, [0; 16]).is_err());
+        assert!(store.insert_pending(SN, LEAF, ID, &key()).is_err());
+        assert_eq!(store.host.entries, before);
+    }
+}

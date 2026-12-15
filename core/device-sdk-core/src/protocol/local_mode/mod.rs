@@ -42,7 +42,7 @@ mod workflow;
 pub use identity::{DEVICE_IDENTITY_SIGNING_OID, FactoryPolicy};
 pub use transport::{Field, Gatt, LocalTransport};
 pub use workflow::retirement::{RetirementAction, RetirementCommands, RetirementStatus};
-pub use workflow::{Authenticated, Commands, Intent};
+pub use workflow::{Authenticated, Commands, Intent, ProtectionReason, ProtectionReport};
 mod storage;
 pub use storage::{InstallationStore, SecureSlots};
 mod session;
@@ -60,8 +60,8 @@ fn invalid() -> DeviceSdkError {
 }
 
 // Reject a zero-filled read or failed generator before persistence or proof.
-fn check_binding_key(key: &[u8; 32]) -> Result<(), DeviceSdkError> {
-    if key.iter().fold(0, |acc, byte| acc | byte) == 0 {
+fn check_credential(binding: &[u8; 16], key: &[u8; 32]) -> Result<(), DeviceSdkError> {
+    if *binding == [0; 16] || key.iter().fold(0, |acc, byte| acc | byte) == 0 {
         return Err(invalid());
     }
     Ok(())
@@ -219,7 +219,7 @@ impl BindOffer {
         );
         let id: [u8; 16] = plain[..16].try_into().map_err(|_| invalid())?;
         let key: &[u8; 32] = plain[16..].try_into().map_err(|_| invalid())?;
-        check_binding_key(key)?;
+        check_credential(&id, key)?;
         let stored = save_and_read(id, key)?;
         let parts: [&[u8]; 3] = [b"bind-confirm", &self.t, &id];
         let proof = mac(&stored, &parts)?.finalize().into_bytes();
