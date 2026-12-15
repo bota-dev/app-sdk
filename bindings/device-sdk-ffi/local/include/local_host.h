@@ -20,7 +20,9 @@ typedef struct {
     uint64_t (*now)(void *);
     LMIO io;
     LMSlot slot;
-    LMBytes serial, sku, root, revoked, commands;
+    // 0..4 serial, SKU, root, denied hashes, commands. Copy at most capacity
+    // bytes into the supplied buffer. Return the actual length or -1.
+    int32_t (*profile)(void *, uint8_t, uint8_t *, size_t capacity);
     uint64_t trusted_time;
     uint16_t limit;
     uint8_t intent;

@@ -30,20 +30,10 @@ impl From<&[u8]> for Bytes {
         }
     }
 }
-impl Bytes {
-    // Only called on the validated, borrowed host inputs of run.
-    unsafe fn view(&self, max: usize) -> Result<&[u8]> {
-        if self.len == 0 {
-            return Ok(&[]);
-        }
-        if self.len > max || self.data.is_null() {
-            return Err(invalid());
-        }
-        // SAFETY: run requires a live immutable region through return.
-        Ok(unsafe { std::slice::from_raw_parts(self.data, self.len) })
-    }
-}
-
+// The host copies each public profile field into Rust-owned scratch storage.
+// One allocation accommodates at most 4096 SHA-256 denials. Never truncate.
+type ProfileBuffer = [u8; 32 * 4096];
+type Profile = extern "C" fn(*mut c_void, u8, &mut ProfileBuffer, usize) -> i32;
 type Io = extern "C" fn(*mut c_void, u8, u64, Bytes, *mut u8, usize) -> i32;
 type Slot = extern "C" fn(*mut c_void, Bytes, Bytes, Bytes, *mut u8, usize) -> i32;
 
@@ -53,11 +43,7 @@ pub struct NativeCall {
     pub now: Option<extern "C" fn(*mut c_void) -> u64>,
     pub io: Option<Io>,
     pub slot: Option<Slot>,
-    pub serial: Bytes,
-    pub sku: Bytes,
-    pub root: Bytes,
-    pub revoked: Bytes,
-    pub commands: Bytes,
+    pub profile: Option<Profile>,
     pub trusted_time: u64,
     pub limit: u16,
     pub intent: u8,
@@ -188,8 +174,7 @@ impl SecureSlots for Port<'_> {
     }
 }
 
-// SAFETY: only called by run, which owns the lifetime contract.
-unsafe fn drive(c: &NativeCall) -> Result<()> {
+fn drive(c: &NativeCall) -> Result<()> {
     let port = Port {
         call: c,
         io: c.io.ok_or_else(invalid)?,
@@ -199,18 +184,27 @@ unsafe fn drive(c: &NativeCall) -> Result<()> {
     if c.context.is_null() || !(20..=512).contains(&c.limit) || c.trusted_time == 0 {
         return Err(invalid());
     }
-    // SAFETY: input slices are borrowed only during this call and checked for size.
-    let (serial, sku, root, revoked, ids) = unsafe {
-        (
-            c.serial.view(255)?,
-            c.sku.view(255)?,
-            c.root.view(4096)?,
-            c.revoked.view(32 * 4096)?,
-            c.commands.view(11)?,
-        )
+    let profile = c.profile.ok_or_else(invalid)?;
+    let mut scratch: Box<ProfileBuffer> = vec![0u8; 32 * 4096]
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|_| invalid())?;
+    let mut read = |field: u8, max: usize| -> Result<Vec<u8>> {
+        scratch[..max].fill(0);
+        let len =
+            usize::try_from(profile(c.context, field, &mut scratch, max)).map_err(|_| invalid())?;
+        if len > max {
+            return Err(invalid());
+        }
+        Ok(scratch[..len].to_vec())
     };
-    let serial = std::str::from_utf8(serial).map_err(|_| invalid())?;
-    let sku = std::str::from_utf8(sku).map_err(|_| invalid())?;
+    let serial = read(0, 255)?;
+    let sku = read(1, 255)?;
+    let root = read(2, 4096)?;
+    let revoked = read(3, 32 * 4096)?;
+    let ids = read(4, 11)?;
+    let serial = std::str::from_utf8(&serial).map_err(|_| invalid())?;
+    let sku = std::str::from_utf8(&sku).map_err(|_| invalid())?;
     if sku.is_empty()
         || root.is_empty()
         || !revoked.len().is_multiple_of(32)
@@ -231,7 +225,7 @@ unsafe fn drive(c: &NativeCall) -> Result<()> {
         get_state,
         list,
         catalog_event,
-    ] = ids
+    ] = ids.as_slice()
     else {
         return Err(invalid());
     };
@@ -250,7 +244,7 @@ unsafe fn drive(c: &NativeCall) -> Result<()> {
     };
     let revoked: Vec<[u8; 32]> = revoked.as_chunks::<32>().0.to_vec();
     let policy = FactoryPolicy {
-        roots: &[root.to_vec()],
+        roots: &[root],
         revoked_sha256: &revoked,
         trusted_time_unix_seconds: c.trusted_time,
         expected_sku: sku,
@@ -279,17 +273,17 @@ unsafe fn drive(c: &NativeCall) -> Result<()> {
     port.notify(14, 0, owner.serial().as_bytes())
 }
 
-/// # Safety
-/// All nonempty input slices must be valid, immutable and live for this call.
+/// The native caller lends a complete, immutable call until return.
 /// Callbacks are synchronous, must not unwind, retain pointers or reenter the
 /// adapter. No call may share its connection or context with another call.
+// SAFETY: this private, feature-gated symbol has one definition per build.
+// Its matching C header requires synchronous callbacks and a live call record.
 #[unsafe(export_name = "bota_local_qualify")]
-pub unsafe extern "C" fn run(input: *const NativeCall) -> u32 {
-    if input.is_null() {
+pub extern "C" fn run(input: Option<&NativeCall>) -> u32 {
+    let Some(input) = input else {
         return error_code(ErrorCode::InvalidInput);
-    }
-    // SAFETY: caller supplies the complete immutable call until return.
-    match catch_unwind(|| unsafe { drive(&*input) }) {
+    };
+    match catch_unwind(|| drive(input)) {
         Ok(Ok(())) => 0,
         Ok(Err(e)) => error_code(e.code),
         Err(_) => error_code(ErrorCode::ConnectionFailed),

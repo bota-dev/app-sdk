@@ -85,6 +85,7 @@ final class LocalWorker: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var claimed = false
+    fileprivate private(set) var profileInputs: [Data] = []
     private var serial: String?
     private var entries: [LocalSnapshot.Entry] = []
     private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000 }
@@ -123,23 +124,15 @@ final class LocalWorker: @unchecked Sendable {
         guard (20...512).contains(size) else { throw LocalHostError.invalidProfile }
         let now = try board.trustedTime()
         let denial = board.deniedKeys.reduce(into: Data()) { $0.append($1) }
-        let status = Data((target ?? "").utf8).borrow { serial in
-            Data(board.sku.utf8).borrow { sku in
-                board.root.borrow { root in
-                    denial.borrow { revoked in
-                        Data(board.commands).borrow { commands in
-                            var call = LMCall(
-                                context: Unmanaged.passUnretained(self).toOpaque(),
-                                now: { _ in LocalWorker.now() }, io: localIO, slot: localSlot,
-                                serial: serial, sku: sku, root: root, revoked: revoked, commands: commands,
-                                trusted_time: now, limit: UInt16(size), intent: intent
-                            )
-                            return bota_local_qualify(&call)
-                        }
-                    }
-                }
-            }
-        }
+        profileInputs = [
+            Data((target ?? "").utf8), Data(board.sku.utf8), board.root, denial, Data(board.commands)
+        ]
+        var call = LMCall(
+            context: Unmanaged.passUnretained(self).toOpaque(),
+            now: { _ in LocalWorker.now() }, io: localIO, slot: localSlot, profile: localProfile,
+            trusted_time: now, limit: UInt16(size), intent: intent
+        )
+        let status = bota_local_qualify(&call)
         guard status == 0 else { throw LocalHostError.rejected(status) }
         guard let serial, !stopped else { throw LocalHostError.invalidResult }
         return LocalSnapshot(serial: serial, entries: entries)
@@ -246,11 +239,6 @@ private final class LocalReply<T: Sendable>: @unchecked Sendable {
 }
 
 private extension Data {
-    func borrow<T>(_ operation: (LMBytes) -> T) -> T {
-        withUnsafeBytes { buffer in
-            operation(LMBytes(data: buffer.bindMemory(to: UInt8.self).baseAddress, len: count))
-        }
-    }
     func copyResult(_ output: UnsafeMutablePointer<UInt8>?, _ capacity: Int) throws -> Int32 {
         guard let output, count <= capacity else { throw LocalHostError.invalidResult }
         copyBytes(to: output, count: count)
@@ -264,6 +252,17 @@ private extension LMBytes {
         guard let data, (1...512).contains(len) else { throw LocalHostError.invalidResult }
         return Data(bytes: data, count: len)
     }
+}
+
+private func localProfile(
+    _ context: UnsafeMutableRawPointer?, _ field: UInt8,
+    _ output: UnsafeMutablePointer<UInt8>?, _ limit: Int
+) -> Int32 {
+    guard let context else { return -1 }
+    let worker = Unmanaged<LocalWorker>.fromOpaque(context).takeUnretainedValue()
+    guard worker.profileInputs.indices.contains(Int(field)) else { return -1 }
+    do { return try worker.profileInputs[Int(field)].copyResult(output, limit) }
+    catch { return -1 }
 }
 
 private func localIO(
