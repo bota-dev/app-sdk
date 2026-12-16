@@ -338,6 +338,10 @@ impl CodecState {
             | "decodeWiFiScanUpdate"
             | "encodeTimeSync" => self.execute_control(name, value),
             "encodeApiEndpoint"
+            | "encodeFactoryChallenge"
+            | "decodeFactorySignature"
+            | "encodeCertificateInstallation"
+            | "decodeCertificateReceipt"
             | "encodeCertificateChunks"
             | "encodeBackendPublicKey"
             | "encodeGrant"
@@ -632,6 +636,59 @@ impl CodecState {
                     _ => return Err(invalid("unknown API environment")),
                 };
                 output(&vec![code])
+            }
+            "encodeFactoryChallenge" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Challenge {
+                    purpose: String,
+                    challenge: String,
+                }
+                let request: Challenge = input(value)?;
+                if request.challenge.len() != 64
+                    || request.challenge.bytes().any(|b| b.is_ascii_uppercase())
+                {
+                    return Err(invalid("invalid challenge encoding"));
+                }
+                let plan = factory_challenge(&request.purpose, &unhex(&request.challenge)?)?;
+                public_output(object!({"chunks":plan.chunks,"selectors":plan.selectors}))
+            }
+            "decodeFactorySignature" => {
+                #[derive(Deserialize)]
+                struct SignaturePages {
+                    pages: Vec<Vec<u8>>,
+                }
+                let request: SignaturePages = input(value)?;
+                output(&hex(&factory_signature(&request.pages)?))
+            }
+            "encodeCertificateInstallation" => {
+                let request: Certificate = input(value)?;
+                let plan = certificate_installation(
+                    &request.certificate_pem,
+                    request.private_key_pem,
+                    request.mtu as usize,
+                )?;
+                #[derive(Serialize)]
+                struct Installation<'a> {
+                    chunks: &'a [Vec<u8>],
+                    digest: &'a [u8],
+                }
+                output(&Installation {
+                    chunks: &plan.chunks,
+                    digest: &plan.digest,
+                })
+            }
+            "decodeCertificateReceipt" => {
+                #[derive(Deserialize)]
+                struct Receipt {
+                    bytes: Vec<u8>,
+                    digest: Option<Vec<u8>>,
+                }
+                let request: Receipt = input(value)?;
+                output(certificate_receipt(
+                    &request.bytes,
+                    request.digest.as_deref(),
+                )?)
             }
             "encodeCertificateChunks" => {
                 let request: Certificate = input(value)?;
@@ -1299,6 +1356,11 @@ fn metadata() -> Value {
         CHAR_BACKEND_PUBKEY,
         CHAR_DEVICE_CERT,
         CHAR_LINK_SECURITY,
+        CHAR_FACTORY_CHALLENGE,
+        CHAR_FACTORY_SIGNATURE,
+        CHAR_CERTIFICATE_RECEIPT,
+        CERTIFICATE_RECEIPT_TIMEOUT_MS,
+        CERTIFICATE_RECEIPT_POLL_MS,
         SERVICE_BOTA_WIFI_CONFIG,
         CHAR_WIFI_GRANT,
         CHAR_WIFI_CREDENTIAL,
@@ -1317,6 +1379,128 @@ fn metadata() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn factory_transport_requires_ordered_proof_and_exact_receipt() {
+        let mut codecs = CodecState::default();
+        let call = |codecs: &mut CodecState, name, args| -> Value {
+            serde_json::from_slice(&codecs.execute(name, args).unwrap()).unwrap()
+        };
+        let challenge = "12".repeat(16) + &"34".repeat(16);
+        for (purpose, tag) in [("bind", 1), ("recover", 2)] {
+            let plan = call(
+                &mut codecs,
+                "encodeFactoryChallenge",
+                object!({"purpose":purpose, "challenge":challenge}),
+            );
+            assert_eq!(
+                plan["chunks"][0],
+                object!([vec![tag, 0], vec![0x12; 16]].concat())
+            );
+            assert_eq!(
+                plan["chunks"][1],
+                object!([vec![tag, 1], vec![0x34; 16]].concat())
+            );
+            assert_eq!(plan["selectors"], object!([[3, 0], [3, 1], [3, 2], [3, 3]]));
+        }
+        for (purpose, data) in [
+            ("unbind", challenge),
+            ("bind", "00".repeat(31)),
+            ("recover", "AB".repeat(32)),
+        ] {
+            assert!(
+                codecs
+                    .execute(
+                        "encodeFactoryChallenge",
+                        object!({"purpose":purpose,"challenge":data})
+                    )
+                    .is_err()
+            );
+        }
+        let pages: Vec<Vec<u8>> = (0..4)
+            .map(|i| [vec![i, 4], vec![i + 1; 16]].concat())
+            .collect();
+        assert_eq!(
+            call(
+                &mut codecs,
+                "decodeFactorySignature",
+                object!({"pages":pages})
+            ),
+            (1..=4)
+                .map(|i| format!("{i:02x}").repeat(16))
+                .collect::<String>()
+        );
+        let mut bad = pages.clone();
+        bad.swap(0, 1);
+        assert!(
+            codecs
+                .execute("decodeFactorySignature", object!({"pages":bad}))
+                .is_err()
+        );
+        bad = pages.clone();
+        bad[2][2] = 0x80;
+        assert!(
+            codecs
+                .execute("decodeFactorySignature", object!({"pages":bad}))
+                .is_err()
+        );
+        assert!(
+            codecs
+                .execute("decodeFactorySignature", object!({"pages":&pages[..3]}))
+                .is_err()
+        );
+        let plan = call(
+            &mut codecs,
+            "encodeCertificateInstallation",
+            object!({"certificatePem":"  cert\n","privateKeyPem":"key\n","mtu":23}),
+        );
+        assert_eq!(
+            plan["chunks"][0],
+            object!([vec![0, 1], b"cert\nkey\n".to_vec()].concat())
+        );
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(b"cert\nkey\n")[..16].to_vec();
+        assert_eq!(plan["digest"], object!(digest));
+        let packet = |status| [vec![1, status], digest.clone()].concat();
+        assert_eq!(
+            call(
+                &mut codecs,
+                "decodeCertificateReceipt",
+                object!({"bytes":packet(2)})
+            ),
+            "ready"
+        );
+        for (status, result) in [(0, "pending"), (1, "installed")] {
+            assert_eq!(
+                call(
+                    &mut codecs,
+                    "decodeCertificateReceipt",
+                    object!({"bytes":packet(status),"digest":digest})
+                ),
+                result
+            );
+        }
+        for bytes in [packet(2), packet(3), vec![1; 18], vec![1; 17]] {
+            assert!(
+                codecs
+                    .execute(
+                        "decodeCertificateReceipt",
+                        object!({"bytes":bytes,"digest":digest})
+                    )
+                    .is_err()
+            );
+        }
+        for key in ["".to_owned(), "k".repeat(2047), "a\0b".to_owned()] {
+            assert!(
+                codecs
+                    .execute(
+                        "encodeCertificateInstallation",
+                        object!({"certificatePem":"cert","privateKeyPem":key,"mtu":23})
+                    )
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn wifi_status_event_dispatch_preserves_connection_state_and_filters_receipts() {

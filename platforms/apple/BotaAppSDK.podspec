@@ -1,14 +1,14 @@
 Pod::Spec.new do |spec|
   spec.name = "BotaAppSDK"
   spec.module_name = "BotaAppSDK"
-  spec.version = "2.0.0-beta.24"
+  spec.version = "2.0.0-beta.25"
   spec.summary = "Bota App SDK for Apple platforms"
   spec.homepage = "https://docs.bota.dev"
   spec.license = { type: "Apache-2.0" }
   spec.author = "Bota"
   spec.source = {
-    http: "https://github.com/bota-dev/app-sdk/releases/download/v2.0.0-beta.24/BotaAppSDK.cocoapods.zip",
-    sha256: "b4b507d7e9d5e909a5d245b6331be2b9542ea399466cb516e84ef7dc7cb22bc4",
+    http: "https://github.com/bota-dev/app-sdk/releases/download/v2.0.0-beta.25/BotaAppSDK.cocoapods.zip",
+    sha256: "03dafda78f7417f80a93b35b13eda69d78c2e929213c539aead373fefb226fb0",
   }
   spec.platforms = { ios: "15.0", osx: "13.0" }
   spec.cocoapods_version = ">= 1.13"

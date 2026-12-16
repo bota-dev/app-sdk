@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0-beta.25 (candidate)
+
+- Prepare a synchronized release from the reviewed SDK main for iOS and Android Demo native adoption. Includes the already merged saved-Wi-Fi, recording controls and encrypted upload changes. Publication and device qualification are not implied.
+
 ## 2.0.0-beta.24 (candidate)
 
 - Prepare the current main SDK for Demo Android development delivery, including mandatory BLE security admission in the generated React Native host.
@@ -18,6 +22,15 @@ tags are immutable; package publication and application/device acceptance are
 tracked separately.
 
 ## Unreleased
+
+- The opt-in Rust [Local Mode adapter](docs/parity/local-mode.md#factory-identity-acceptance)
+  verifies FactoryCert profile 2 for offline binding. Set the trusted signing
+  purpose to `DEVICE_IDENTITY_SIGNING_OID`. Client-auth-only and mixed-use
+  certificates fail before the physical confirmation prompt.
+
+- The generated React Native runtime adds purpose-specific Online factory
+  signatures and a separate receipt-checked certificate write. Both require
+  a secure BLE port and the [new firmware profile](FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased).
 
 - Decode [device status](FIRMWARE_PROTOCOL.md#device-status) byte 2 value
   `0x09` as OTA across the SDKs. Legacy firmware can still update without
