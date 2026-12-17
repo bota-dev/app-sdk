@@ -1031,3 +1031,38 @@ test('an imported recovery nonce can prove a retained Wi-Fi parent after a lost 
     assert.equal(f.calls.filter(c => c.url.endsWith('/recover')).length, 1);
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+
+for (const scenario of ['valid', 'replaced', 'short', 'malformed', 'grew', 'cancelled']) {
+  test('managed PUT rechecks native source proof: ' + scenario, async () => {
+    const stop = new AbortController();
+    const calls = [];
+    const f = stagingFixture(url => response(url, 200, renewedTarget), { files: {
+      async metadata() { assert.fail('source proof unexpectedly requested a full metadata scan'); },
+      async read() { assert.fail('source proof crossed the JS bridge'); },
+      async durableLength() {
+        calls.push('length');
+        return scenario === 'grew' && calls.length > 1 ? '901' : '900';
+      },
+      async inspectPrefix(handle, prefix) {
+        assert.equal(handle, f.sink);
+        assert.equal(prefix, '900');
+        calls.push('inspect');
+        if (scenario === 'cancelled') stop.abort();
+        return { durableUnits: scenario === 'short' ? '899' : '900',
+          sha256: scenario === 'replaced' ? '00'.repeat(32) : scenario === 'malformed' ? 'bad' : ciphertextHash };
+      },
+    } });
+    try {
+      const operation = f.stage('upload-1', stop.signal);
+      if (scenario === 'valid') {
+        await operation;
+        assert.deepEqual(calls, ['length', 'inspect', 'length']);
+        assert.equal(f.uploads.length, 1);
+      } else {
+        await assert.rejects(operation);
+        assert(calls.includes('inspect'));
+        assert.equal(f.uploads.length, 0);
+      }
+    } finally { await f.backend.dispose(); f.core.dispose?.(); }
+  });
+}

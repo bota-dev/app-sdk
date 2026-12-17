@@ -1,3 +1,4 @@
+import { BotaJsHostError } from './executor';
 import type { JsLocalWifiPort } from './localWifi';
 import type { JsFirmwareDiagnostic } from './firmwareDiagnostics';
 /** Primitive host contracts. Implementations supply OS effects, never Bota workflows. */
@@ -111,7 +112,31 @@ export interface JsPersistencePort {
   save(key: string, value: JsValue, context: JsHostContext): Promise<void>;
   remove(key: string, context: JsHostContext): Promise<void>;
 }
+/** File length is for the entire durable file. SHA-256 covers only the requested prefix. */
+export interface JsFilePrefixProof { durableUnits: Decimal; sha256: string }
+
+/** Validate OS proof shape before passing the digest to the shared core for comparison. */
+export function verifiedPrefix(proof: JsFilePrefixProof, expected: Decimal, exact = true): { length: string; sha256: number[] } {
+  const validLength = (value: string) => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value)
+    && BigInt(value) <= 18446744073709551615n;
+  if (!proof || !validLength(proof.durableUnits) || !validLength(expected)
+    || (exact ? proof.durableUnits !== expected : BigInt(proof.durableUnits) < BigInt(expected))) {
+    throw new BotaJsHostError('durable_file_mismatch', 'TransferRecording');
+  }
+  if (typeof proof.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(proof.sha256)) {
+    throw new BotaJsHostError('integrity_failed', 'TransferRecording');
+  }
+  return { length: proof.durableUnits, sha256: proof.sha256.match(/../g)!.map(byte => parseInt(byte, 16)) };
+}
+
 export interface JsFilePort {
+  /** Query durable length without reading file contents. */
+  durableLength?(handle: OpaqueHostHandle, context: JsHostContext): Promise<Decimal>;
+  /** Re-read [0, prefix) from storage and return lowercase SHA-256, independent of any append cache. */
+  inspectPrefix?(handle: OpaqueHostHandle, prefix: Decimal, context: JsHostContext): Promise<JsFilePrefixProof>;
+  /** Append at the exact offset, flush, then return the durable digest through the appended bytes. */
+  appendVerified?(handle: OpaqueHostHandle, offset: Decimal, bytes: Uint8Array,
+    context: JsHostContext): Promise<JsFilePrefixProof>;
   flush?(handle: OpaqueHostHandle, context: JsHostContext): Promise<void>;
   create?(kind: 'file' | 'firmware', context: JsHostContext): Promise<OpaqueHostHandle>;
   /** Reopen the same scoped logical file after process loss; create only when absent. */

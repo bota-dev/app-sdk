@@ -26,7 +26,10 @@ android {
   sourceSets.main.java.srcDirs += [
     "../generated/android",
   ]
-  sourceSets.test.java.srcDirs += ["../../android/src/test/java/dev/bota/sdk/reactnative/security"]
+  sourceSets.test.java.srcDirs += [
+    "../../android/src/test/java/dev/bota/sdk/reactnative/security",
+    "../../android/src/test/java/dev/bota/sdk/reactnative/localwifi",
+  ]
   compileOptions {
     sourceCompatibility JavaVersion.VERSION_17
     targetCompatibility JavaVersion.VERSION_17
