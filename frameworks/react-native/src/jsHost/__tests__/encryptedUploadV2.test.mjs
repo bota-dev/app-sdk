@@ -713,7 +713,16 @@ for (const failure of ['disconnect while reading', 'old journal on readback']) {
   });
 }
 
-for (const { name, interrupt, rejectedStatus, transportFailure, rollback } of [
+for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native } of [
+  { name: 'commit a durable append and independently check EOF from disk', native: 'fresh' },
+  { name: 'verify the retained prefix natively before resuming a lost connection', interrupt: true, native: 'resume' },
+  { name: 'verify a shorter native prefix before truncating on RESUME_REJECT', rollback: 'valid', native: 'rollback' },
+  { name: 'keep the original file on a rejected native rollback proof', rollback: 'bad_digest', native: 'rollback' },
+  { name: 'reject a short durable append before ACK', native: 'short' },
+  { name: 'reject a malformed native digest before ACK', native: 'malformed' },
+  { name: 'reject a different well-formed native digest before ACK', native: 'wrong' },
+  { name: 'detect post-append file mutation through independent native EOF verification', native: 'corrupt' },
+  { name: 'fall back to bounded JS reads with only a length port', native: 'length' },
   { name: 'complete a fresh transfer', interrupt: false },
   { name: 'resume at a verified older nonzero device checkpoint', rollback: 'valid' },
   { name: 'retain the journal on an incorrect older prefix digest', rollback: 'bad_digest' },
@@ -876,6 +885,29 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback } of [
         }
       },
     } };
+  const proofs = [];
+  if (native) {
+    ports.files.metadata = async () => assert.fail('full metadata scan');
+    ports.files.durableLength = async handle => String(buffers.get(handle.id).length);
+    if (native !== 'length') {
+      ports.files.read = async () => assert.fail('unexpected JS file read');
+      ports.files.inspectPrefix = async (handle, prefix) => {
+        const file = buffers.get(handle.id);
+        proofs.push(['inspect', Number(prefix), file.length]);
+        return { durableUnits: String(file.length), sha256: digest(file.subarray(0, Number(prefix))).toString('hex') };
+      };
+      ports.files.appendVerified = async (handle, offset, bytes) => {
+        assert.equal(buffers.get(handle.id).length, Number(offset));
+        await ports.files.append(handle, offset, bytes);
+        const file = buffers.get(handle.id);
+        proofs.push(['append', Number(offset), file.length]);
+        const sha256 = digest(file).toString('hex');
+        if (native === 'corrupt') file[0] ^= 1;
+        return { durableUnits: native === 'short' ? '329' : String(file.length),
+          sha256: native === 'malformed' ? 'invalid' : native === 'wrong' ? '00'.repeat(32) : sha256 };
+      };
+    }
+  }
   const material = { async authorization() { return Uint8Array.from(vector('authorization-development')); },
     async retainedAuthorizationExpired() { calls.push('expired-retained-authorization'); },
     uploadContext: { async challenge(_attempt, nonce) {
@@ -945,6 +977,15 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback } of [
       return;
     }
   }
+  if (['short', 'malformed', 'wrong', 'corrupt'].includes(native)) {
+    await assert.rejects(operation);
+    assert.equal(calls.includes('window_ack'), native === 'corrupt');
+    assert.equal(calls.includes('ciphertext-put'), false);
+    assert.equal(calls.includes('confirm'), false);
+    assert.equal(proofs.some(([step, prefix]) => step === 'inspect' && prefix === 330), native === 'corrupt');
+    await executor.destroy();
+    return;
+  }
   if (rollback === 'interrupted') {
     await assert.rejects(operation);
     assert(interruptedTruncate);
@@ -968,6 +1009,13 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback } of [
   }
   const result = await operation;
   assert.ok(result.notifications.some(value => value.Completed));
+  if (native === 'fresh') assert.deepEqual(proofs, [['inspect', 0, 0], ['append', 0, 330], ['inspect', 330, 330]]);
+  if (native === 'resume') assert.deepEqual(proofs, [
+    ['inspect', 0, 0], ['append', 0, 216], ['inspect', 216, 216], ['append', 216, 330], ['inspect', 330, 330],
+  ]);
+  if (native === 'rollback') assert.deepEqual(proofs, [
+    ['inspect', 216, 216], ['inspect', 108, 216], ['inspect', 108, 108], ['append', 108, 330], ['inspect', 330, 330],
+  ]);
   const opening = interrupt || rollback ? 'resume_request' : 'start';
   const beforeOpening = calls.slice(0, calls.indexOf(opening));
   assert.deepEqual(beforeOpening.filter(call => call.startsWith('blob-result-')).slice(-3),

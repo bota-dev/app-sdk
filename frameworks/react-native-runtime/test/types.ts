@@ -13,8 +13,15 @@ void runtime.sdk.getState();
 
 const wifi: LocalWifiSpec = {
   preflight: async () => {}, createLease: async () => 'lease',
-  join: async () => {}, open: async () => '{}', read: async () => null,
+  join: async () => null, open: async () => '{}', read: async () => null,
   closeReader: async () => {}, closeLease: async () => {},
 };
 const installedTransport: NativeLocalWifiTransport = wifi;
 void createNativeLocalWifiPort(installedTransport, { assertOwner: async () => {} });
+
+// The generated module can report a protected join. Hosts built against the
+// earlier void-returning native transport can still install the same port.
+const protectedWifi: LocalWifiSpec = { ...wifi, join: async () => 'foreground_service' };
+const legacyWifi: NativeLocalWifiTransport = { ...wifi, join: async () => {} };
+void createNativeLocalWifiPort(protectedWifi, { assertOwner: async () => {} });
+void createNativeLocalWifiPort(legacyWifi, { assertOwner: async () => {} });

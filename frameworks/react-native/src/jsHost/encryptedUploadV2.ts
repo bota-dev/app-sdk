@@ -2,6 +2,7 @@ import type {
   BotaJsHostPorts, GattAddress, JsEffectContext, JsEffectHandler, JsGattValue, JsHostContext, JsHostSubscription, JsValue,
   OpaqueHostHandle, RawJsCoreFactory,
 } from './contracts';
+import { verifiedPrefix } from './contracts';
 import { BotaJsHostError } from './executor';
 import { JsLocalWifiTransfer } from './localWifi';
 import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
@@ -721,7 +722,7 @@ export class JsEncryptedUploadV2Host {
         request: this.request, sink: this.options.sink, journalKey: this.options.journalKey,
         peripheralId: this.options.peripheralId!, maximumWriteBytes: this.options.maximumWriteBytes!,
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,
-        inspect: (prefix, flush, owner) => this.inspectFile(this.options.sink, prefix, flush, owner, true),
+        inspect: (prefix, flush, owner, final = false) => this.inspectFile(this.options.sink, prefix, flush, owner, true, final),
         controlGrant: (sessionId, owner) => this.options.material!.localWifiControlGrant!(sessionId, owner),
         recovery: this.options.material!.localWifiRecovery
           ? (checkpoint, owner) => this.options.material!.localWifiRecovery!(checkpoint, owner) : undefined,
@@ -929,7 +930,7 @@ export class JsEncryptedUploadV2Host {
           const parsed = object(this.codec('decodeEncryptedUploadV2Transfer', { bytes: publicMetadataBytes(value) }));
           if (parsed.kind === 'window_end') this.boundary = parsed;
           await this.applyAction(this.codec('receiveEncryptedUploadV2Receiver', { receiverId: this.receiverId,
-            bytes: publicMetadataBytes(value) }), context);
+            bytes: publicMetadataBytes(value) }), context, parsed.kind === 'eof');
           if (this.evidence) return;
         } finally { value.fill(0); }
       }
@@ -939,7 +940,9 @@ export class JsEncryptedUploadV2Host {
     }
   }
 
-  private async applyAction(action: JsValue, context: JsEffectContext): Promise<void> {
+  private async applyAction(action: JsValue, context: JsEffectContext, final = false): Promise<void> {
+    // Only the immediately following inspection of this exact append can reuse its durable proof.
+    let appended: ReturnType<typeof verifiedPrefix> | undefined;
     while (action !== 'None') {
       this.requireOwner(context);
       const [kind, payload] = tagged(action);
@@ -947,11 +950,16 @@ export class JsEncryptedUploadV2Host {
       let response: JsValue;
       switch (kind) {
         case 'InspectSink': {
-          const proof = await this.inspectFile(this.options.sink, decimal(fields.prefix_length), fields.flush === true, context, true);
+          const prefix = decimal(fields.prefix_length);
+          const proof = !final && fields.flush === true && appended?.length === prefix ? appended
+            : await this.inspectFile(this.options.sink, prefix, fields.flush === true, context, true, final);
+          appended = undefined;
           response = { SinkProof: { request_id: fields.request_id!, byte_length: proof.length, prefix_sha256: proof.sha256 } };
           break;
         }
         case 'TruncateSink':
+          appended = undefined;
+          this.resetHasher();
           await this.step(context, () => this.options.ports.files!.truncate(this.options.sink, decimal(fields.length), context));
           response = { Applied: { request_id: fields.request_id! } };
           break;
@@ -959,9 +967,18 @@ export class JsEncryptedUploadV2Host {
           const bytes = wireBytes(fields.bytes!);
           try {
             const offset = decimal(fields.offset);
-            if (BigInt(offset) < this.hashedBytes) this.resetHasher();
-            const append = await this.step(context, () => this.options.ports.files!.append(this.options.sink, offset, bytes, context));
-            if (BigInt(append.durableUnits) !== BigInt(offset) + BigInt(bytes.length)) throw new BotaJsHostError('durable_file_mismatch', context.operation);
+            const files = this.options.ports.files!;
+            const expected = (BigInt(offset) + BigInt(bytes.length)).toString();
+            if (files.appendVerified && bytes.length <= 65536) {
+              const proof = await this.step(context, () => files.appendVerified!(this.options.sink, offset, bytes, context));
+              appended = verifiedPrefix(proof, expected);
+              this.resetHasher();
+            } else {
+              appended = undefined;
+              if (BigInt(offset) < this.hashedBytes) this.resetHasher();
+              const append = await this.step(context, () => files.append(this.options.sink, offset, bytes, context));
+              if (append.durableUnits !== expected) throw new BotaJsHostError('durable_file_mismatch', context.operation);
+            }
           } finally { bytes.fill(0); }
           response = { Applied: { request_id: fields.request_id! } };
           break;
@@ -1140,13 +1157,24 @@ export class JsEncryptedUploadV2Host {
   }
 
   private async inspectFile(handle: OpaqueHostHandle, prefix: string, flush: boolean, context: JsHostContext,
-    cumulative: boolean): Promise<{ length: string; sha256: JsValue }> {
+    cumulative: boolean, final = false): Promise<{ length: string; sha256: JsValue }> {
     const files = this.options.ports.files!;
     if (flush) await this.step(context, () => (files as typeof files & {
       flush(handle: OpaqueHostHandle, context: JsHostContext): Promise<void>;
     }).flush(handle, context));
-    const metadata = await this.step(context, () => files.metadata(handle, context));
+    // A resume rejection can select a shorter prefix before truncation. Never substitute
+    // the digest of the entire file or an incremental append digest for this inspection.
+    if (files.inspectPrefix && handle === this.options.sink && (!flush || final || files.appendVerified)) {
+      const proof = await this.step(context, () => files.inspectPrefix!(handle, prefix, context));
+      if (cumulative) this.resetHasher();
+      return verifiedPrefix(proof, prefix, final);
+    }
+    if (final) this.resetHasher();
+    const metadata = files.durableLength
+      ? { durableUnits: await this.step(context, () => files.durableLength!(handle, context)) }
+      : await this.step(context, () => files.metadata(handle, context));
     const length = BigInt(decimal(prefix));
+    if (final && metadata.durableUnits !== prefix) throw new BotaJsHostError('integrity_failed', context.operation);
     if (BigInt(decimal(metadata.durableUnits)) < length) throw new BotaJsHostError('integrity_failed', context.operation);
     if (cumulative && length < this.hashedBytes) this.resetHasher();
     const id = cumulative ? this.hasherId ?? `${context.operationId}:ciphertext` : `${context.operationId}:marker`;

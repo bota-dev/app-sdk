@@ -20,7 +20,7 @@ automatic channel takeover or second upload queue.
 | Existing managed provider | Scoped recording/session identity, authorization, verified recovery ancestry and cloud completion reconciliation |
 | JS local host | Protected QUERY/PREPARE/OPEN, durable file writes/readback, bounded Range, FINISH, CLOSE/OFF and retained evidence |
 | Native IO port | Captured-owner hotspot lease, TLS 1.3 with exact SPKI pin, bounded reads and joined cancellation |
-| App host | Permissions, physical-connection owner fencing, explicit UI and background/Stop cancellation |
+| App host | Permissions, physical-connection owner fencing, explicit UI, lifecycle decisions and Stop cancellation |
 
 Android hosts can pass `onSystemNetworkChooserChange(pending)` to
 `createNativeLocalWifiPort`. It reports the native join interval, even when
@@ -28,8 +28,31 @@ Android remembers the network and shows no dialog. During that interval, let
 the native module handle Activity stop and destruction. A pause alone can mean
 the system hotspot dialog is visible. Once the network is available, the module
 waits up to 30 seconds for resume, subject to the lease deadline, then rechecks
-foreground status and permissions. Stop still cancels a pending join. Normal
-foreground checks apply once joined. Rebuild the Android app with this module.
+foreground status and permissions. Stop still cancels a pending join.
+
+An Android host can opt into background downloads by declaring
+`dev.bota.sdk.reactnative.localwifi.BotaWifiTransferService` in the app process
+with `android:exported="false"`, `android:foregroundServiceType="connectedDevice"`,
+the foreground service and connected-device permissions, and notification
+permission. Start each join while visible. The native adapter only reports
+`onTransferServiceChange(true)` after the network is joined and the foreground
+service has been promoted. Allow sharing while protected. Absent declarations,
+blocked notifications or a failed promotion leave the foreground path available.
+The service stops on lease retirement and cannot extend the control deadline.
+
+`onTransferInterrupted(cause, progressSaved)` distinguishes an interrupted
+joined lease from control expiry. The progress flag requires a new checkpoint
+written and read back during this attempt. Hosts must drain the old operation
+before any foreground retry, keep the capture identity and respect explicit Stop.
+A rejected network picker or a TLS failure does not authorize a new join.
+Rebuild the Android app with this module.
+
+The optional native file methods `inspectPrefix`, `appendVerified` and
+`durableLength` avoid moving old ciphertext across the JS bridge on every
+checkpoint. Recovery verifies the requested prefix from disk. Appends must
+sync and read back new bytes before reporting a hash. The final window and
+managed PUT verify storage independently of an incremental digest. Hosts that
+omit these methods use the original verification path.
 
 Android reports `local_wifi_disabled` when the phone Wi-Fi switch is off or
 turning off. For a new or partial download this stops admission before cloud
@@ -80,8 +103,34 @@ wait are bounded. Failed shutdown reports
 `cleanup_incomplete` and retains the uncertain-owner fence and durable evidence;
 it cannot be relabelled success. The App stops the remaining local batch after a
 failure. Current managed scheduling closes the AP per recording before cloud
-publication and the next authorization. Continuous cross-recording AP reuse,
-grant renewal and background auto-transfer are not implemented.
+publication and the next authorization. There is no cross-recording AP reuse
+or autonomous background join.
+
+## Long recordings
+
+A host can opt in to planned rotation by passing
+`onControlRenewalRequired(offset)` to `createNativeLocalWifiPort`. The device
+control key expires 300 seconds from nonce issuance. The SDK retains its
+270-second local ceiling, starting before the control grant request. It reserves
+one 30-second CLOSE/OFF interval, normally reaching the next checkpoint boundary
+at about 240 seconds. An earlier READY deadline takes precedence, reserving at
+most half a short READY lifetime. Bluetooth file transfer has no Wi-Fi key timer.
+
+Only a new, non-final checkpoint that completed flush, digest verification,
+save, exact readback and Rust Saved can trigger a rotation. A slow read may be
+interrupted at this boundary. The host drains the reader and lease, waits for
+authenticated OFF, retires the key and removes both subscriptions before
+delivering the offset. The incomplete attempt ends with cancellation. Never
+treat a cancellation alone as authorization to restart. The final chunk still
+requires EOF and FINISH. No partial segment publishes data or confirms deletion.
+
+The caller must await successful teardown, recheck foreground, binding and
+ownership, and prepare the same capture with `allowCreate: false`. Each new
+attempt uses a fresh transport ID, nonce and control grant. Renewing can require
+network selection again. Only validated recovery ancestry permits a successor
+upload session. Retain publication markers through any receipt-only recovery.
+Reject repeated or regressing offsets. A failed cleanup or user Stop forbids
+a new round. Callers without this option retain the existing deadline behavior.
 
 ## Authorized successor recovery
 

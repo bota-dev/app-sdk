@@ -149,3 +149,134 @@ test('explicit reader or lease close refuses late successful reads without an ab
     await assert.rejects(read,{code:'stale_host_owner'});
   }
 });
+
+function observedPort(result) {
+  const f = fixture(), service = [], interruptions = [];
+  const join = f.native.join;
+  f.native.join = async (...args) => { await join(...args); return result; };
+  const port = createNativeLocalWifiPort(f.native, {
+    async assertOwner() {},
+    onTransferServiceChange(active) { service.push(active); },
+    onTransferInterrupted(reason, saved) { interruptions.push([reason, saved]); },
+  });
+  return { ...f, port, service, interruptions };
+}
+
+test('only a joined foreground service protects the transfer, with one release per lease', async () => {
+  for (const result of ['foreground_service', undefined, null, 'unsupported']) {
+    const f = observedPort(result);
+    await f.port.preflight('device', f.context);
+    assert.deepEqual(f.service, []);
+    const lease = await f.port.join(f.material, f.context);
+    const active = result === 'foreground_service';
+    assert.deepEqual(f.service, active ? [true] : []);
+    await lease.close();
+    await lease.close();
+    assert.deepEqual(f.service, active ? [true, false] : []);
+    assert.deepEqual(f.interruptions, []);
+    assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
+  }
+});
+
+test('native join gets the smaller remaining control or READY lease after preflight', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  for (const [control, expected] of [[270_000, 59_750], [12_000, 11_750], [undefined, 59_750], [250, 0]]) {
+    const f = observedPort('foreground_service');
+    await f.port.preflight('device', f.context);
+    f.native.preflight = async () => { now += 250; };
+    const joining = f.port.join(f.material, f.context, control);
+    if (!expected) {
+      await assert.rejects(joining, { code: 'timeout' });
+      assert.ok(!f.calls.some(([op]) => op === 'join'));
+      assert.deepEqual(f.interruptions, []);
+    } else {
+      const lease = await joining;
+      assert.equal(f.calls.find(([op]) => op === 'join')[2].remainingMs, expected);
+      await lease.close();
+    }
+    assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
+  }
+});
+
+test('a rejected join never reports an established network loss or protected transfer', async () => {
+  for (const code of ['local_wifi_interrupted', 'local_wifi_unavailable']) {
+    const f = observedPort('foreground_service');
+    f.native.join = async () => { throw Object.assign(new Error('join failed'), { code }); };
+    await f.port.preflight('device', f.context);
+    await assert.rejects(f.port.join(f.material, f.context), { code });
+    assert.deepEqual(f.service, []);
+    assert.deepEqual(f.interruptions, []);
+    assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
+  }
+});
+
+test('only an interrupted joined lease reports network loss with current durable progress', async () => {
+  for (const [protection, code, saved] of [
+    ['foreground_service', 'local_wifi_interrupted', true],
+    [undefined, 'local_wifi_interrupted', false],
+    ['foreground_service', 'local_wifi_unavailable', true],
+  ]) {
+    const f = observedPort(protection);
+    let committed = false;
+    await f.port.preflight('device', f.context);
+    const lease = await f.port.join(f.material, f.context, 10_000, () => committed);
+    const reader = await lease.open(request, f.context);
+    committed = saved;
+    f.native.read = async () => { throw Object.assign(new Error('read failed'), { code }); };
+    await assert.rejects(reader.read(3, f.context), { code });
+    await lease.close();
+    assert.deepEqual(f.interruptions, code === 'local_wifi_interrupted' ? [['network_lost', saved]] : []);
+    assert.deepEqual(f.service, protection ? [true, false] : []);
+    assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
+  }
+});
+
+test('cancellation and control expiry cannot be reclassified by a late interrupted read', async () => {
+  for (const expired of [false, true]) {
+    const f = observedPort('foreground_service');
+    await f.port.preflight('device', f.context);
+    const lease = await f.port.join(f.material, f.context, 10_000, () => true);
+    const reader = await lease.open(request, f.context);
+    f.native.read = async () => {
+      if (expired) f.port.controlExpired(true);
+      f.controller.abort();
+      throw Object.assign(new Error('cancelled read'), { code: 'local_wifi_interrupted' });
+    };
+    await assert.rejects(reader.read(3, f.context));
+    await lease.close();
+    assert.deepEqual(f.service, [true, false]);
+    assert.deepEqual(f.interruptions, expired ? [['control_expired', true]] : []);
+    assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
+  }
+});
+
+test('control renewal is opt-in and forwards the exact decimal offset separately from interruptions', () => {
+  const f = fixture(), events = [];
+  assert.equal(f.port.controlRenewalRequired, undefined);
+  const port = createNativeLocalWifiPort(f.native, {
+    async assertOwner() {},
+    onTransferInterrupted: cause => events.push(cause),
+    onControlRenewalRequired: offset => events.push(offset),
+  });
+  port.controlRenewalRequired('9007199254740993');
+  assert.deepEqual(events, ['9007199254740993']);
+});
+
+test('aborting only a stalled read releases the native lease without reporting network loss', async () => {
+  const f = observedPort('foreground_service'), read = new AbortController();
+  await f.port.preflight('device', f.context);
+  const lease = await f.port.join(f.material, f.context, 10_000, () => true);
+  const reader = await lease.open(request, f.context);
+  f.native.read = async () => {
+    read.abort();
+    throw Object.assign(new Error('lease closed'), { code: 'local_wifi_interrupted' });
+  };
+  await assert.rejects(reader.read(3, { ...f.context, signal: read.signal }));
+  await reader.close();
+  await lease.close();
+  assert.equal(f.context.signal.aborted, false);
+  assert.deepEqual(f.interruptions, []);
+  assert.deepEqual(f.service, [true, false]);
+  assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
+});

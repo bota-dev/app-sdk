@@ -10,7 +10,7 @@ declare const performance: { now(): number };
 export interface NativeLocalWifiTransport {
   preflight(): Promise<void>;
   createLease(): Promise<string>;
-  join(handle: string, inputJSON: string): Promise<void>;
+  join(handle: string, inputJSON: string): Promise<string | null | void>;
   open(handle: string, inputJSON: string): Promise<string>;
   read(handle: string, maximumLength: number): Promise<string | null>;
   closeReader(handle: string): Promise<void>;
@@ -22,6 +22,12 @@ export interface NativeLocalWifiOptions {
   assertOwner(peripheralId: string, context: JsHostContext): Promise<void>;
   /** The host Activity can pause while the system handles this association. */
   onSystemNetworkChooserChange?(pending: boolean): void;
+  /** True only for a joined lease protected by a running Android foreground service. */
+  onTransferServiceChange?(active: boolean): void;
+  /** Opt into planned rotation only when the host can drain and re-enter managed recovery. */
+  onControlRenewalRequired?(offset: string): void;
+  /** Only local transport interruptions. Never authorizes a new background join. */
+  onTransferInterrupted?(cause: 'network_lost' | 'control_expired', progressSaved: boolean): void;
 }
 
 /** Safe to import from /runtime without loading React Native or a native engine. */
@@ -55,7 +61,14 @@ export function createNativeLocalWifiPort(
     }
     check(context);
   };
+  const interrupt = (reason: 'network_lost' | 'control_expired', saved: boolean) => {
+    try { options.onTransferInterrupted?.(reason, saved); } catch { /* Observers cannot own cleanup. */ }
+  };
   return {
+    ...(options.onControlRenewalRequired ? {
+      controlRenewalRequired(offset: string) { options.onControlRenewalRequired!(offset); },
+    } : {}),
+    controlExpired(saved) { interrupt('control_expired', saved); },
     async preflight(peripheralId, context, requiresNetwork) {
       check(context); admission = undefined;
       const os = module(context);
@@ -63,7 +76,7 @@ export function createNativeLocalWifiPort(
       await options.assertOwner(peripheralId, context); check(context);
       admission = { key: key(context), peripheralId };
     },
-    async join(material, context) {
+    async join(material, context, controlRemainingMs, progressSaved) {
       check(context);
       const os = module(context), owner = key(context), captured = admission;
       if (!captured || captured.key !== owner) return fail('stale_host_owner', context);
@@ -83,8 +96,15 @@ export function createNativeLocalWifiPort(
       await options.assertOwner(captured.peripheralId, context); check(context);
       const handle = await os.createLease();
       let retired = false, closing: Promise<void> | undefined;
+      let protectedLease = false, joined = false;
+      const service = (active: boolean) => {
+        if (protectedLease === active) return;
+        protectedLease = active;
+        try { options.onTransferServiceChange?.(active); } catch { /* Never strand a network lease. */ }
+      };
       const close = (): Promise<void> => {
         retired = true;
+        service(false);
         if (!closing) closing = Promise.resolve().then(() => os.closeLease(handle)).catch(() => {
           closing = undefined; return fail('cleanup_incomplete', context);
         });
@@ -102,6 +122,9 @@ export function createNativeLocalWifiPort(
           if (retired) return fail('stale_host_owner', c);
           return value;
         } catch (error) {
+          if (joined && !retired && !c.signal.aborted && (error as { code?: string })?.code === 'local_wifi_interrupted') {
+            interrupt('network_lost', progressSaved?.() ?? false);
+          }
           await close(); throw error;
         } finally {
           c.signal.removeEventListener('abort', abort);
@@ -111,13 +134,16 @@ export function createNativeLocalWifiPort(
       };
       try {
         check(context, owner);
-        const remainingMs = material.expiresInSeconds * 1000 - (performance.now() - began);
-        if (remainingMs <= 0) fail('timeout', context);
+        const remainingMs = Math.min(material.expiresInSeconds * 1000, controlRemainingMs ?? Infinity) - (performance.now() - began);
+        if (!Number.isFinite(remainingMs) || remainingMs <= 0) fail('timeout', context);
         await execute(context, async () => {
           try {
             options.onSystemNetworkChooserChange?.(true);
             check(context, owner);
-            await os.join(handle, JSON.stringify({ ssid, password, remainingMs }));
+            const result = await os.join(handle, JSON.stringify({ ssid, password, remainingMs }));
+            check(context, owner);
+            joined = !retired;
+            if (joined && result === 'foreground_service') service(true);
           } finally {
             options.onSystemNetworkChooserChange?.(false);
           }

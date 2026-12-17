@@ -251,6 +251,8 @@ export type { NativeLocalWifiTransport, NativeLocalWifiOptions } from './jsHost/
 
 /** Mandatory local-control AEAD profile supported by this exact SDK. */
 export const LOCAL_WIFI_CONTROL_PROFILE = 2;
+/** The port can report a successfully promoted Android connected-device service. */
+export const LOCAL_WIFI_TRANSFER_SERVICE = true;
 export { createRecordingEditClient } from './recordingEdits';
 export type { RecordingEditFile, RecordingEditSource, RecordingEditRequest, RecordingEditStatus, RecordingEditJournal, RecordingEditHost } from './recordingEdits';
 

@@ -6,6 +6,7 @@ import type {
   JsFilePort, JsHostContext, JsPersistencePort, JsValue, OpaqueHostHandle, RawJsCoreFactory,
 } from './contracts';
 import type { JsEncryptedUploadV2Material, JsEncryptedUploadV2MarkerDocument } from './encryptedUploadV2';
+import { verifiedPrefix } from './contracts';
 import { BotaJsHostError } from './executor';
 
 export interface JsV2HttpRequest {
@@ -525,31 +526,47 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       const target = reduce(slot.input, { type: 'Staging', responseJson: text, genericTarget: slot.externalTarget, expiresAt: slot.session!.expires_at, nowMs: String(now()) });
       exactUrl(target.url);
       check(slot, context);
-      const hashId = `${slot.input.operationId}:managed-source`;
-      options.core.codec('hasherNew', { decoderId: hashId });
-      try {
-        const before = await options.files.metadata(sink, context);
+      const files = options.files;
+      const expected = String(object(evidence).ciphertext_length);
+      const checkLength = async () => {
+        const length = files.durableLength
+          ? await files.durableLength(sink, context)
+          : (await files.metadata(sink, context)).durableUnits;
         check(slot, context);
-        const expected = String(object(evidence).ciphertext_length);
-        if (before.durableUnits !== expected) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-        const size = BigInt(expected);
-        for (let offset = 0n; offset < size;) {
-          check(slot, context);
-          const maximum = Number(size - offset > 65536n ? 65536n : size - offset);
-          const bytes = await options.files.read(sink, offset.toString(), maximum, context);
-          check(slot, context);
-          if (!(bytes instanceof Uint8Array) || bytes.length !== maximum) throw failure('BOTA_UPLOAD_INVALID_DOCUMENT');
-          try { options.core.codec('hasherUpdate', { decoderId: hashId, bytes: Array.from(bytes) }); }
-          finally { bytes.fill(0); }
-          offset += BigInt(maximum);
-        }
-        const proof = object(options.core.codec('hasherSnapshot', { decoderId: hashId }));
-        reduce(slot.input, { type: 'VerifyEvidence', evidence: { ...mapEvidence(evidence),
-          ciphertextLength: proof.length, ciphertextSha256: proof.sha256 } });
-        const after = await options.files.metadata(sink, context);
+        if (length !== expected) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+      };
+      await checkLength();
+      // Check actual storage after any credential or URL renewal. Reusing the last
+      // window's digest would miss a source replacement between transfer and PUT.
+      let proof: { length: JsValue; sha256: JsValue };
+      if (files.inspectPrefix) {
+        const native = await files.inspectPrefix(sink, expected, context);
         check(slot, context);
-        if (after.durableUnits !== expected) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-      } finally { options.core.codec('hasherFree', { decoderId: hashId }); }
+        if (native?.durableUnits !== expected) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+        try { proof = verifiedPrefix(native, expected); }
+        catch { throw failure('BOTA_UPLOAD_INVALID_DOCUMENT'); }
+      } else {
+        const hashId = `${slot.input.operationId}:managed-source`;
+        options.core.codec('hasherNew', { decoderId: hashId });
+        try {
+          const size = BigInt(expected);
+          for (let offset = 0n; offset < size;) {
+            check(slot, context);
+            const maximum = Number(size - offset > 65536n ? 65536n : size - offset);
+            const bytes = await options.files.read(sink, offset.toString(), maximum, context);
+            check(slot, context);
+            if (!(bytes instanceof Uint8Array) || bytes.length !== maximum) throw failure('BOTA_UPLOAD_INVALID_DOCUMENT');
+            try { options.core.codec('hasherUpdate', { decoderId: hashId, bytes: Array.from(bytes) }); }
+            finally { bytes.fill(0); }
+            offset += BigInt(maximum);
+          }
+          const snapshot = object(options.core.codec('hasherSnapshot', { decoderId: hashId }));
+          proof = { length: snapshot.length!, sha256: snapshot.sha256! };
+        } finally { options.core.codec('hasherFree', { decoderId: hashId }); }
+      }
+      reduce(slot.input, { type: 'VerifyEvidence', evidence: { ...mapEvidence(evidence),
+        ciphertextLength: proof.length, ciphertextSha256: proof.sha256 } });
+      await checkLength();
       stagingRequest(); // Recheck expiry after hashing the file.
       await track(slot, options.uploadFile(target as JsV2UploadTarget, sink, context));
       check(slot, context);

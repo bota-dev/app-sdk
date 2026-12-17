@@ -1,5 +1,9 @@
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
+import { verifiedPrefix } from './contracts';
+
+declare const performance: { now(): number };
+const CONTROL_LIFETIME_MS = 270_000;
 import { canonical, checkpointCoversRecording, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 import { logger } from '../utils/logger';
 
@@ -47,7 +51,10 @@ export interface JsLocalWifiPort {
   preflight(peripheralId: string, context: JsHostContext, requiresNetwork?: boolean): Promise<void>;
   /** Join WPA2-CCMP SoftAP. Never infer authorization from a BLE name/JustWorks.
    * On rejection/cancellation, join must clean up any partially acquired network. */
-  join(material: JsLocalWifiMaterial, context: JsHostContext): Promise<JsLocalWifiLease>;
+  join(material: JsLocalWifiMaterial, context: JsHostContext, controlRemainingMs?: number, progressSaved?: () => boolean): Promise<JsLocalWifiLease>;
+  /** Called after the joined reader and authenticated CLOSE/OFF drain, never to extend a key. */
+  controlRenewalRequired?(offset: string): void;
+  controlExpired?(progressSaved: boolean): void;
 }
 interface Options {
   savedTransfer?: SavedTransfer;
@@ -62,7 +69,7 @@ interface Options {
   maximumWriteBytes: number;
   gatt<T>(context: JsHostContext, body: () => Promise<T>): Promise<T>;
   checkOwner(context: JsHostContext): void;
-  inspect(prefix: string, flush: boolean, context: JsHostContext): Promise<{ length: string; sha256: JsValue }>;
+  inspect(prefix: string, flush: boolean, context: JsHostContext, final?: boolean): Promise<{ length: string; sha256: JsValue }>;
   controlGrant(sessionId: string, context: JsHostContext): Promise<string>;
   recovery?(checkpoint: JsValue, context: JsHostContext): Promise<JsValue>;
   sendSignedBlob(kind: number, envelope: Uint8Array, context: JsHostContext): Promise<void>;
@@ -88,6 +95,9 @@ export class JsLocalWifiTransfer {
   private closePromise: Promise<void> | undefined;
   private context: JsHostContext | undefined;
   private expiry: ReturnType<typeof setTimeout> | undefined;
+  private controlDeadline = 0;
+  private progressSaved = false;
+  private renewalOffset: string | undefined;
   private controlAttempted = false;
   private controlFinished = false;
   private transferred = false;
@@ -124,8 +134,17 @@ export class JsLocalWifiTransfer {
     if (context.signal.aborted) abort();
     this.context = { ...context, signal: this.controller.signal };
     this.active = this.transfer(this.context, authorizationSha256, manifestLength).finally(async () => {
-      context.signal.removeEventListener('abort', abort);
-      await this.releaseNetwork();
+      try {
+        await this.releaseNetwork();
+        if (this.renewalOffset !== undefined) {
+          // No continuation on uncertain CLOSE/OFF, owner retirement, or Stop.
+          this.check(this.context!);
+          this.retireControl();
+          if (await this.removeSubscriptions()) throw new BotaJsHostError('cleanup_incomplete', context.operation);
+          this.check(this.context!);
+          this.options.ports.localWifi!.controlRenewalRequired!(this.renewalOffset);
+        }
+      } finally { context.signal.removeEventListener('abort', abort); }
     });
     return this.active;
   }
@@ -139,11 +158,8 @@ export class JsLocalWifiTransfer {
       await this.active?.catch(() => undefined);
       let failure: unknown;
       try { await this.releaseNetwork(); } catch (error) { failure = error; }
-      // A failed close remains owned and retryable; never forget a live subscription.
-      for (const subscription of [...this.subscriptions].reverse()) {
-        try { await subscription.remove(); this.subscriptions.splice(this.subscriptions.indexOf(subscription), 1); }
-        catch (error) { failure ??= error; this.options.onCleanupFailure(error); }
-      }
+      const removalFailure = await this.removeSubscriptions();
+      failure ??= removalFailure;
       if (this.receiverId !== undefined) {
         this.rpc('Free', { id: this.receiverId }); this.receiverId = undefined;
       }
@@ -154,6 +170,19 @@ export class JsLocalWifiTransfer {
     })();
     void this.closePromise.catch(() => { this.closePromise = undefined; });
     return this.closePromise;
+  }
+  private async removeSubscriptions(): Promise<unknown> {
+    let failure: unknown;
+    // A failed close remains owned and retryable. Even if a later cleanup
+    // succeeds, the failed attempt must not have authorized a successor.
+    for (const subscription of [...this.subscriptions].reverse()) {
+      try { await subscription.remove(); this.subscriptions.splice(this.subscriptions.indexOf(subscription), 1); }
+      catch (error) {
+        failure ??= error ?? new BotaJsHostError('cleanup_incomplete', 'TransferRecording');
+        this.options.onCleanupFailure(error);
+      }
+    }
+    return failure;
   }
   async removeCheckpoint(context: JsHostContext): Promise<void> {
     await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
@@ -208,7 +237,8 @@ export class JsLocalWifiTransfer {
     }
     // The original upload authorization has already consumed its own nonce.
     // Allow at most 270 seconds locally: the device nonce can be 30 seconds old.
-    this.controlExpiry = setTimeout(() => this.cancel(), 270000);
+    this.controlDeadline = performance.now() + CONTROL_LIFETIME_MS;
+    this.controlExpiry = setTimeout(() => this.expire(context), CONTROL_LIFETIME_MS);
     let grant = await this.step(context, () => this.options.controlGrant(String(this.request.transport_session_id), context));
     let admitted: Record<string, JsValue>;
     try { admitted = obj(this.rpc('ControlCreate', { session_id: this.request.transport_session_id!, response_json: grant })); }
@@ -286,6 +316,11 @@ export class JsLocalWifiTransfer {
     this.transferred = true;
     return { manifest: bytes(result.manifest), evidence: result.evidence! };
   }
+  private expire(context: JsHostContext): void {
+    if (context.signal.aborted || this.controlFinished || this.transferred) return;
+    try { this.options.ports.localWifi?.controlExpired?.(this.progressSaved); }
+    finally { this.cancel(); }
+  }
   private async download(plan: Record<string, JsValue>, context: JsHostContext): Promise<void> {
     const command = number(this.metadata.LOCAL_WIFI_LINK_OPEN);
     await this.write(bytes(this.rpc('Link', { command, session_id: this.request.transport_session_id! })), context);
@@ -304,26 +339,90 @@ export class JsLocalWifiTransfer {
       for (const key of ['password', 'tlsSpkiSha256', 'downloadToken']) (m[key] as number[]).fill(0);
       break;
     }
-    this.expiry = setTimeout(() => this.cancel(), Math.min(this.material.expiresInSeconds, 2147483) * 1000);
-    this.lease = await this.options.ports.localWifi!.join(this.material, context); this.check(context);
+    const ttl = Math.min(this.material.expiresInSeconds, 2147483) * 1000;
+    const readyDeadline = performance.now() + ttl;
+    this.expiry = setTimeout(() => this.expire(context), ttl);
+    // Reserve one normal CLOSE/OFF timeout. Short READY leases keep half their
+    // lifetime for useful work. Starting the hotspot never resets the control clock.
+    const reserve = number(this.metadata.operationTimeoutMs);
+    const renewAt = Math.min(this.controlDeadline - reserve, readyDeadline - Math.min(reserve, ttl / 2));
+    // READY cannot extend the lifetime of the original control key, even when
+    // Android suspends JS timers. The native reader enforces the shorter deadline.
+    const remaining = this.controlDeadline - performance.now();
+    if (remaining <= 0) throw new BotaJsHostError('timeout', context.operation);
+    this.lease = await this.options.ports.localWifi!.join(this.material, context, remaining, () => this.progressSaved); this.check(context);
     this.reader = await this.lease.open({ path: String(plan.path), offset: decimal(plan.offset), etag: String(plan.etag) }, context); this.check(context);
     this.rpc('Response', { id: this.receiverId!, response: this.reader.response as unknown as JsValue });
-    let offset = BigInt(decimal(plan.offset));
-    for (;;) {
-      const value = await this.step(context, () => this.reader!.read(65536, context));
-      if (value === null) break;
-      try {
-        const start = decimal(this.rpc('Chunk', { id: this.receiverId!, length: value.length }));
-        await this.step(context, () => this.options.ports.files!.append(this.options.sink, start, value, context));
-        offset += BigInt(value.length);
-        const proof = await this.options.inspect(offset.toString(), true, context); this.check(context);
-        const checkpoint = this.rpc('Flushed', { id: this.receiverId!, proof: { byte_length: proof.length, prefix_sha256: proof.sha256 } });
-        await this.saveCheckpoint(checkpoint, context);
-        this.rpc('Saved', { id: this.receiverId!, checkpoint });
-      } finally { value.fill(0); }
+    if (!this.options.ports.localWifi!.controlRenewalRequired) {
+      await this.receive(decimal(plan.offset), context);
+    } else {
+      // A single alarm for the whole download. It can stop a stalled read,
+      // never a file append, fsync, digest or journal replacement.
+      const read = new AbortController();
+      const stop = () => read.abort();
+      context.signal.addEventListener('abort', stop, { once: true });
+      const timer = setTimeout(stop, Math.max(0, renewAt - performance.now()));
+      try { await this.receive(decimal(plan.offset), context, { renewAt, read: { ...context, signal: read.signal } }); }
+      finally {
+        clearTimeout(timer);
+        context.signal.removeEventListener('abort', stop);
+      }
     }
     await this.reader.close(); this.reader = undefined;
     this.check(context); this.rpc('ReaderClosed', { id: this.receiverId! });
+  }
+  private async receive(startOffset: string, context: JsHostContext,
+    rotation?: { renewAt: number; read: JsHostContext }): Promise<void> {
+    let offset = BigInt(startOffset);
+    for (;;) {
+      const value = await this.readChunk(context, offset.toString(), rotation);
+      if (value === null) break;
+      try {
+        const start = decimal(this.rpc('Chunk', { id: this.receiverId!, length: value.length }));
+        const files = this.options.ports.files!;
+        offset += BigInt(value.length);
+        const end = offset.toString();
+        const final = end === this.request.ciphertext_length;
+        let proof;
+        if (!final && files.appendVerified && files.inspectPrefix) {
+          // The native port syncs and verifies the appended bytes before returning.
+          proof = verifiedPrefix(await this.step(context, () =>
+            files.appendVerified!(this.options.sink, start, value, context)), end);
+        } else {
+          await this.step(context, () => files.append(this.options.sink, start, value, context));
+          proof = await this.options.inspect(end, true, context, final);
+        }
+        this.check(context);
+        const checkpoint = this.rpc('Flushed', { id: this.receiverId!, proof: { byte_length: proof.length, prefix_sha256: proof.sha256 } });
+        await this.saveCheckpoint(checkpoint, context);
+        this.rpc('Saved', { id: this.receiverId!, checkpoint });
+        this.progressSaved = true;
+      } finally { value.fill(0); }
+    }
+  }
+  private async readChunk(context: JsHostContext, offset: string,
+    rotation?: { renewAt: number; read: JsHostContext }): Promise<Uint8Array | null> {
+    // Inherited bytes alone never trigger renewal. After the last chunk,
+    // reader EOF, FINISH and the receipt path must still run normally.
+    if (!rotation || !this.progressSaved || offset === this.request.ciphertext_length) {
+      return this.step(context, () => this.reader!.read(65536, context));
+    }
+    this.check(context);
+    if (!rotation.read.signal.aborted && performance.now() < rotation.renewAt) {
+      try {
+        const value = await this.reader!.read(65536, rotation.read);
+        this.check(context);
+        if (!rotation.read.signal.aborted) return value;
+        value?.fill(0);
+      } catch (error) {
+        if (!rotation.read.signal.aborted || (error as { code?: string })?.code === 'cleanup_incomplete') throw error;
+      }
+    }
+    // Cancellation by the owner, authentication failure and expiry take
+    // precedence over a scheduled rotation. Only a Rust Saved prefix qualifies.
+    this.check(context);
+    this.renewalOffset = offset;
+    throw new BotaJsHostError('operation_cancelled', context.operation);
   }
   private async saveCheckpoint(checkpoint: JsValue, context: JsHostContext): Promise<void> {
     const journal = { scope: this.options.sink.scope, sinkId: this.options.sink.id, checkpoint };

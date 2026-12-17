@@ -4379,7 +4379,10 @@
                 "returnTypeAnnotation": {
                   "type": "PromiseTypeAnnotation",
                   "elementType": {
-                    "type": "VoidTypeAnnotation"
+                    "type": "NullableTypeAnnotation",
+                    "typeAnnotation": {
+                      "type": "StringTypeAnnotation"
+                    }
                   }
                 },
                 "params": [
@@ -4630,5 +4633,5 @@
       }
     ]
   },
-  "contractDigest": "50080b0e0815619de11e3be6d6d0132a2df76c2feaae591cc791d236366f7390"
+  "contractDigest": "85e4f6de7160edc47cda75c4dfe13dd82876321419b19df3a5c41e4853f4331c"
 }
