@@ -35,6 +35,59 @@ These contracts cover normal backgrounding and lock within a live session.
 Force-quit, process termination and recording transfer during lock have separate
 qualification requirements. Firmware advertising intervals are integration measurements.
 
+## Foreground automatic reconnect
+
+The generated Android and iOS runtime keeps one owner for a pending system
+connection. The following scan policy applies to the first scan of a new
+automatic loop when no such request owns recovery. The host checks foreground
+visibility immediately before starting. Only Android requests PLX LowLatency.
+The OS controls radio duty cycle.
+
+- An exact OS identifier or advertised address still stops scanning immediately.
+- The host observes a single candidate for 400 ms after receiving a structured
+  manufacturer model and serial suffix. The Rust host policy checks the model,
+  the target serial's final four characters, the derived name, the address
+  and any saved model or address. A different Bota candidate, conflicting
+  evidence, loss of visibility or a paused loop disarms early completion.
+  Duplicates never restart the timer. Legacy address-only payloads can match
+  an exact address but cannot trigger the shortened observation by name.
+- The original five-second limit still wins if it expires first. The same
+  scan timer is consumed at most once. Rust selects probes after the stop
+  acknowledgement and verifies the full serial. Link security, adoption,
+  subsequent attempts, explicit connects, pairing, OTA and retry timing retain
+  their existing paths. Set `earlyReconnectProbe: false` on the generated
+  runtime to disable only the shortened observation.
+- After the serial check, a mobile reconnect fills absent name and address
+  fields using a prior record only within the current persistence namespace,
+  for the same serial and OS peripheral ID. Fresh fields take precedence.
+  A direct known-device recovery can therefore preserve the previous address
+  for a subsequent scan even if the OS identifier later changes.
+- The optional BLE observer reports `reconnect_discovery` from scan start to
+  the first connect request, including scan teardown, and `reconnect_total`
+  from starting the link workflow through secure identity adoption or failure.
+  Known recovery does not scan. Use detailed `connect`, `discover` and
+  `security` stages to separate link, service and admission costs. The
+  application `deviceConnected` event can follow adoption, including status
+  monitor setup on known recovery. Use that event for user-visible latency.
+  The new events carry no serial, peripheral ID, address or packet data.
+
+### Implementation review
+
+| Requirement | Evidence and local verification | Status and remaining verification |
+| --- | --- | --- |
+| One foreground scan on both platforms | `reconnectScan.test.mjs` exercises OS scan options, exact priority, duplicates, ambiguity, cutoff, visibility, pause, retries and opt-out | Simulated radio passed. Measure discovery on physical devices. |
+| Preserve verified hints and fail closed on identity mismatch | `deviceAdapter.test.mjs` checks scoped cache reuse, OS ID rotation, corrupt data, same-suffix serial mismatch and security order | Generated runtime passed. Include rebind and multi-device hardware cases. |
+| Shared decision and privacy | `host_policy.rs`, `verify-js-core.mjs`, and Demo `test-reconnect-diagnostics.mjs` check host policy parity and log filtering | Local checks passed. Inspect timing exports from an installed candidate. |
+| Preserve other workflows | SDK and Demo suites cover known-device recovery, explicit reconnect, pairing, upload and firmware OTA | No package or OTA publication. Physical background, transfer and firmware acceptance remain open. |
+
+For acceptance, compare the same phone and firmware with the device already
+in slow advertising. Measure scan start to first matching advertisement and
+to verified `deviceConnected` separately. For known recovery use link loss or
+return to range as the start. Include at least 100 cycles per condition and
+report discovery by five seconds, recovery by five and ten seconds, wrong
+serials, duplicate connects and current draw. A simulated 400 ms observation
+does not establish a five-second radio or connection guarantee.
+
 ## Resuming a V2 recording after a phone Bluetooth power cycle
 
 Powering off Bluetooth retires the current GATT connection. When the adapter

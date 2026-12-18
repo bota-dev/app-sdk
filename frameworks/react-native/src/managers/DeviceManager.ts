@@ -10,6 +10,7 @@ import type { FindBindingProvider } from '../findDevice';
 import type { FindDeviceCapabilities, FindDeviceStatus } from '../findDevice';
 import EventEmitter from 'eventemitter3';
 import { getCompatibilityBluetoothState } from '../compatibility/bluetoothState';
+import { initialAutoReconnect } from '../reconnectPolicy';
 import type { ClientPresence } from '../clientPresence';
 
 import type {
@@ -131,6 +132,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   private scanActive = false;
   private autoReconnectEnabled = false;
   private autoReconnectSerial: string | null = null;
+  private initialScan?: AbortController;
   private autoReconnectTimer: ReturnType<typeof setInterval> | null = null;
   private autoReconnectAttempting = false;
   private knownReconnect?: { serial: string; controller: AbortController; work: Promise<ConnectedDevice> };
@@ -1094,7 +1096,8 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     if (this.radioUnavailable) return;
     if (this.knownReconnect && !this.knownReconnect.controller.signal.aborted) return;
     if (this.autoReconnectTimer || !this.autoReconnectSerial) return;
-    const attempt = async (): Promise<void> => {
+    this.initialScan = new AbortController();
+    const attempt = async (initial?: AbortSignal): Promise<void> => {
       const serialNumber = this.autoReconnectSerial;
       if (
         !this.autoReconnectEnabled ||
@@ -1112,7 +1115,8 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       if (this.autoReconnectAttempting) return;
       this.autoReconnectAttempting = true;
       try {
-        await this.reconnect(serialNumber, { scanTimeout: 5_000 });
+        const options = { scanTimeout: 5_000, [initialAutoReconnect]: initial };
+        await this.reconnect(serialNumber, options);
         this.stopAutoReconnectLoop();
       } catch {
         // The timer owns retries; callers still receive errors from reconnect().
@@ -1120,11 +1124,14 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         this.autoReconnectAttempting = false;
       }
     };
-    void attempt();
+    void attempt(this.initialScan.signal);
     this.autoReconnectTimer = setInterval(() => void attempt(), 3_000);
   }
 
   private stopAutoReconnectLoop(): void {
+    // Revoke only the early scan deadline. Pause still joins existing work.
+    this.initialScan?.abort();
+    this.initialScan = undefined;
     if (!this.autoReconnectTimer) return;
     clearInterval(this.autoReconnectTimer);
     this.autoReconnectTimer = null;

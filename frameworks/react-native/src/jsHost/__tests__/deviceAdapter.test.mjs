@@ -42,6 +42,7 @@ function fixture(options = {}) {
       async subscribe() { return { async remove() {} }; },
     },
   };
+  options.preparePorts?.(ports);
   return { core, calls, saved, values, metadata, ports, adapter: createJsDeviceAdapter(core, ports, options.adapterOptions) };
 }
 for (const serialMatches of [true, false]) {
@@ -3553,3 +3554,98 @@ test('DES-005 uses the selected connection, frozen pages and explicit self-test 
   await session.confirm(session.prompt.prompt_id,'pass');assert.equal((await session.readTest()).overall,'failed');
   await session.close();assert.equal(removeCount,1);assert.equal(calls.at(-1),48);
 });
+
+for (const platform of ['android', 'ios']) {
+  for (const variant of ['same', 'other ID', 'other serial', 'no prior record', 'malformed', 'read failed']) {
+    test(platform + ' known reconnect fills absent advertising hints only for the verified identity: ' + variant,
+      { timeout: 5000 }, async t => {
+        const f = fixture({ platform });
+        t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+        const serial = 'C8SU2XXWHI', id = 'bound-id', key = 'connection/' + serial;
+        const name = 'Bota Note XWHI', advertised_address = '12:34:56:78:9A:BC';
+        const prior = { device: variant === 'other serial' ? 'OTHER00001' : serial, candidate: {
+          peripheral_id: variant === 'other ID' ? 'old-phone-id' : id, name, advertised_address, rssi: -45,
+        } };
+        if (variant !== 'no prior record') f.saved.set(key, variant === 'malformed' ? { device: serial, candidate: [] } : prior);
+        if (variant === 'read failed') f.ports.persistence.load = async () => { throw new Error('storage unavailable'); };
+        await f.adapter.configure();
+        const result = await f.adapter.reconnectKnown(serial, id, new AbortController().signal);
+        assert.equal(result.serialNumber, serial);
+        assert.deepEqual(f.saved.get(key), { device: serial, candidate: { peripheral_id: id, rssi: -127,
+          name: variant === 'same' ? name : null, advertised_address: variant === 'same' ? advertised_address : null } });
+      });
+  }
+
+  for (const match of [true, false]) {
+    test(platform + ' shortened scan still checks full serial before security, persistence and adoption: ' + match,
+      { timeout: 5000 }, async t => {
+        const events = [];
+        let secure = 0;
+        const serial = 'C8SU2XXWHI', key = 'connection/' + serial;
+        const initial = { device: serial, candidate: { peripheral_id: 'old', name: 'Bota Note', advertised_address: null } };
+        const candidate = { peripheral_id: 'private', name: 'Bota Note XWHI', rssi: -45, advertised_address: '12:34:56:78:9A:BC' };
+        const f = fixture({ platform, adapterOptions: { bleDiagnostics: { level: () => 'debug', onEvent: e => events.push(e) } },
+          preparePorts(ports) {
+            ports.lifecycle = { current: () => 'foreground', backgroundExecution: false, observe: () => ({ async remove() {} }) };
+            ports.ble.advertisementMetadata = () => ({ deviceType: 'bota_note', serialSuffix: 'XWHI' });
+            ports.ble.ensureSecure = async () => { secure++; };
+            ports.ble.scan = async (_, notify) => {
+              notify(candidate);
+              return { async remove() { f.calls.push('stop-scan'); } };
+            };
+          } });
+        t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+        f.saved.set(key, initial);
+        if (!match) f.values.set(f.metadata.CHAR_SERIAL_NUMBER, Buffer.from('OTHER0XWHI'));
+        const adapter = f.adapter;
+        await adapter.configure();
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const work = adapter.reconnect(serial, { initialAutoReconnect: new AbortController().signal,
+          scanTimeoutMs: 5000, connectionTimeoutMs: 10000 });
+        const checked = match ? work : assert.rejects(work, { code: 'device_not_found' });
+        await new Promise(resolve => setImmediate(resolve));
+        t.mock.timers.tick(400);
+        const result = await checked;
+        assert.equal(f.calls[0], 'stop-scan');
+        assert.deepEqual(f.calls[1], ['connect', 'private']);
+        assert.equal(secure, match ? 1 : 0);
+        if (match) {
+          assert.equal(result.serialNumber, serial);
+          assert.deepEqual(f.saved.get(key).candidate, candidate);
+          for (const stage of ['reconnect_discovery', 'connect', 'discover', 'security', 'reconnect_total']) {
+            assert.ok(events.some(e => e.stage === stage && e.outcome === 'ok'), stage);
+          }
+        } else {
+          assert.equal(f.saved.get(key), initial);
+          assert.ok(f.calls.some(call => call[0] === 'disconnect' && call[1] === 'private'));
+          assert.equal(f.calls.some(call => call[0] === 'write'), false);
+        }
+      });
+  }
+}
+
+test('known recovery preserves the address for a later rotated OS ID, then fresh fields take precedence',
+  { timeout: 5000 }, async t => {
+    const f = fixture();
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    const serial = 'C8SU2XXWHI', key = 'connection/' + serial;
+    const advertised_address = '12:34:56:78:9A:BC';
+    f.saved.set(key, { device: serial, candidate: { peripheral_id: 'old', name: 'Bota Note', advertised_address, rssi: -50 } });
+    await f.adapter.configure();
+    await f.adapter.reconnectKnown(serial, 'old', new AbortController().signal);
+    await f.adapter.disconnect();
+    const rotated = { peripheral_id: 'new', name: 'Bota Note XWHI', advertised_address, rssi: -43 };
+    f.ports.ble.scan = async (_, notify) => {
+      notify(rotated);
+      return { async remove() {} };
+    };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const result = await f.adapter.reconnect(serial, { scanTimeoutMs: 5000, connectionTimeoutMs: 10000 });
+    assert.equal(result.id, 'new', 'address selects the rotated peripheral without ticking a timer');
+    assert.deepEqual(f.saved.get(key).candidate, rotated);
+    await f.adapter.disconnect();
+    const partial = { ...rotated, advertised_address: null, name: 'Bota Note', rssi: -37 };
+    f.ports.ble.scan = async (_, notify) => { notify(partial); return { async remove() {} }; };
+    await f.adapter.reconnect(serial, { scanTimeoutMs: 5000, connectionTimeoutMs: 10000 });
+    assert.deepEqual(f.saved.get(key).candidate, { ...partial, advertised_address });
+  });
