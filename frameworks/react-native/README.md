@@ -64,6 +64,14 @@ runtime includes the decoder. Native bridges need matching rebuilt platform
 SDKs. Upgrade readers before enabling the code on firmware because older
 React Native decoders display unknown device states as idle.
 
+## Recording Start rejections (unreleased)
+
+When `requestStartRecording` returns `success: false`, check `error`.
+For `low_battery`, ask the user to charge the recorder. For `storage_full`,
+ask them to free space on the recorder. Wait for the user to try again.
+Older firmware can return `invalid_state` without identifying either cause.
+See the [firmware results](../../FIRMWARE_PROTOCOL.md#recording-start-rejections-unreleased).
+
 ## Optional recording activity
 
 The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
@@ -480,6 +488,22 @@ await BotaClient.waitForBluetooth();
 
 The `BotaClient.devices`, `BotaClient.recordings`, and `BotaClient.ota`
 managers become available after configuration completes.
+
+In unreleased React Native source, `devices.enableAutoReconnect(serial)`
+registers a single target. Read `devices.getAutoReconnectState(serial)` and
+subscribe with `devices.onAutoReconnectStateChanged((serial, state) => ...)`.
+Call `.remove()` on the returned subscription during teardown.
+
+- `idle` means this target has no automatic recovery registration.
+- `waiting` means registered with no scheduled attempt.
+- `searching` covers the bound system request or a scheduled foreground search.
+- `connected` means this target has an adopted connection.
+
+When returning to the foreground, call `devices.retryAutoReconnect(serial)`
+after checking the account, device, OTA and manual disconnect guards. It
+reconsiders a waiting target without enabling a disabled one. Android hosts
+using `createBackgroundBleSession` should also resume their native session.
+See [recovery and security boundaries](../../docs/parity/ble-link-security.md#disconnect-and-reconnect).
 
 Published beta.15 workspace coordination adds
 `await BotaClient.devices.pauseAutoReconnect()`. Fence new reconnect work and

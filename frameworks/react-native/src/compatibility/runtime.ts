@@ -1,11 +1,15 @@
 import type { ConnectedDevice } from '../models/Device';
 import type { BotaDeviceSDKClient } from '../client';
 
+/** Only an approved transient recovery lost its native backoff service. */
+export class BackgroundRetryUnavailable extends Error {}
+
 /** The generated mobile runtime alone supplies same-manager system reconnection. */
 export interface BackgroundBleOwner {
   connect(serial: string, id: string, signal: AbortSignal): Promise<ConnectedDevice>;
   setActive(active: boolean): void;
   canRecover?(): boolean;
+  canScan?(): boolean;
   waitForRetry?(error: unknown, attempt: number, signal: AbortSignal, status?: boolean): Promise<void>;
 }
 export const backgroundBleOwners = new WeakMap<BotaDeviceSDKClient, BackgroundBleOwner>();

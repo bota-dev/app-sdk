@@ -2101,7 +2101,9 @@ public final class dev/bota/sdk/model/RecordingControlError : java/lang/Enum {
 	public static final field InvalidGrant Ldev/bota/sdk/model/RecordingControlError;
 	public static final field InvalidResponse Ldev/bota/sdk/model/RecordingControlError;
 	public static final field InvalidState Ldev/bota/sdk/model/RecordingControlError;
+	public static final field LowBattery Ldev/bota/sdk/model/RecordingControlError;
 	public static final field NotRecording Ldev/bota/sdk/model/RecordingControlError;
+	public static final field StorageFull Ldev/bota/sdk/model/RecordingControlError;
 	public static final field UnknownError Ldev/bota/sdk/model/RecordingControlError;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getWireValue ()Ljava/lang/String;

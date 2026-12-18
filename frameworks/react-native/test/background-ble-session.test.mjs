@@ -48,3 +48,19 @@ test('native methods are checked and cancellation targets only the submitted ret
   second.abort(); await two;
   assert.equal(cancelled.length, 2);
 });
+
+for (const failure of ['throw', 'missing-promise']) {
+  test(`Android activation does not escape into the connection callback (${failure})`, async () => {
+    let warnings = 0;
+    const session = createBackgroundBleSession('android', {
+      setActive() { if (failure === 'throw') throw new Error('native unavailable'); },
+      async waitToRetryFor() {}, async cancelRetry() {},
+    }, () => true, () => warnings++);
+    session.backgroundBle.setActive(true);
+    await tick();
+    assert.equal(warnings, 1);
+    assert.equal(session.backgroundBle.canRecover(), false);
+    session.backgroundBle.setActive(false);
+    await tick();
+  });
+}

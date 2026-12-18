@@ -37,6 +37,8 @@ public enum class RecordingControlError(public val wireValue: String) {
     InvalidState("invalid_state"),
     InvalidResponse("invalid_response"),
     UnknownError("unknown_error"),
+    LowBattery("low_battery"),
+    StorageFull("storage_full"),
 }
 
 public data class RecordingControlResult(

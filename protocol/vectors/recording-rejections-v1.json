@@ -1,0 +1,6 @@
+[
+  { "bytes": [0, 0, 0, 0, 0, 6], "error": "invalid_state" },
+  { "bytes": [0, 0, 0, 0, 0, 7], "error": "low_battery" },
+  { "bytes": [0, 0, 0, 0, 0, 8], "error": "storage_full" },
+  { "bytes": [0, 0, 0, 0, 0, 9], "error": "unknown_error" }
+]

@@ -9,14 +9,14 @@ use bota_device_sdk_core::{
     protocol::{
         CommonHeaderV2, ConfirmV2, DeprovisionFailure, DeprovisionResult,
         EncryptedUploadV2SignedBlob, EncryptedUploadV2Transfer, MarkerChunkV2,
-        RecordingControlCommand, RecordingControlError, ResumeV2, StartV2, TransferCommand,
-        WiFiConfigResult, WiFiScanUpdate, WiFiStatus, WindowAckV2,
-        decode_encrypted_upload_v2_signed_blob, decode_encrypted_upload_v2_status,
-        decode_encrypted_upload_v2_transfer, encode_connection_settings, encode_device_command,
-        encode_encrypted_upload_v2_signed_blob, encode_encrypted_upload_v2_transfer,
-        encode_recording_control_command, encode_transfer_command, parse_connection_settings,
-        parse_deprovision_result, parse_recording_control_result, parse_recording_list,
-        parse_wifi_config_result, parse_wifi_scan_result, parse_wifi_status_info,
+        RecordingControlCommand, ResumeV2, StartV2, TransferCommand, WiFiConfigResult,
+        WiFiScanUpdate, WiFiStatus, WindowAckV2, decode_encrypted_upload_v2_signed_blob,
+        decode_encrypted_upload_v2_status, decode_encrypted_upload_v2_transfer,
+        encode_connection_settings, encode_device_command, encode_encrypted_upload_v2_signed_blob,
+        encode_encrypted_upload_v2_transfer, encode_recording_control_command,
+        encode_transfer_command, parse_connection_settings, parse_deprovision_result,
+        parse_recording_control_result, parse_recording_list, parse_wifi_config_result,
+        parse_wifi_scan_result, parse_wifi_status_info,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -533,7 +533,7 @@ pub fn decode_recording_control_result_dto(bytes: &[u8]) -> Result<WebResult, De
     let result = parse_recording_control_result(bytes)?;
     Ok(match result.error {
         None => success_result(),
-        Some(error) => failure_result(recording_control_error(error), None),
+        Some(error) => failure_result(error.as_str(), None),
     })
 }
 
@@ -866,18 +866,6 @@ const fn failure_result(error: &'static str, error_raw: Option<u8>) -> WebResult
         success: false,
         error: Some(error),
         error_raw,
-    }
-}
-
-const fn recording_control_error(error: RecordingControlError) -> &'static str {
-    match error {
-        RecordingControlError::AlreadyRecording => "already_recording",
-        RecordingControlError::NotRecording => "not_recording",
-        RecordingControlError::InvalidGrant => "invalid_grant",
-        RecordingControlError::GrantExpired => "grant_expired",
-        RecordingControlError::InvalidState => "invalid_state",
-        RecordingControlError::InvalidResponse => "invalid_response",
-        RecordingControlError::UnknownError => "unknown_error",
     }
 }
 

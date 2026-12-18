@@ -11,6 +11,20 @@ const start = generation => ({ version: 1, action: 'start', generation,
   operation: 'Discover', cancellation_id: cancellation, capabilities: ['Ble', 'Timer'],
   command: { DiscoverDevices: { timeout_ms: '100', allow_duplicates: false } } });
 
+test('Start preserves firmware rejection reasons without interpreting snapshot UUID bytes', () => {
+  const cases = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/recording-rejections-v1.json', import.meta.url), 'utf8'));
+  const decode = bytes => core.codec('decodeRecordingControlNotification', { action: 'start', bytes });
+  for (const { bytes, error } of cases) {
+    const result = decode(bytes);
+    assert.equal(result.success, false);
+    assert.equal(result.error, error);
+    const snapshot = [1, 0, 1, 2, 3, bytes[5], ...Array(12).fill(0)];
+    assert.equal(decode(snapshot).success, true);
+    assert.equal(decode([...snapshot, 0, 0, 0, 0]), null);
+    assert.equal(decode([...snapshot, 0, 0, 0, 0, 0]), null);
+  }
+});
+
 test('generated provisioning relays an opaque envelope only through the credential characteristic', () => {
   const engine = core.createEngine();
   const context = { version: 1, generation: '1', operation: 'Provision', cancellation_id: cancellation };

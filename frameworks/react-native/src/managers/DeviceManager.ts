@@ -20,6 +20,7 @@ import type {
 } from '../client';
 import {
   backgroundBleOwners,
+  BackgroundRetryUnavailable,
   statusInterruptions,
   getCompatibilityClient,
   subscribeToCompatibilityDisconnections,
@@ -53,6 +54,7 @@ import { DeviceError, ProvisioningError } from '../utils/errors';
 import { logger } from '../utils/logger';
 
 type Subscription = { remove(): void };
+type AutoReconnectState = 'idle' | 'waiting' | 'searching' | 'connected';
 
 export type RecordingGrantFetcher = ((
   nonce: string | null, signal?: AbortSignal
@@ -134,7 +136,10 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   private autoReconnectSerial: string | null = null;
   private initialScan?: AbortController;
   private autoReconnectTimer: ReturnType<typeof setInterval> | null = null;
-  private autoReconnectAttempting = false;
+  private readonly reconnectListeners = new Set<(serialNumber: string, state: AutoReconnectState) => void>();
+  private recoveryPending = false;
+  private recoveryBlocked = false;
+  private lastReconnectState: AutoReconnectState = 'idle';
   private knownReconnect?: { serial: string; controller: AbortController; work: Promise<ConnectedDevice> };
   private userDisconnected = false;
   private destroyed = false;
@@ -170,18 +175,11 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         this.radioUnavailable = true;
         this.stopAutoReconnectLoop();
         this.knownReconnect?.controller.abort();
+        this.notifyReconnectState();
       } else if (state === 'poweredOn' && this.radioUnavailable) {
         this.radioUnavailable = false;
         const serial = this.autoReconnectSerial;
-        if (serial && this.autoReconnectEnabled && !this.userDisconnected && !this.findConnectedBySerial(serial)) {
-          const id = this.knownBleIds.get(serial);
-          const background = backgroundBleOwners.get(this.client);
-          if (id && background && background.canRecover?.() !== false && this.connectionAttempts === 0) {
-            this.startKnownReconnect({ id, serialNumber: serial });
-          } else {
-            this.startAutoReconnectLoop();
-          }
-        }
+        if (serial) this.retryAutoReconnect(serial);
         this.emit('bluetoothReady');
       }
     });
@@ -261,6 +259,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       throw error;
     } finally {
       this.connectionAttempts--;
+      this.retryAfterSettlement();
     }
   }
 
@@ -275,6 +274,12 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       this.disableAutoReconnect();
       await this.reconnectChain;
     }
+    return this.queueReconnect(serialNumber, options);
+  }
+
+  private async queueReconnect(
+    serialNumber: string, options?: ReconnectOptions, scheduled?: () => boolean
+  ): Promise<ConnectedDevice> {
     const existing = this.findConnectedBySerial(serialNumber);
     if (existing) return existing;
     this.userDisconnected = false;
@@ -283,12 +288,23 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     const run = this.reconnectChain
       .catch(() => undefined)
       .then(async () => {
+        if (scheduled) {
+          await this.drainSubscriptionWork(true);
+          if (!scheduled()) throw DeviceError.notConnected(serialNumber);
+        }
         this.connectionAttempts++;
         try {
           const connected = await this.client.devices.reconnect(
             serialNumber,
             options
           );
+          // A paused host inspects late arrivals. A different registered owner
+          // must never adopt the superseded automatic connection.
+          if (scheduled && this.autoReconnectSerial && this.autoReconnectSerial !== serialNumber) {
+            try { await this.client.devices.disconnect(); }
+            catch (error) { this.subscriptionCleanupFailure ??= { error }; throw error; }
+            throw DeviceError.notConnected(serialNumber);
+          }
           this.rememberConnected(connected);
           if (this.autoReconnectEnabled) this.ensureStatusWatchdog(connected);
           this.emit('connectionStateChanged', connected.id, 'connected');
@@ -303,6 +319,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     void run.finally(() => {
       if (this.reconnectInFlight.get(serialNumber) === run) {
         this.reconnectInFlight.delete(serialNumber);
+        this.retryAfterSettlement();
       }
     }).catch(() => undefined);
     return run;
@@ -883,6 +900,65 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     this.cache.clear();
   }
 
+  getAutoReconnectState(serialNumber: string): AutoReconnectState {
+    if (!this.autoReconnectEnabled || this.autoReconnectSerial !== serialNumber) return 'idle';
+    if (this.findConnectedBySerial(serialNumber)) return 'connected';
+    if (this.autoReconnectTimer ||
+        (this.knownReconnect?.serial === serialNumber && !this.knownReconnect.controller.signal.aborted)) return 'searching';
+    return 'waiting';
+  }
+
+  onAutoReconnectStateChanged(
+    listener: (serialNumber: string, state: AutoReconnectState) => void
+  ): { remove: () => void } {
+    this.reconnectListeners.add(listener);
+    return { remove: () => this.reconnectListeners.delete(listener) };
+  }
+
+  private notifyReconnectState(serialNumber = this.autoReconnectSerial): void {
+    if (!serialNumber) return;
+    const state = this.getAutoReconnectState(serialNumber);
+    if (this.lastReconnectState === state) return;
+    this.lastReconnectState = state;
+    for (const listener of this.reconnectListeners) {
+      try { listener(serialNumber, state); } catch { /* An observer never owns BLE work. */ }
+    }
+  }
+
+  private retryAfterSettlement(): void {
+    if (!this.recoveryPending || this.connectionAttempts || !this.autoReconnectSerial) return;
+    this.recoveryPending = false;
+    if (!this.connectedDevices.size) this.retryAutoReconnect(this.autoReconnectSerial);
+  }
+
+  private terminalRecoveryError(error: unknown): boolean {
+    const code = (error as { code?: string } | null)?.code;
+    this.recoveryBlocked = code === 'cleanup_incomplete' || code === 'identity_mismatch' ||
+      code === 'device_identity_mismatch' || code === 'ble_security_cleanup_failed' ||
+      code === 'ble_security_firmware_required' || code === 'ble_security_required';
+    return this.recoveryBlocked || code === 'ble_permission_required' || code === 'ble_pairing_rejected' ||
+      code === 'ble_pairing_busy' || code === 'ble_pairing_failed' || code === 'ble_security_timeout' ||
+      code === 'ble_security_unavailable' || code === 'ble_security_failed';
+  }
+
+  /** Reconsider a registered target after foregrounding. Never opt the caller into recovery. */
+  retryAutoReconnect(serialNumber: string): void {
+    if (this.getAutoReconnectState(serialNumber) !== 'waiting') return;
+    if (!this.destroyed && !this.userDisconnected && !this.radioUnavailable &&
+        !this.subscriptionCleanupFailure && !this.recoveryBlocked) {
+      const background = backgroundBleOwners.get(this.client);
+      const id = this.knownBleIds.get(serialNumber);
+      if (this.connectionAttempts || this.reconnectInFlight.has(serialNumber)) {
+        this.recoveryPending = true;
+      } else if (!this.connectedDevices.size && id && background && background.canRecover?.() !== false) {
+        this.startKnownReconnect({ id, serialNumber });
+      } else {
+        this.startAutoReconnectLoop(serialNumber);
+      }
+    }
+    this.notifyReconnectState();
+  }
+
   enableAutoReconnect(serialNumber: string): void {
     this.assertAlive();
     if (this.autoReconnectSerial && this.autoReconnectSerial !== serialNumber) this.disableAutoReconnect();
@@ -893,8 +969,9 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     if (connected) {
       backgroundBleOwners.get(this.client)?.setActive(true);
       this.ensureStatusWatchdog(connected);
+      this.notifyReconnectState();
     } else {
-      this.startAutoReconnectLoop();
+      this.retryAutoReconnect(serialNumber);
     }
   }
 
@@ -903,9 +980,12 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     this.knownReconnect?.controller.abort();
     backgroundBleOwners.get(this.client)?.setActive(false);
     this.autoReconnectEnabled = false;
+    this.recoveryPending = false;
+    this.recoveryBlocked = false;
     this.autoReconnectSerial = null;
     this.userDisconnected = false;
     this.stopAutoReconnectLoop();
+    this.notifyReconnectState(serialNumber);
     if (serialNumber && !this.findConnectedBySerial(serialNumber)) {
       const id = this.knownBleIds.get(serialNumber);
       if (id) this.statusCallbacks.delete(id);
@@ -964,6 +1044,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     this.statusCallbacks.clear();
     this.cache.clear();
     this.cacheListeners.clear();
+    this.reconnectListeners.clear();
     this.removeAllListeners();
   }
 
@@ -978,7 +1059,10 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     this.connectedDevices.set(device.id, device);
     this.knownBleIds.set(device.serialNumber, device.id);
     if (this.autoReconnectEnabled && this.autoReconnectSerial === device.serialNumber) {
+      this.stopAutoReconnectLoop();
+      this.recoveryBlocked = false;
       backgroundBleOwners.get(this.client)?.setActive(true);
+      if (!this.knownReconnect) this.notifyReconnectState();
     }
   }
 
@@ -1039,18 +1123,11 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
         .catch(() => undefined);
       // Reserve before notifying the app. A focused screen may call reconnect
       // synchronously from the disconnect event and must join the same request.
-      if (!this.radioUnavailable && background && background.canRecover?.() !== false && this.connectionAttempts === 0) {
-        this.startKnownReconnect(device);
-      }
+      // The link can drop again during status admission or a connected callback.
+      if (this.knownReconnect?.serial === device.serialNumber) this.knownReconnect.controller.abort();
+      this.retryAutoReconnect(device.serialNumber);
       this.emit('connectionStateChanged', device.id, 'disconnected');
       this.emit('deviceDisconnected', device.id, error);
-      if (
-        this.autoReconnectEnabled &&
-        !background && this.connectionAttempts === 0 &&
-        this.autoReconnectSerial === device.serialNumber
-      ) {
-        this.startAutoReconnectLoop();
-      }
     }
   }
 
@@ -1087,45 +1164,48 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       return connected;
     });
     this.knownReconnect = { serial, controller, work };
-    this.reconnectChain = work.catch(() => undefined).finally(() => {
+    this.reconnectChain = work.catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof BackgroundRetryUnavailable) this.startAutoReconnectLoop(serial);
+      else this.terminalRecoveryError(error);
+    }).finally(() => {
       if (this.knownReconnect?.controller === controller) this.knownReconnect = undefined;
+      this.notifyReconnectState();
     });
   }
 
-  private startAutoReconnectLoop(): void {
-    if (this.radioUnavailable) return;
-    if (this.knownReconnect && !this.knownReconnect.controller.signal.aborted) return;
-    if (this.autoReconnectTimer || !this.autoReconnectSerial) return;
-    this.initialScan = new AbortController();
+  private startAutoReconnectLoop(serial: string): void {
+    const background = backgroundBleOwners.get(this.client);
+    const eligible = () => this.autoReconnectEnabled && this.autoReconnectSerial === serial &&
+      !this.destroyed && !this.userDisconnected && !this.radioUnavailable && !this.subscriptionCleanupFailure &&
+      !this.findConnectedBySerial(serial) && background?.canScan?.() !== false;
+    if (this.autoReconnectTimer || !eligible()) return;
+    let attempting = false;
+    const scheduled = () => this.autoReconnectTimer === timer && eligible();
     const attempt = async (initial?: AbortSignal): Promise<void> => {
-      const serialNumber = this.autoReconnectSerial;
-      if (
-        !this.autoReconnectEnabled ||
-        !serialNumber ||
-        this.userDisconnected ||
-        this.destroyed
-      ) {
+      if (this.autoReconnectTimer !== timer || attempting || this.connectionAttempts) return;
+      if (!eligible()) {
         this.stopAutoReconnectLoop();
+        this.notifyReconnectState();
         return;
       }
-      if (this.findConnectedBySerial(serialNumber)) {
-        this.stopAutoReconnectLoop();
-        return;
-      }
-      if (this.autoReconnectAttempting) return;
-      this.autoReconnectAttempting = true;
+      attempting = true;
       try {
         const options = { scanTimeout: 5_000, [initialAutoReconnect]: initial };
-        await this.reconnect(serialNumber, options);
-        this.stopAutoReconnectLoop();
-      } catch {
-        // The timer owns retries; callers still receive errors from reconnect().
+        await this.queueReconnect(serial, options, scheduled);
+      } catch (error) {
+        if (this.autoReconnectTimer === timer && (this.terminalRecoveryError(error) || !eligible())) {
+          this.stopAutoReconnectLoop();
+          this.notifyReconnectState();
+        }
       } finally {
-        this.autoReconnectAttempting = false;
+        attempting = false;
       }
     };
+    const timer = this.autoReconnectTimer = setInterval(() => void attempt(), 3_000);
+    // Only the first attempt of this loop may use foreground discovery hints.
+    this.initialScan = new AbortController();
     void attempt(this.initialScan.signal);
-    this.autoReconnectTimer = setInterval(() => void attempt(), 3_000);
   }
 
   private stopAutoReconnectLoop(): void {

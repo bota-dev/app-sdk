@@ -866,6 +866,24 @@ recording-control results, not marker persistence or upload completion proofs. A
 successful control ATT write alone is not confirmation that capture
 started/stopped.
 
+### Recording Start rejections (unreleased)
+
+When firmware refuses Start (`0x10`) from idle, notify the six-byte
+`RECORDING_STATUS` result before any activity update. Use byte 5 (zero-based)
+for the specific reason. Keep `06` for invalid state.
+
+| Reason | Idle result (hex) | SDK error | App action |
+| --- | --- | --- | --- |
+| Battery too low to record | `00 00 00 00 00 07` | `low_battery` | Ask the user to charge the recorder. |
+| Recorder storage full | `00 00 00 00 00 08` | `storage_full` | Ask the user to free space on the recorder. |
+
+Firmware owns the recording cutoff and charging policy. Neither rejection
+requires a new grant or an automatic retry. These values only apply to
+command results. They do not change `DEVICE_STATUS` states or the UUID in
+18-, 22- or 23-byte snapshots. Older firmware may still return `06`, which
+does not identify a specific cause. Firmware integration and device testing
+are pending.
+
 ### Recording activity and pause (unreleased)
 
 Read activity from the existing control service. Reporting a pause works
