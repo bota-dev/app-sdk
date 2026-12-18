@@ -1,5 +1,9 @@
 # Bota App SDK
 
+The unreleased [recording Start results](FIRMWARE_PROTOCOL.md#recording-start-rejections-unreleased)
+distinguish `low_battery` from `storage_full` when firmware supplies a reason.
+The six-byte result code is independent of the device state.
+
 The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 assigns paused to device state `0x08` and extends the existing recording snapshot
 with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)

@@ -27,6 +27,8 @@ pub enum RecordingControlError {
     InvalidState,
     InvalidResponse,
     UnknownError,
+    LowBattery,
+    StorageFull,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,6 +58,8 @@ impl RecordingControlError {
             Self::InvalidState => "invalid_state",
             Self::InvalidResponse => "invalid_response",
             Self::UnknownError => "unknown_error",
+            Self::LowBattery => "low_battery",
+            Self::StorageFull => "storage_full",
         }
     }
 }
@@ -110,6 +114,8 @@ pub fn parse_recording_control_result(
     if bytes.len() > 6 {
         return Ok(failure(RecordingControlError::InvalidResponse));
     }
+    // New reasons are only defined in a complete command result, never a legacy state byte.
+    let command_result = matches!(bytes, [0 | 1, 0, 0, 0, 0, _]);
     let result = if bytes.len() >= 6 { bytes[5] } else { state };
 
     Ok(match result {
@@ -121,6 +127,12 @@ pub fn parse_recording_control_result(
         protocol::RECORDING_RESULT_INVALID_GRANT => failure(RecordingControlError::InvalidGrant),
         protocol::RECORDING_RESULT_GRANT_EXPIRED => failure(RecordingControlError::GrantExpired),
         protocol::RECORDING_RESULT_INVALID_STATE => failure(RecordingControlError::InvalidState),
+        protocol::RECORDING_RESULT_LOW_BATTERY if command_result => {
+            failure(RecordingControlError::LowBattery)
+        }
+        protocol::RECORDING_RESULT_STORAGE_FULL if command_result => {
+            failure(RecordingControlError::StorageFull)
+        }
         _ if bytes.len() < 6 && state <= 1 => success(),
         _ => failure(RecordingControlError::UnknownError),
     })
@@ -178,6 +190,26 @@ mod tests {
                 assert_eq!(
                     parse_recording_control_result(&extended).unwrap(),
                     failure(RecordingControlError::InvalidResponse)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recording_rejections_require_a_six_byte_result() {
+        for (code, reason) in [(0x07, "low_battery"), (0x08, "storage_full")] {
+            for active in [0, 1] {
+                let result = parse_recording_control_result(&[active, 0, 0, 0, 0, code]).unwrap();
+                assert!(!result.success);
+                assert_eq!(
+                    result.error.map(RecordingControlError::as_str),
+                    Some(reason)
+                );
+            }
+            for other in [&[code][..], &[2, 0, 0, 0, 0, code], &[0, 1, 0, 0, 0, code]] {
+                assert_eq!(
+                    parse_recording_control_result(other).unwrap(),
+                    failure(RecordingControlError::UnknownError)
                 );
             }
         }

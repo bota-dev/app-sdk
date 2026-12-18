@@ -64,6 +64,14 @@ runtime includes the decoder. Native bridges need matching rebuilt platform
 SDKs. Upgrade readers before enabling the code on firmware because older
 React Native decoders display unknown device states as idle.
 
+## Recording Start rejections (unreleased)
+
+When `requestStartRecording` returns `success: false`, check `error`.
+For `low_battery`, ask the user to charge the recorder. For `storage_full`,
+ask them to free space on the recorder. Wait for the user to try again.
+Older firmware can return `invalid_state` without identifying either cause.
+See the [firmware results](../../FIRMWARE_PROTOCOL.md#recording-start-rejections-unreleased).
+
 ## Optional recording activity
 
 The generated JavaScript runtime reads [recording activity](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)

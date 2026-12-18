@@ -555,6 +555,11 @@ await bota.controls.stopRecording({ authorityId: recordingAuthorityId })
 await wifiSubscription.remove()
 ```
 
+The unreleased `startRecording` result includes `low_battery` and `storage_full`
+when firmware rejects Start for those reasons. Check `result.error` when
+`result.success` is false and prompt the user to charge the recorder or free
+space before retrying.
+
 Provisioning closes the prepare/physical-result/confirm-or-abort loop. A
 successful backend prepare is not a completed bind. Remove-only deprovisioning
 uses `bota.provisioning.deprovision({ grant })`; it is non-destructive and must

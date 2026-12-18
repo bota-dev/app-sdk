@@ -343,6 +343,23 @@ test('stop preserves both released 50 ms pacing points around result subscriptio
   assert.ok(subscribe < secondDelay && secondDelay < commandWrite)
 })
 
+test('Start returns low battery and storage full without retrying the grant', async () => {
+  for (const [code, error] of [[7, 'low_battery'], [8, 'storage_full']] as const) {
+    const harness = await createHarness()
+    const started = harness.controls.startRecording({ authorityId: 'current-device' })
+    await waitForWrite(harness.transport, RECORDING_CONTROL_CHARACTERISTIC)
+    harness.transport.emitNotification(
+      harness.transport.device,
+      BOTA_CONTROL_SERVICE,
+      RECORDING_STATUS_CHARACTERISTIC,
+      Uint8Array.of(0, 0, 0, 0, 0, code),
+    )
+    assert.deepEqual(await started, { success: false, error })
+    assert.equal(harness.provider.calls.length, 1)
+    assert.equal(harness.transport.writes.length, 2)
+  }
+})
+
 test('grant expiration maps to authorization_expired without retry or authority widening', async () => {
   const harness = await createHarness()
   const expired = Uint8Array.of(0, 0, 0, 0, 0, 5)

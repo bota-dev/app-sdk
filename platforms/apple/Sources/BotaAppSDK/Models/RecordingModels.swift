@@ -61,6 +61,8 @@ public enum RecordingControlError: String, Equatable, Sendable {
     case invalidState = "invalid_state"
     case invalidResponse = "invalid_response"
     case unknownError = "unknown_error"
+    case lowBattery = "low_battery"
+    case storageFull = "storage_full"
 }
 
 public struct RecordingControlResult: Equatable, Sendable {

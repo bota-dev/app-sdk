@@ -31,6 +31,22 @@ final class DeviceControlRecordingTests: XCTestCase {
         ])
     }
 
+    func testStartReportsLowBatteryAndFullStorage() async throws {
+        let cases: [(UInt8, RecordingControlError)] = [(7, .lowBattery), (8, .storageFull)]
+        for (code, reason) in cases {
+            let fixture = await RecordingControlRuntimeFixture(
+                notifications: [BotaBluetoothUUIDs.recordingStatus: [Data([0, 0, 0, 0, 0, code])]]
+            )
+            let controls = DeviceControlManager()
+            await controls.attach(fixture.runtime)
+            let result = try await controls.requestStartRecording(
+                fixture.device,
+                grantBlob: Data([1]).base64EncodedString()
+            )
+            XCTAssertEqual(result, RecordingControlResult(success: false, error: reason))
+        }
+    }
+
     func testStopRecordingPreservesPacingAroundTheResultSubscription() async throws {
         let fixture = await RecordingControlRuntimeFixture(
             notifications: [BotaBluetoothUUIDs.recordingStatus: [Data([0, 1, 0, 0, 0, 0])]]

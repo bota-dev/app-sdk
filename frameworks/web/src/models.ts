@@ -209,6 +209,8 @@ export type RecordingControlResult =
         | 'not_recording'
         | 'invalid_grant'
         | 'invalid_state'
+        | 'low_battery'
+        | 'storage_full'
         | 'invalid_response'
         | 'unknown_error'
       errorRaw?: number
