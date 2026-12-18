@@ -37,6 +37,9 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   additions.members.DeviceManager.push({ name: 'pauseAutoReconnect', optional: false,
     readonly: false, declarationKinds: ['MethodDeclaration'], type: '() => Promise<void>' });
   for (const [name, type] of [
+    ['getAutoReconnectState', '(serialNumber: string) => AutoReconnectState'],
+    ['retryAutoReconnect', '(serialNumber: string) => void'],
+    ['onAutoReconnectStateChanged', '(listener: (serialNumber: string, state: AutoReconnectState) => void) => { remove: () => void; }'],
     ['readWiFiProvisioningVersion', '(deviceId: string) => Promise<2 | 3>'],
     ['configureSecureWiFi', '(deviceId: string, credentials: WiFiCredentials, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],
     ['connectSavedWiFi', '(deviceId: string, ssid: string, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],

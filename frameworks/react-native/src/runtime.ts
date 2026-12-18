@@ -4,7 +4,7 @@ export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { RegulatoryCapabilities, RegulatoryDelivery, RegulatoryReceipt } from './regulatory';
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 import { grantControlLeases } from './managers/connectionAuthorization';
-import { backgroundBleOwners, statusInterruptions } from './compatibility/runtime';
+import { backgroundBleOwners, BackgroundRetryUnavailable, statusInterruptions } from './compatibility/runtime';
 import { createBotaDeviceSDK, mapConnectedDevice } from './client';
 import type { BotaDeviceSDKClient } from './client';
 import { createBotaClient } from './BotaClient';
@@ -88,6 +88,8 @@ export interface BotaReactNativeJsRuntimeOptions {
     waitToRetry?(delayMs: number, signal?: AbortSignal): Promise<void>;
     isAvailable?(): boolean;
     canRecover?(): boolean;
+    /** Whether normal discovery can run when bound system recovery is unavailable. */
+    canScan?(): boolean;
   };
   /** Exact authenticated binding metadata; only BOTA_DEV may fall back to this Rust-validated model. */
   resolveBoundDeviceModel?: JsDeviceAdapterOptions['resolveBoundDeviceModel'];
@@ -188,12 +190,19 @@ export function createBotaReactNativeJsRuntime(
         const code = cause?.code ?? (radio ? 'connection_failed' : status ? 'status_subscription_failed' : 'unknown');
         const retryable = cause?.retryable ?? (radio || code === 'status_subscription_failed' || code === 'operation_in_progress');
         const { retryMs } = codecPolicy('planBoundReconnect', { code, retryable, attempt, platform: ports.platform });
-        if (typeof retryMs !== 'number' || (retryMs > 0 && !background.waitToRetry)) throw error;
-        if (retryMs > 0) await background.waitToRetry!(retryMs, signal);
+        if (typeof retryMs !== 'number') throw error;
+        if (retryMs > 0) {
+          if (!background.waitToRetry) throw new BackgroundRetryUnavailable();
+          try { await background.waitToRetry(retryMs, signal); }
+          catch (cause) {
+            if (signal.aborted) throw cause;
+            throw new BackgroundRetryUnavailable();
+          }
+        }
         if (signal.aborted) throw error;
       };
       backgroundBleOwners.set(runtime.sdk, {
-        setActive: background.setActive, canRecover: background.canRecover, waitForRetry,
+        setActive: background.setActive, canRecover: background.canRecover, canScan: background.canScan, waitForRetry,
         async connect(serial, id, signal) {
           for (let attempt = 1; !signal.aborted; attempt++) {
             try { return mapConnectedDevice(await device.reconnectKnown(serial, id, signal)); }

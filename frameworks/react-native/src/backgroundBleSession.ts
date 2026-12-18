@@ -17,10 +17,17 @@ export function createBackgroundBleSession(platform: string, bridge: Partial<Nat
   let active = false;
   let generation = 0;
   let changing: Promise<void> | undefined;
+  // A missing native method can throw synchronously or return no Promise.
+  // This optional service must not prevent publication of an adopted link.
+  const invoke = async (call: () => Promise<void>) => {
+    const result = call();
+    if (!result || typeof result.then !== 'function') throw new Error('Bluetooth background session unavailable');
+    await result;
+  };
   const activate = () => {
     if (!wanted || active || changing || (platform === 'android' && !visible())) return;
     const ticket = ++generation;
-    changing = native.setActive(true).then(() => {
+    changing = invoke(() => native.setActive(true)).then(() => {
       if (ticket === generation) active = true;
     }).catch(() => { if (ticket === generation) unavailable(); })
       .finally(() => { if (ticket === generation) changing = undefined; });
@@ -31,7 +38,7 @@ export function createBackgroundBleSession(platform: string, bridge: Partial<Nat
     generation++;
     active = false;
     changing = undefined;
-    void native.setActive(false).catch(unavailable);
+    void invoke(() => native.setActive(false)).catch(unavailable);
   };
   return {
     resume: activate,
@@ -39,13 +46,14 @@ export function createBackgroundBleSession(platform: string, bridge: Partial<Nat
       setActive,
       isAvailable: () => active,
       canRecover: () => active || changing !== undefined,
+      canScan: () => platform !== 'android' || visible(),
       async waitToRetry(delayMs: number, signal?: AbortSignal) {
         await changing;
         if (!active || signal?.aborted) throw new Error('Bluetooth background session unavailable');
         const token = String(++sequence);
-        const cancel = () => { void native.cancelRetry(token).catch(unavailable); };
+        const cancel = () => { void invoke(() => native.cancelRetry(token)).catch(unavailable); };
         signal?.addEventListener('abort', cancel, { once: true });
-        try { await native.waitToRetryFor(token, delayMs); }
+        try { await invoke(() => native.waitToRetryFor(token, delayMs)); }
         finally { signal?.removeEventListener('abort', cancel); }
       },
     },
