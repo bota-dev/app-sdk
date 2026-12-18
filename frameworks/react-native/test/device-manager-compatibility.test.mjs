@@ -913,3 +913,177 @@ for (const cancel of [false, true]) {
     } finally { manager.destroy(); }
   });
 }
+
+const { setCompatibilityBluetoothState } = require('../lib/commonjs/compatibility/bluetoothState.js');
+
+test('a hidden Android session waits for foreground and reuses one retry for the registered serial', async t => {
+  const fake = createFakeClient(), reconnect = deferred(), states = [];
+  let visible = false, power;
+  const serial = connectedDevice.serialNumber;
+  fake.reconnectImplementation = () => reconnect.promise;
+  backgroundBleOwners.set(fake.client, {
+    setActive() {}, canRecover: () => false, canScan: () => visible,
+    async connect() { throw new Error('not available'); },
+  });
+  setCompatibilityBluetoothState(fake.client, {
+    watch(listener) { power = listener; return { remove() {} }; },
+  });
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new DeviceManager();
+  t.after(() => manager.destroy());
+  const subscription = manager.onAutoReconnectStateChanged((target, value) => states.push([target, value]));
+  manager.onAutoReconnectStateChanged(() => { throw new Error('UI callback failed'); });
+  await manager.connect(discoveredDevice);
+  manager.enableAutoReconnect(serial);
+  reportCompatibilityDisconnection(fake.client);
+  await tick();
+  assert.equal(manager.getAutoReconnectState(serial), 'waiting');
+  manager.retryAutoReconnect(serial);
+  power('poweredOff');
+  visible = true;
+  manager.retryAutoReconnect(serial);
+  await tick();
+  assert.deepEqual(fake.reconnectCalls, []);
+  visible = false;
+  power('poweredOn');
+  visible = true;
+  manager.retryAutoReconnect('OTHER');
+  assert.equal(manager.getAutoReconnectState('OTHER'), 'idle');
+  assert.equal(manager.getAutoReconnectState(serial), 'waiting');
+  manager.retryAutoReconnect(serial);
+  manager.retryAutoReconnect(serial);
+  await tick();
+  assert.deepEqual(fake.reconnectCalls, [serial]);
+  assert.equal(manager.getAutoReconnectState(serial), 'searching');
+  reconnect.resolve({ ...connectedDevice });
+  await tick();
+  assert.equal(manager.getAutoReconnectState(serial), 'connected');
+  await manager.disconnect(connectedDevice);
+  manager.retryAutoReconnect(serial);
+  await tick();
+  assert.deepEqual(states, ['connected', 'waiting', 'searching', 'connected', 'idle'].map(value => [serial, value]));
+  assert.deepEqual(fake.reconnectCalls, [serial]);
+  subscription.remove();
+});
+
+for (const outcome of ['ready', 'failed', 'paused']) {
+  test(`foreground fallback joins cleanup and rechecks ownership (${outcome})`, async t => {
+    const fake = createFakeClient(), cleanup = deferred();
+    const serial = connectedDevice.serialNumber;
+    fake.client.devices.subscribeToStatus = async () => ({ remove: () => cleanup.promise });
+    backgroundBleOwners.set(fake.client, { setActive() {}, canRecover: () => false });
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    t.after(() => manager.destroy());
+    await manager.connect(discoveredDevice);
+    manager.enableAutoReconnect(serial);
+    await tick();
+    reportCompatibilityDisconnection(fake.client);
+    await tick();
+    assert.deepEqual(fake.reconnectCalls, []);
+    const pause = outcome === 'paused' ? manager.pauseAutoReconnect() : undefined;
+    if (outcome === 'failed') cleanup.reject(new Error('cleanup uncertain'));
+    else cleanup.resolve();
+    await pause;
+    await tick();
+    manager.retryAutoReconnect(serial);
+    await tick();
+    assert.deepEqual(fake.reconnectCalls, outcome === 'ready' ? [serial] : []);
+    if (outcome === 'failed') await assert.rejects(manager.pauseAutoReconnect(), /cleanup uncertain/);
+  });
+}
+
+for (const code of ['identity_mismatch', 'cleanup_incomplete', 'ble_security_required']) {
+  test(`a known-device ${code} cannot fall through to a foreground scan`, async t => {
+    const fake = createFakeClient();
+    const serial = connectedDevice.serialNumber;
+    let attempts = 0;
+    backgroundBleOwners.set(fake.client, {
+      setActive() {}, async connect() { attempts++; throw Object.assign(new Error(code), { code }); },
+    });
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    t.after(() => manager.destroy());
+    await manager.connect(discoveredDevice);
+    manager.enableAutoReconnect(serial);
+    reportCompatibilityDisconnection(fake.client);
+    await tick();
+    assert.equal(manager.getAutoReconnectState(serial), 'waiting');
+    manager.retryAutoReconnect(serial);
+    await tick();
+    assert.equal(attempts, 1);
+    assert.deepEqual(fake.reconnectCalls, []);
+  });
+}
+
+for (const transition of ['radio', 're-enable', 'new serial']) {
+  test(`foreground recovery survives ${transition} while an earlier scan settles`, async t => {
+    const fake = createFakeClient(), old = deferred();
+    const serial = connectedDevice.serialNumber;
+    const target = transition === 'new serial' ? 'NEW0000001' : serial;
+    let power;
+    setCompatibilityBluetoothState(fake.client, {
+      watch(listener) { power = listener; return { remove() {} }; },
+    });
+    fake.reconnectImplementation = current => fake.reconnectCalls.length === 1
+      ? old.promise : { ...connectedDevice, serialNumber: current };
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    t.after(() => manager.destroy());
+    manager.enableAutoReconnect(serial);
+    await tick();
+    if (transition === 'radio') { power('poweredOff'); power('poweredOn'); }
+    else { manager.disableAutoReconnect(); manager.enableAutoReconnect(target); }
+    assert.deepEqual(fake.reconnectCalls, [serial]);
+    if (target === serial) old.reject(new Error('disconnected'));
+    else old.resolve(connectedDevice);
+    await tick();
+    assert.deepEqual(fake.reconnectCalls, [serial, target]);
+    assert.equal(fake.maximumReconnectsInFlight, 1);
+    assert.equal(manager.getAutoReconnectState(target), 'connected');
+    assert.deepEqual(manager.getConnectedDevices().map(device => device.serialNumber), [target]);
+  });
+}
+
+for (const loss of ['immediate', 'watchdog']) {
+  test(`a second loss during ${loss} adoption re-arms the same owner`, async t => {
+    const fake = createFakeClient(), serial = connectedDevice.serialNumber;
+    let attempts = 0, monitors = 0;
+    if (loss === 'watchdog') {
+      backgroundBleOwners.set(fake.client, {
+        setActive() {}, async connect() { attempts++; return { ...connectedDevice }; },
+      });
+      fake.client.devices.subscribeToStatus = async () => {
+        if (++monitors === 2) reportCompatibilityDisconnection(fake.client);
+        return { async remove() {} };
+      };
+    }
+    setCompatibilityClientForTesting(fake.client);
+    const manager = new DeviceManager();
+    t.after(() => manager.destroy());
+    if (loss === 'immediate') manager.once('deviceConnected', () => reportCompatibilityDisconnection(fake.client));
+    manager.enableAutoReconnect(serial);
+    await tick();
+    if (loss === 'watchdog') reportCompatibilityDisconnection(fake.client);
+    await tick();
+    assert.equal(loss === 'watchdog' ? attempts : fake.reconnectCalls.length, 2);
+    assert.equal(manager.getAutoReconnectState(serial), 'connected');
+  });
+}
+
+test('permission failure stops the timer but allows retry after the host grants permission', async t => {
+  const fake = createFakeClient(), serial = connectedDevice.serialNumber;
+  fake.reconnectImplementation = async () => {
+    if (fake.reconnectCalls.length === 1) throw Object.assign(new Error('missing permission'), { code: 'ble_permission_required' });
+    return connectedDevice;
+  };
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new DeviceManager();
+  t.after(() => manager.destroy());
+  manager.enableAutoReconnect(serial);
+  await tick();
+  assert.equal(manager.getAutoReconnectState(serial), 'waiting');
+  manager.retryAutoReconnect(serial);
+  await tick();
+  assert.equal(manager.getAutoReconnectState(serial), 'connected');
+});

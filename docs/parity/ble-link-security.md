@@ -105,6 +105,23 @@ workflow. The workflow removes the peripheral and emits `deviceDisconnected`.
 Callbacks from an earlier connection to the same peripheral cannot retire the
 current connection.
 
+In the unreleased React Native runtime, a registered Android target first
+uses the existing bound recovery path when the native service can support it.
+If the service failed to start, the SDK joins subscription cleanup and uses
+its serialized foreground discovery loop when visible. The same handoff
+applies if the native delay fails after the core allows a transient retry.
+Hidden callers without a usable service wait for a foreground retry. No
+second scan runs alongside a bound request. An explicit pause cancels
+scheduled work and still waits for submitted native work to finish.
+
+A failed identity check, required security proof or uncertain cleanup never
+triggers this handoff. Identity mismatch and incompatible security responses
+block automatic rearming until the host resets the registration. A failed
+subscription removal remains fenced. After the host resolves a permission or
+pairing issue it can request another attempt on the same registration. Each
+replacement link still needs fresh security and serial checks. Mocked Android
+tests cover service failure and lifecycle races. Hardware acceptance is pending.
+
 An explicit disconnect keeps the observer active while the OS processes
 cancellation. When the BLE manager exposes `isDeviceConnected`, the SDK checks
 the link and briefly retries while the OS still reports it connected. If it

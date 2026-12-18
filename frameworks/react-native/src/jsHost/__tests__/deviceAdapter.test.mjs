@@ -3553,3 +3553,69 @@ test('DES-005 uses the selected connection, frozen pages and explicit self-test 
   await session.confirm(session.prompt.prompt_id,'pass');assert.equal((await session.readTest()).overall,'failed');
   await session.close();assert.equal(removeCount,1);assert.equal(calls.at(-1),48);
 });
+
+for (const interruption of ['service rejected', 'synchronous bridge failure', 'native retry failed']) {
+  test(`Android resumes secure foreground discovery after ${interruption}`, { timeout: 5000 }, async t => {
+    const f = controlFixture({ platform: 'android' });
+    const { createBotaReactNativeJsRuntime, createBackgroundBleSession } = loadSource('../runtime.ts');
+    const serial = 'C8SU2XXWHI', attempts = [], events = [];
+    let lose, scans = 0, proofs = 0;
+    const session = createBackgroundBleSession('android', {
+      setActive(active) {
+        if (active && interruption === 'synchronous bridge failure') throw new Error('service unavailable');
+        if (active && interruption === 'service rejected') return Promise.reject(new Error('service unavailable'));
+        return Promise.resolve();
+      },
+      async waitToRetryFor() { throw new Error('service lost'); },
+      async cancelRetry() {},
+    }, () => true, () => {});
+    f.ports.ble.scan = async (_duplicates, candidate) => {
+      scans++;
+      candidate({ peripheral_id: 'note', name: 'Bota Note', advertised_address: null, rssi: -60 });
+      return { async remove() {} };
+    };
+    f.ports.ble.connect = async (_id, _context, mode) => {
+      attempts.push(mode ?? 'foreground');
+      if (mode === 'known') throw Object.assign(new Error('link dropped'), { code: 'connection_failed', retryable: true });
+    };
+    f.ports.ble.ensureSecure = async () => { proofs++; };
+    f.ports.ble.observeDisconnect = async (_id, listener) => { lose = listener; return { async remove() {} }; };
+    const runtime = createBotaReactNativeJsRuntime(f.ports, { backgroundBle: session.backgroundBle });
+    t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+    await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+    const manager = runtime.client.devices;
+    manager.on('deviceConnected', () => events.push('up'));
+    manager.on('deviceDisconnected', () => events.push('down'));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const finishScan = async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(5000);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    manager.enableAutoReconnect(serial);
+    await finishScan();
+    assert.deepEqual(events, ['up']);
+    lose();
+    await finishScan();
+    assert.deepEqual(events, ['up', 'down', 'up']);
+    assert.equal(scans, 2);
+    assert.deepEqual(attempts, interruption === 'native retry failed'
+      ? ['foreground', 'known', 'foreground'] : ['foreground', 'foreground']);
+    assert.equal(proofs, 2);
+    assert.equal(manager.getAutoReconnectState(serial), 'connected');
+  });
+}
+
+test('selecting a different bound target uses normal reconnect to retire the previous link', async t => {
+  const f = await connectionOwnershipFixture(t);
+  const first = await f.connectOld();
+  f.manager.enableAutoReconnect(first.serialNumber);
+  await f.manager.getStatus(first);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.manager.enableAutoReconnect(f.nextSerial);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.manager.getConnectedDevices().map(device => device.serialNumber), [f.nextSerial]);
+  assert.deepEqual(f.removed, [f.oldId]);
+});
