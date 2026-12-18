@@ -346,6 +346,8 @@ function publicControlResult(result: CoreOperationResult): RecordingControlResul
     || result.error === 'not_recording'
     || result.error === 'invalid_grant'
     || result.error === 'invalid_state'
+    || result.error === 'low_battery'
+    || result.error === 'storage_full'
     || result.error === 'invalid_response'
     ? result.error
     : 'unknown_error'

@@ -3037,6 +3037,22 @@ test('recording timings isolate attempts and match the first receipt even during
   assert.doesNotMatch(JSON.stringify(events), new RegExp([liveUuid, grant64, '07'.repeat(16), f.device.serialNumber].join('|')));
 });
 
+test('Start surfaces battery and storage rejections without another grant or command', async t => {
+  const f = await transitionFixture(t);
+  for (const [code, error] of [[7, 'low_battery'], [8, 'storage_full']]) {
+    let grants = 0, commands = 0;
+    f.onControl(notify => {
+      commands++;
+      notify(Buffer.from([0, 0, 0, 0, 0, code]));
+    });
+    const result = await f.manager.requestStartRecording(f.device, async () => { grants++; return grant64; });
+    assert.equal(result.success, false);
+    assert.equal(result.error, error);
+    assert.equal(grants, 1);
+    assert.equal(commands, 1);
+  }
+});
+
 test('Start and Stop timing records only the built-in Stop delay and isolates failed observers', async t => {
   const f = await transitionFixture(t);
   f.onControl(notify => notify(grantRejection(5)));

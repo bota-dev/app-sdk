@@ -7,6 +7,8 @@ import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.model.DeviceConnectionSettings
 import dev.bota.sdk.model.DeviceState
 import dev.bota.sdk.model.DeviceType
+import dev.bota.sdk.model.RecordingControlError
+import dev.bota.sdk.model.RecordingControlResult
 import dev.bota.sdk.model.WireValue
 import dev.bota.sdk.model.TransferPacket
 import dev.bota.sdk.model.TransferPacketType
@@ -16,6 +18,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class ModelMappingTest {
+    @Test
+    fun recordingRejectionsCarryTheFirmwareReason() {
+        CoreModelMapper().use { mapper ->
+            for ((code, error) in listOf(7 to RecordingControlError.LowBattery, 8 to RecordingControlError.StorageFull)) {
+                assertEquals(
+                    RecordingControlResult(false, error),
+                    mapper.parseRecordingControlResult(byteArrayOf(0, 0, 0, 0, 0, code.toByte())),
+                )
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test
     fun otaAndPausedSurviveBothStatusAdapters() {
