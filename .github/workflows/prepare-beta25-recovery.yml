@@ -1,0 +1,92 @@
+name: Prepare beta.25 recovery
+run-name: ${{ inputs.request_approval && 'Review beta.25 recovery' || 'Inspect beta.25 recovery' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_approval:
+        description: Request a fresh Slack review of the verified missing channels
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: beta25-recovery-preparation
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify beta.25 registry bytes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      scope: ${{ steps.inventory.outputs.scope }}
+      artifact_digest: ${{ steps.evidence.outputs.artifact-digest }}
+    steps:
+      - name: Require the protected default branch
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+          REQUEST_APPROVAL: ${{ inputs.request_approval }}
+          SLACK_ENABLED: ${{ vars.SLACK_SDK_PRODUCTION_APPROVAL_ENABLED }}
+        run: |
+          test "$GITHUB_REPOSITORY" = bota-dev/app-sdk
+          test "$GITHUB_REF" = refs/heads/main
+          test "$REF_PROTECTED" = true
+          if test "$REQUEST_APPROVAL" = true; then test "$SLACK_ENABLED" = true; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: python3 -B tools/release/test_prepare_beta25_recovery.py
+      - id: inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release/prepare-beta25-recovery.py --output recovery.json
+          scope=$(jq -er 'if .pending == ["CocoaPods","Flutter"] then "pods-flutter" elif .pending == ["CocoaPods"] then "pods" elif .pending == ["Flutter"] then "flutter" elif .pending == [] then "complete" else error("invalid scope") end' recovery.json)
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          jq -r '"Verified: " + (.published|join(", ")), "Pending: " + (.pending|join(", "))' recovery.json >> "$GITHUB_STEP_SUMMARY"
+      - id: evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: beta25-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: recovery.json
+          if-no-files-found: error
+          retention-days: 30
+
+  scope:
+    name: Beta.25 review scope / ${{ needs.preflight.outputs.scope }}
+    if: inputs.request_approval && needs.preflight.outputs.scope != 'complete'
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Registry verification and immutable evidence upload completed.'
+
+  review:
+    name: Await fresh beta.25 Slack approval
+    needs: [preflight, scope]
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .nvmrc
+      - name: Verify the signed decision for this run and scope
+        env:
+          RECOVERY_SCOPE: ${{ needs.preflight.outputs.scope }}
+          EVIDENCE_DIGEST: ${{ needs.preflight.outputs.artifact_digest }}
+        run: node tools/release/beta25-review.mjs
