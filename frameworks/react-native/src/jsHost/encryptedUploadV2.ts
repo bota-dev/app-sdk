@@ -26,6 +26,7 @@ export interface JsEncryptedUploadV2Options {
   readonly priorCheckpoint?: JsValue;
   readonly savedTransfer?: SavedTransfer;
   readonly allowHotspotJoin?: boolean;
+  readonly onLocalWifiProgress?: (completed: string, total: string) => void;
   readonly expectedMarkersRequired?: boolean;
   readonly onCleanupFailure?: (error: unknown, context?: JsHostContext) => void;
 }
@@ -728,6 +729,7 @@ export class JsEncryptedUploadV2Host {
       this.localWifi = new JsLocalWifiTransfer({ core: this.options.core, ports: { ...this.options.ports, ble: this.options.ports.ble! },
         savedTransfer: this.options.savedTransfer, transfer: this.options.material!.transfer,
         allowHotspotJoin: this.options.allowHotspotJoin,
+        onProgress: this.options.onLocalWifiProgress,
         request: this.request, sink: this.options.sink, journalKey: this.options.journalKey,
         peripheralId: this.options.peripheralId!, maximumWriteBytes: this.options.maximumWriteBytes!,
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,

@@ -48,6 +48,7 @@ export type JsDeviceAdapter = BotaDeviceAdapter & {
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
+  supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal): Promise<boolean>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -320,6 +321,13 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     endpoint => executor.gatt(context, () => ports.ble.read(endpoint, context)),
     address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_STORAGE_TRANSFER_CAPABILITIES_V2'),
     address(device, 'SERVICE_BOTA_UPLOAD_EXTENSIONS', 'CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT'));
+  const readLocalWifiCapability = async (device: NativeConnectedDevice, context: JsHostContext) => {
+    const value = await executor.gatt(context, () => ports.ble.read(
+      address(device, 'SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_CAPABILITIES'), context));
+    if (!(value instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
+    core.codec('localWifiTransfer', { op: 'Capabilities', bytes: Array.from(value), att_mtu: device.mtu });
+    return value;
+  };
   const closeControls = async (context: JsHostContext) => {
     await deviceControls.close(context);
     deviceControls = new JsDeviceControls({ ports, core, connection: () => connection,
@@ -577,6 +585,23 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         if (['bota_pin','bota_pin_4g'].includes(model)) return 'bota_pin';
         return model==='bota_note' ? model : 'bota_unknown';
       }, signal) as string;
+    },
+    async supportsLocalWifiHandoff(target, signal) {
+      const device = captured();
+      if (device.id !== target.id || device.serialNumber !== target.serialNumber) {
+        throw new BotaJsHostError('identity_mismatch', 'TransferRecording');
+      }
+      if (!ports.files?.flush || !ports.localWifi || device.mtu < 185) return false;
+      return await queueControl('readLocalWifiCapability', [device], async context => {
+        const storage = await uploadCapabilities(device, context);
+        if (!(storage instanceof Uint8Array)) return false;
+        const { flags } = object(core.codec('nativeEncryptedUploadV2Capability', { bytes: Array.from(storage) }));
+        // ENCRYPTED_UPLOAD_V2_CAP_RECOVERY_REQUIRED_MASK for signed channel changes.
+        const recoveryMask = 0x37f;
+        if (typeof flags !== 'number' || (flags & recoveryMask) !== recoveryMask) return false;
+        await readLocalWifiCapability(device, context);
+        return true;
+      }, signal) as boolean;
     },
     async readInstalledFirmwareVersion(serialNumber) {
       const device = captured();
@@ -912,6 +937,9 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         scope: ports.persistence.namespace, cancelled: false };
       operationLeases.set(operationId, lease);
       let journalKey = '';
+      const onProgress = (completed: string, total: string) => emit('onEncryptedUploadV2Progress', {
+        operationId, recordingUuid: recording.uuid, phase: 'transfer', completedBytes: completed, totalBytes: total,
+      });
       let host: JsEncryptedUploadV2Host | undefined;
       let cleanupPromise: Promise<void> | undefined;
       const cleanup = () => cleanupPromise ??= (async () => {
@@ -955,12 +983,8 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 await ports.localWifi.preflight(device.id, context,
                   !checkpointCoversRecording(saved, recording.ciphertextLength));
                 checkLease(lease, context.operation);
-                const value = await executor.gatt(context, () => ports.ble.read(
-                  address(device, 'SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_CAPABILITIES'), context));
+                localCapability = await readLocalWifiCapability(device, context);
                 checkLease(lease, context.operation);
-                if (!(value instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
-                localCapability = value;
-                core.codec('localWifiTransfer', { op: 'Capabilities', bytes: Array.from(localCapability), att_mtu: device.mtu });
                 nativeCapability.localWifiRawValueHex = Array.from(localCapability, value => value.toString(16).padStart(2, '0')).join('');
               };
               if (localWifi) await readWifi();
@@ -985,6 +1009,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 peripheralId: device.id, maximumWriteBytes: device.mtu - 3, material: selected.material,
                 priorCheckpoint: checkpoint === null ? null : saved!.checkpoint,
                 savedTransfer: saved, allowHotspotJoin: localWifi,
+                onLocalWifiProgress: onProgress,
                 expectedMarkersRequired: recording.markersRequired === true,
                 checkOwner: owner => checkWorkflowOwner(owner, device.serialNumber),
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),
@@ -1001,8 +1026,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           }, {
             operation: 'TransferRecording', operationId,
             capabilities: ['Ble', 'Persistence', 'Progress', 'HostMaterial', 'RecordingSink', 'NetworkTransfer'],
-            onProgress(completed, total) { emit('onEncryptedUploadV2Progress', { operationId, recordingUuid: recording.uuid,
-              phase: 'transfer', completedBytes: completed, totalBytes: total }); },
+            onProgress,
           }, cleanup);
           emit('onEncryptedUploadV2Progress', { operationId, recordingUuid: recording.uuid, phase: 'completed',
             completedBytes: recording.ciphertextLength, totalBytes: recording.ciphertextLength });
