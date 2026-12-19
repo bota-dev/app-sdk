@@ -64,3 +64,14 @@ remain open at this source checkpoint.
 This correction neither replays the prior attempt nor repairs retained media,
 imports an unknown journal, changes timestamp policy or proves cloud completion,
 device deletion, background or OTA acceptance.
+
+## React Native LIST progress
+
+A V2 catalog can arrive in bursts while the recorder authenticates each file.
+The first wait allows 1.5 core operation windows for a large first file.
+A nonempty entry accepted by the session decoder permits one more window.
+Another entry in that window permits a final half window. This keeps the
+original three-window cap. Other operations keep their own deadlines.
+Silence, empty notifications and unrelated control events cannot extend a wait.
+There is one LIST write and no partial result. Existing END count, digest,
+owner, cancellation, cleanup and explicit protocol rejection handling still apply.

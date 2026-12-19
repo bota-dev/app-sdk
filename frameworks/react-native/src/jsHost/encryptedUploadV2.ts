@@ -108,6 +108,7 @@ export class JsEncryptedUploadV2Catalog {
 
   private async readAttempt(context: JsHostContext, transportSessionId: string, plan: JsValue): Promise<JsValue> {
     const decoderId = `${context.operationId}:${context.generation}:${transportSessionId}`;
+    let progressed = false;
     const subscriptions: JsHostSubscription[] = [];
     let accepting = false;
     let transportFailed = false;
@@ -126,10 +127,12 @@ export class JsEncryptedUploadV2Catalog {
           if (!accepting) return;
           try {
             this.requireOwner(context);
+            const bytes = publicMetadataBytes(value);
             const catalog = this.options.core.codec('decodeEncryptedUploadV2Catalog', {
-              decoderId, transportSessionId, bytes: publicMetadataBytes(value),
+              decoderId, transportSessionId, bytes,
             });
             if (catalog !== null) resolve(catalog);
+            else if (bytes.length) progressed = true;
           } catch (error) { reject(error); }
         }, context, onError)));
       this.requireOwner(context);
@@ -162,7 +165,13 @@ export class JsEncryptedUploadV2Catalog {
         if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
           throw new BotaJsHostError('invalid_core_deadline', context.operation);
         }
-        return await catalogResult(result, timeoutMs, context);
+        // Some recorders authenticate large files while producing LIST. Keep
+        // the same decoder and session, and require new progress each window.
+        return await catalogResult(result, timeoutMs, context, () => {
+          const advanced = progressed;
+          progressed = false;
+          return advanced;
+        });
       } finally { command.fill(0); }
     } finally {
       accepting = false;
@@ -1335,14 +1344,25 @@ function errorMetadata(error: unknown): JsValue {
     detail: 'encrypted upload host effect failed' };
 }
 
-async function catalogResult<T>(promise: Promise<T>, timeoutMs: number, context: JsHostContext): Promise<T> {
+async function catalogResult<T>(promise: Promise<T>, timeoutMs: number, context: JsHostContext,
+  consumeListProgress?: () => boolean): Promise<T> {
   if (context.signal.aborted) throw new BotaJsHostError('operation_cancelled', context.operation);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort!: () => void;
   const interrupted = new Promise<never>((_, reject) => {
     abort = () => reject(new BotaJsHostError('operation_cancelled', context.operation));
     context.signal.addEventListener('abort', abort, { once: true });
-    timer = setTimeout(() => reject(new BotaJsHostError('operation_timeout', context.operation)), timeoutMs);
+    // Only LIST can spend extra time waiting for the first authenticated
+    // entry. A large first file can take longer than one operation window.
+    // Borrow half of the final window, keeping the same three-window cap.
+    let remainingExtensions = 2;
+    const expire = () => {
+      if (remainingExtensions > 0 && consumeListProgress?.()) {
+        remainingExtensions--;
+        timer = setTimeout(expire, remainingExtensions === 0 ? timeoutMs / 2 : timeoutMs);
+      } else reject(new BotaJsHostError('operation_timeout', context.operation));
+    };
+    timer = setTimeout(expire, consumeListProgress ? timeoutMs * 1.5 : timeoutMs);
   });
   try { return await Promise.race([promise, interrupted]); }
   finally { if (timer !== undefined) clearTimeout(timer); context.signal.removeEventListener('abort', abort); }
