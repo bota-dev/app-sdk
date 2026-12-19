@@ -94,6 +94,8 @@ export interface BotaReactNativeJsRuntimeOptions {
   /** Exact authenticated binding metadata; only BOTA_DEV may fall back to this Rust-validated model. */
   resolveBoundDeviceModel?: JsDeviceAdapterOptions['resolveBoundDeviceModel'];
   reconnect?: BotaReconnectPolicy;
+  /** Disable only the short observation window for a unique manufacturer match. */
+  earlyReconnectProbe?: boolean;
   firmwareRecovery?: BotaFirmwareRecoveryPolicy;
   backend?: Omit<JsUploadBackendOptions, 'fetch'> & { fetch?: JsV2Fetch };
   /** Generic HTTP effects supplied by installed host libraries. */
@@ -135,6 +137,7 @@ export function createBotaReactNativeJsRuntime(
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
       bleDiagnostics: options.bleDiagnostics,
+      earlyReconnectProbe: options.earlyReconnectProbe,
       backgroundReconnect: () => options.backgroundBle?.isAvailable?.() ?? !!options.backgroundBle,
       onStatusInterrupted(id, error) {
         if (runtime) for (const notify of statusInterruptions.get(runtime.sdk) ?? []) notify(id, error);

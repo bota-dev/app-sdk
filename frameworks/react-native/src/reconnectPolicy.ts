@@ -1,5 +1,8 @@
 import { BotaRuntimeCompatibilityError } from './runtimeAdapter';
 
+// Internal only. An explicit reconnect can use the same timeout as the automatic loop.
+export const initialAutoReconnect = Symbol('initialAutoReconnect');
+
 export interface BotaReconnectPolicy {
   /** Foreground retries only. Native transport/background scheduling remains platform-owned. */
   maxAttempts?: number;

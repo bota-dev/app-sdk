@@ -9,7 +9,7 @@ import type {
 import { publicDeviceType } from '../deviceModel';
 import { SDK_PACKAGE, SDK_VERSION } from '../sdkIdentity';
 import type { BotaDeviceAdapter } from '../runtimeAdapter';
-import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, RawJsCoreFactory } from './contracts';
+import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, RawJsCoreFactory } from './contracts';
 import { BotaJsHostExecutor, BotaJsHostError } from './executor';
 import { BleMonitor, type BleDiagnostics, type QueueTicket } from './bleDiagnostics';
 import { JsDeviceControls } from './deviceControls';
@@ -30,6 +30,7 @@ declare const performance: { now(): number };
 
 export interface JsDeviceAdapterOptions {
   bleDiagnostics?: BleDiagnostics;
+  earlyReconnectProbe?: boolean;
   backgroundReconnect?: () => boolean;
   onStatusInterrupted?: (id: string, error: unknown) => void;
   resolveBoundDeviceModel?: ResolveBoundDeviceModel;
@@ -112,6 +113,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   options: JsDeviceAdapterOptions = {}): JsDeviceAdapter {
   validateJsHostPorts(ports);
   const metadata = object(core.codec('protocolMetadata', {}));
+  const earlyReconnectProbe = options.earlyReconnectProbe !== false;
   const diagnostics = options.bleDiagnostics && new BleMonitor(options.bleDiagnostics, metadata, controls);
   // Local Wi-Fi also spreads this port bag. Preserve all optional capabilities
   // and the original receiver for class-backed methods.
@@ -425,14 +427,15 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         throw error;
       }
     }, { ...(signal ? { signal } : {}) });
-  const establish = async (command: JsValue, operation: 'Connect' | 'Reconnect',
-    known?: { knownPeripheralId: string; signal: AbortSignal }): Promise<NativeConnectedDevice> => {
+  const establishLink = async (command: JsValue, operation: 'Connect' | 'Reconnect',
+    connectionOptions?: { knownPeripheralId: string; signal: AbortSignal } |
+      Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'foregroundProbe' | 'savedConnection'> & { signal?: never }): Promise<NativeConnectedDevice> => {
     ready();
     if (connection) {
       const retired = await direct('Disconnect', clearConnection);
       if (retired) emit('onDeviceDisconnected', {});
     }
-    const result = await executor.run(command, { operation, ...known });
+    const result = await executor.run(command, { operation, ...connectionOptions });
     const notification = result.notifications.map(value => object(value).ConnectionEstablished).find(value => value !== undefined);
     if (!notification) throw new BotaJsHostError('connection_not_verified', operation);
     const fields = object(notification);
@@ -442,11 +445,19 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     // Once Rust hands us the physical link, complete adoption or its cleanup
     // even if the caller cancels between the two executor leases.
     const device = await adoptConnection(initial, 'ReadIdentity');
-    if (known?.signal.aborted) {
+    if (connectionOptions?.signal?.aborted) {
       await direct('Disconnect', clearConnection);
       throw new BotaJsHostError('operation_cancelled', operation);
     }
     return device;
+  };
+  const establish = (...args: Parameters<typeof establishLink>) => {
+    // Scan-based and known-device reconnects both end after secure adoption.
+    // Explicit connects have no connection options and retain their own timings.
+    const finish = args[2] && diagnostics?.startReconnect();
+    const work = establishLink(...args);
+    if (finish) void work.then(() => finish(), finish);
+    return work;
   };
   const adapter: JsDeviceAdapter = {
     async openActiveDiagnostics(target, access, signal) {
@@ -636,7 +647,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         peripheral_id: id, name: null, advertised_address: null, rssi: -127,
       } } }, 'Connect', { knownPeripheralId: id, signal });
     },
-    async reconnect(serialNumber: string, options: NativeReconnectOptions) {
+    async reconnect(serialNumber: string, options: NativeReconnectOptions & { initialAutoReconnect?: AbortSignal }) {
       await lostLinkCleanup;
       ready();
       const hint = await direct('LoadConnection', context => ports.persistence.load(`connection/${serialNumber}`, context));
@@ -645,7 +656,11 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         stored_peripheral_id: candidate.peripheral_id ?? null, advertised_address: candidate.advertised_address ?? null,
         stored_name: candidate.name ?? null, scan_timeout_ms: String(options.scanTimeoutMs),
         connection_timeout_ms: String(options.connectionTimeoutMs),
-      } } }, 'Reconnect');
+      } } }, 'Reconnect', { savedConnection: hint, initialAutoReconnect: options.initialAutoReconnect,
+        foregroundProbe: options.initialAutoReconnect && earlyReconnectProbe ? {
+          serial: serialNumber, storedName: typeof candidate.name === 'string' ? candidate.name : null,
+          storedAddress: typeof candidate.advertised_address === 'string' ? candidate.advertised_address : null,
+        } : undefined });
     },
     async disconnect() {
       disconnecting = true;

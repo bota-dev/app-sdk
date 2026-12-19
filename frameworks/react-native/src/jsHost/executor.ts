@@ -1,3 +1,4 @@
+import { isForeground, observeForegroundProbe } from './foregroundProbe';
 import type { BleMonitor } from './bleDiagnostics';
 import type {
   BotaJsHostPorts, CoreCapability, GattAddress, JsEffectContext, JsEffectHandler,
@@ -42,6 +43,7 @@ interface Owner {
   startKnownLinkDeadline?: () => void;
   knownLinkReady?: boolean;
   activeScanRequest?: string;
+  finishScanWindow?: () => void;
   scanAttempt: number;
   bleSubscriptions: Map<string, { effect: RawCoreEffect; peripheralId?: string }>;
   timers: Map<string, ReturnType<typeof setTimeout>>;
@@ -78,6 +80,21 @@ const record = (value: JsValue): { readonly [key: string]: JsValue } => {
   }
   return value as { readonly [key: string]: JsValue };
 };
+// This effect follows the Rust serial check. Never transfer hints between
+// scoped records, serials or OS peripheral IDs, or replace fresh evidence.
+function retainConnectionHints(next: { readonly [key: string]: JsValue }, prior?: JsValue): JsValue {
+  if (!prior || typeof prior !== 'object' || !('device' in prior) || prior.device !== next.device) return next;
+  const previous = prior.candidate;
+  if (!previous || typeof previous !== 'object' || !('peripheral_id' in previous)) return next;
+  const candidate = record(next.candidate!);
+  if (candidate.peripheral_id !== previous.peripheral_id) return next;
+  const name = typeof previous.name === 'string' && previous.name.trim() ? previous.name : null;
+  const address = typeof previous.advertised_address === 'string' &&
+    /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(previous.advertised_address) ? previous.advertised_address : null;
+  return { ...next, candidate: { ...candidate, name: candidate.name ?? name,
+    advertised_address: candidate.advertised_address ?? address } };
+}
+
 const tag = (value: JsValue): [string, JsValue] => {
   if (typeof value === 'string') return [value, null];
   const entries = Object.entries(record(value));
@@ -616,13 +633,20 @@ export class BotaJsHostExecutor {
     if (kind !== 'Schedule') throw new BotaJsHostError('invalid_core_effect', owner.operation);
     const delay = Number(decimal(timer.delay_ms));
     if (!Number.isSafeInteger(delay) || delay > 2147483647) throw new BotaJsHostError('invalid_core_deadline', owner.operation);
-    const schedule = () => owner.timers.set(id, setTimeout(() => {
-      owner.timers.delete(id);
-      void this.emit(owner, effect, { TimerFired: { timer_id: id } }).catch(error => {
-        owner.failure ??= error;
-        void this.cancel(owner.operationId).catch(() => {});
-      });
-    }, delay));
+    const schedule = () => {
+      const fire = () => {
+        if (owner.timers.get(id) !== handle) return;
+        clearTimeout(handle);
+        owner.timers.delete(id);
+        void this.emit(owner, effect, { TimerFired: { timer_id: id } }).catch(error => {
+          owner.failure ??= error;
+          void this.cancel(owner.operationId).catch(() => {});
+        });
+      };
+      const handle = setTimeout(fire, delay);
+      owner.timers.set(id, handle);
+      if (owner.options.foregroundProbe && owner.activeScanRequest) owner.finishScanWindow = fire;
+    };
     // The system request may legitimately wait out of range for hours. The
     // core deadline still bounds discovery and serial verification once linked.
     if (owner.options.knownPeripheralId && !owner.knownLinkReady) owner.startKnownLinkDeadline = schedule;
@@ -690,15 +714,30 @@ export class BotaJsHostExecutor {
           this.check(context);
           report('started');
           try {
+            const mobile = this.ports.platform === 'android' || this.ports.platform === 'ios';
+            const initial = mobile && owner.operation === 'Reconnect' && owner.options.initialAutoReconnect?.aborted === false &&
+              scanAttempt === 1 && isForeground(this.ports);
+            const scanContext = initial && this.ports.platform === 'android' ? { ...context, lowLatencyScan: true } : context;
+            let probe: ReturnType<typeof observeForegroundProbe>;
+            if (initial && owner.options.foregroundProbe) {
+              try {
+                probe = observeForegroundProbe(this.ports, this.core, owner.options.foregroundProbe, () => {
+                  if (current() && !failed && !owner.options.initialAutoReconnect?.aborted) owner.finishScanWindow?.();
+                });
+                if (probe) owner.subscriptions.set('foreground-probe', probe);
+              } catch { /* A missing visibility subscription leaves the standard scan deadline in force. */ }
+            }
             const subscription = await this.ports.ble.scan(fields.allow_duplicates === true, candidate => {
               if (!current() || failed) return;
               observations++;
+              try { probe?.observe(candidate); }
+              catch { probe?.close(); } // Optional evidence must never block ordinary discovery.
               if (verify && candidate.peripheral_id === verify.peripheralId) storedPeripheralSeen = true;
               void event({ ScanResult: { candidate: candidate as unknown as JsValue } }).catch(error => {
                 owner.failure ??= error;
                 void this.cancel(owner.operationId).catch(() => {});
               });
-            }, context, scanFailed);
+            }, scanContext, scanFailed);
             owner.subscriptions.set('scan', { async remove() {
               await subscription.remove();
               if (!failed) report('completed');
@@ -714,9 +753,12 @@ export class BotaJsHostExecutor {
       }
       case 'StopScan': {
         owner.activeScanRequest = undefined;
+        owner.finishScanWindow = undefined;
         // StartScan reports its own failure through shared policy. A failed
         // startup has no returned subscription for this StopScan to remove.
         await owner.scanStartup?.catch(() => {});
+        const probe = owner.subscriptions.get('foreground-probe');
+        if (probe) { await probe.remove(); owner.subscriptions.delete('foreground-probe'); }
         const subscription = owner.subscriptions.get('scan');
         if (subscription) { await subscription.remove(); owner.subscriptions.delete('scan'); }
         await event('ScanStopped'); return;
@@ -933,9 +975,20 @@ export class BotaJsHostExecutor {
       case 'DeleteCheckpoint':
         await this.ports.persistence.remove(key, context);
         reportFirmwareDiagnostic(this.ports, context, { stage: 'checkpoint_remove', phase: 'completed' }); return;
-      case 'SaveConnectionIdentity':
-        await this.ports.persistence.save(`connection/${string(fields.device)}`, payload, context);
+      case 'SaveConnectionIdentity': {
+        const key = `connection/${string(fields.device)}`;
+        const mobile = this.ports.platform === 'android' || this.ports.platform === 'ios';
+        let prior = mobile ? owner.options.savedConnection : undefined;
+        if (mobile && owner.options.knownPeripheralId) {
+          // Direct system connections have no advertisement. A cache miss must
+          // not block a verified reconnect or bypass the required durable save.
+          try { prior = await this.ports.persistence.load(key, context); }
+          catch { prior = null; }
+          this.check(context);
+        }
+        await this.ports.persistence.save(key, retainConnectionHints(fields, prior), context);
         await this.emit(owner, effect, 'ConnectionIdentitySaved'); return;
+      }
       case 'SaveFactoryResetResult':
         await this.ports.persistence.save(`reset/${string(record(fields.result!).command_id)}`, fields.result!, context);
         await owner.options.beforeFactoryResetReceipt?.(fields.result!, context);

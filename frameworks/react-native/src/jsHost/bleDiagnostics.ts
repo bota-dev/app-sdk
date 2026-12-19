@@ -1,6 +1,6 @@
 import type { GattAddress, JsBlePort, JsGattValue, JsHostContext, JsHostSubscription, JsValue } from './contracts';
 
-type Stage = 'scan' | 'first_scan' | 'stop_scan' | 'connect' | 'discover' | 'mtu' | 'security' | 'has_service'
+type Stage = 'reconnect_discovery' | 'reconnect_total' | 'scan' | 'first_scan' | 'stop_scan' | 'connect' | 'discover' | 'mtu' | 'security' | 'has_service'
   | 'read' | 'write' | 'subscribe' | 'first_notification' | 'unsubscribe' | 'disconnect' | 'link_lost'
   | 'control_queue' | 'gatt' | 'notifications' | 'reads' | 'writes' | 'gatt_summary';
 type Failure = {
@@ -65,7 +65,7 @@ type Stats = {
   startMs: number; durationMs: number; count: number; bytes?: number; errors: number; timeouts: number;
   maxMs: number; maxQueueMs: number; last?: Failure; longestQueue?: Queue;
 };
-type Owner = { id: Identity; totals: Map<string, Stats>; accesses: number };
+type Owner = { id: Identity; scanStarted?: number; totals: Map<string, Stats>; accesses: number };
 export type QueueTicket = {
   owner: Owner; start: number; queue: Queue; entered?: number; characteristic?: string;
   level?: ReturnType<BleDiagnostics['level']>;
@@ -314,15 +314,32 @@ export class BleMonitor {
     }));
   }
 
+  startReconnect() {
+    const owner = this.create('Reconnect');
+    const start = now();
+    return (error?: unknown) => this.emit(owner, 'reconnect_total', start,
+      error === undefined ? {} : failure(error), true);
+  }
+
   wrap(port: JsBlePort): JsBlePort {
     // Forward through the original receiver, including optional class methods.
     return {
       advertisementMetadata: port.advertisementMetadata?.bind(port),
       readBluetoothState: port.readBluetoothState?.bind(port),
       observeBluetoothState: port.observeBluetoothState?.bind(port),
-      scan: (duplicates, value, context, error) => this.listen(context, undefined,
-        (notify, fail) => port.scan(duplicates, notify, context, fail), value, error),
-      connect: (id, c, mode) => this.observe(this.owner(c), 'connect', () => port.connect(id, c, mode)),
+      scan: (duplicates, value, context, error) => {
+        if (context.operation === 'Reconnect') this.owner(context).scanStarted = now();
+        return this.listen(context, undefined,
+          (notify, fail) => port.scan(duplicates, notify, context, fail), value, error);
+      },
+      connect: (id, c, mode) => {
+        const owner = this.owner(c);
+        if (owner.scanStarted !== undefined) {
+          this.emit(owner, 'reconnect_discovery', owner.scanStarted, {}, true);
+          owner.scanStarted = undefined;
+        }
+        return this.observe(owner, 'connect', () => port.connect(id, c, mode));
+      },
       discoverServices: (id, c) => this.observe(this.owner(c), 'discover', () => port.discoverServices(id, c)),
       ensureSecure: port.ensureSecure && ((id, c) => this.observe(this.owner(c), 'security', () => port.ensureSecure!(id, c))),
       verifyDiagnosticSecurity: port.verifyDiagnosticSecurity?.bind(port),

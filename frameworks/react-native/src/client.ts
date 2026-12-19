@@ -43,7 +43,7 @@ import type {
 import { SDK_PACKAGE, SDK_VERSION } from './sdkIdentity';
 import { guardDeviceAdapter, requireNativeOperation, BotaRuntimeCompatibilityError } from './runtimeAdapter';
 import type { BotaDeviceAdapter, BotaNativeOperation } from './runtimeAdapter';
-import { normalizeReconnectPolicy, reconnectWithPolicy } from './reconnectPolicy';
+import { initialAutoReconnect, normalizeReconnectPolicy, reconnectWithPolicy } from './reconnectPolicy';
 import type { BotaReconnectPolicy } from './reconnectPolicy';
 import { normalizeFirmwareRecoveryPolicy, updateFirmwareWithRecovery } from './firmwareRecovery';
 import type { BotaFirmwareRecoveryPolicy, FirmwareRecoveryOwner } from './firmwareRecovery';
@@ -934,15 +934,20 @@ export const createBotaDeviceSDK = (
       );
     },
 
-    async reconnect(serialNumber, options = {}) {
+    async reconnect(serialNumber, options: ReconnectOptions & { [initialAutoReconnect]?: AbortSignal } = {}) {
       if (firmwareOperation) throw new BotaRuntimeCompatibilityError('operation_in_progress', 'reconnect');
       const signal = reconnectCancellation.signal;
+      // One manager attempt may itself retry. Only the first JS adapter call is eligible.
+      let initial = planReconnect ? options[initialAutoReconnect] : undefined;
       return reconnectWithPolicy(async () => {
         const module = requireNativeModule('reconnect');
-        const connected = await module.reconnect(serialNumber, {
+        const request = {
           scanTimeoutMs: options.scanTimeout ?? 10_000,
           connectionTimeoutMs: 10_000,
-        });
+          ...(initial ? { initialAutoReconnect: initial } : {}),
+        };
+        initial = undefined;
+        const connected = await module.reconnect(serialNumber, request);
         if (signal.aborted) throw new BotaRuntimeCompatibilityError('operation_cancelled', 'reconnect');
         if (connected.serialNumber !== serialNumber) {
           await module.disconnect();

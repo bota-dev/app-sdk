@@ -41,6 +41,8 @@ export interface RawJsCoreFactory {
 }
 
 export interface JsHostContext {
+  /** Set only on the initial foreground Android auto-reconnect scan. */
+  readonly lowLatencyScan?: boolean;
   readonly operationId: string;
   readonly operation: string;
   readonly requestId: Decimal;
@@ -200,6 +202,9 @@ export interface BotaJsHostPorts {
 }
 
 export interface JsWorkflowOptions {
+  initialAutoReconnect?: AbortSignal;
+  savedConnection?: JsValue;
+  foregroundProbe?: { serial: string; storedName: string | null; storedAddress: string | null };
   /** Exact bound peripheral waiting in the system connection queue. */
   knownPeripheralId?: string;
   firmwareConfirmation?: {

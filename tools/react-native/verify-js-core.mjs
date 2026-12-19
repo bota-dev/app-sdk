@@ -36,6 +36,10 @@ runBoundModelConformance(codec, (response, label) => {
 (actual, expected, message) => assert.deepEqual(actual, expected, message));
 call({ version: 1, action: 'status' });
 codec('protocolMetadata', {});
+const probe = { serial: device, model: 'bota_note', name: 'Bota Note XWHI',
+  suffix: 'XWHI', storedName: 'Bota Note', address: '12:34:56:78:9A:BC' };
+assert.equal(codec('planForegroundProbe', probe).result.observationMs, 400);
+assert.equal(codec('planForegroundProbe', { ...probe, suffix: 'OTHER' }).result.observationMs, null);
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 16, 0] }).result, true);
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 0, 16, 0] }).ok, false);
 assert.equal(codec('validateBleLinkSecurity', { bytes: [1, 1, 7, 0] }).ok, false);

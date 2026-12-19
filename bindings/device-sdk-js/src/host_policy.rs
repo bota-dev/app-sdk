@@ -31,6 +31,55 @@ struct BoundRetry {
     retryable: bool,
     platform: String,
 }
+// The host supplies structured manufacturer fields from the current scan.
+// This can shorten observation only. The connection reducer still selects
+// probes, reads the full GATT serial and owns the decision to persist identity.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ForegroundProbe {
+    serial: String,
+    model: String,
+    suffix: String,
+    name: String,
+    stored_name: Option<String>,
+    address: String,
+    stored_address: Option<String>,
+}
+
+fn foreground_probe_delay(probe: ForegroundProbe) -> Option<u32> {
+    let model = match probe.model.as_str() {
+        "bota_note" => "Bota Note",
+        "bota_pin" => "Bota Pin",
+        "bota_pin_pro" => "Bota Pin Pro",
+        "bota_pin_4g" => "Bota Pin 4G",
+        _ => return None,
+    };
+    let suffix = &probe.suffix;
+    if suffix.len() != 4
+        || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !probe.serial.ends_with(suffix)
+        || probe.name != format!("{model} {suffix}")
+        || probe
+            .stored_name
+            .is_some_and(|n| n != model && n != probe.name)
+        || probe.address.len() != 17
+        || !probe
+            .address
+            .split(':')
+            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+        || matches!(
+            probe.address.as_str(),
+            "00:00:00:00:00:00" | "FF:FF:FF:FF:FF:FF"
+        )
+        || probe
+            .stored_address
+            .is_some_and(|addr| !addr.eq_ignore_ascii_case(&probe.address))
+    {
+        return None;
+    }
+    Some(400)
+}
+
 #[derive(Deserialize)]
 struct Failure {
     error: DeviceSdkError,
@@ -57,6 +106,7 @@ pub(crate) fn supports(name: &str) -> bool {
         "normalizeForegroundReconnect"
             | "planForegroundReconnect"
             | "planBoundReconnect"
+            | "planForegroundProbe"
             | "normalizeWorkflowError"
             | "planConnectionAdoption"
             | "normalizeBluetoothState"
@@ -65,6 +115,9 @@ pub(crate) fn supports(name: &str) -> bool {
 #[inline(never)]
 pub(crate) fn call(name: &str, value: Value) -> Result<Vec<u8>, DeviceSdkError> {
     match name {
+        "planForegroundProbe" => public_output(json!({
+            "observationMs": foreground_probe_delay(input(value)?)
+        })),
         "planBoundReconnect" => {
             let request: BoundRetry = input(value)?;
             if request.attempt == 0 || !matches!(request.platform.as_str(), "ios" | "android") {
@@ -135,6 +188,34 @@ mod tests {
     fn run(name: &str, value: Value) -> Value {
         serde_json::from_slice(&call(name, value).unwrap()).unwrap()
     }
+    #[test]
+    fn foreground_probe_requires_matching_manufacturer_and_binding_evidence() {
+        let probe = json!({"serial":"C8SU2XXWHI", "model":"bota_note", "suffix":"XWHI",
+            "name":"Bota Note XWHI", "storedName":"Bota Note", "address":"12:34:56:78:9A:BC"});
+        assert_eq!(
+            run("planForegroundProbe", probe.clone())["observationMs"],
+            400
+        );
+        for (field, value) in [
+            ("serial", "C8SU2XXWHA"),
+            ("model", "bota_pin"),
+            ("model", "unknown"),
+            ("suffix", "HI"),
+            ("name", "Bota Note"),
+            ("storedName", "Bota Pin XWHI"),
+            ("address", "00:00:00:00:00:00"),
+            ("address", "partial"),
+            ("storedAddress", "00:11:22:33:44:55"),
+        ] {
+            let mut invalid = probe.clone();
+            invalid[field] = json!(value);
+            assert!(
+                run("planForegroundProbe", invalid)["observationMs"].is_null(),
+                "{field}"
+            );
+        }
+    }
+
     #[test]
     fn bound_retry_keeps_only_transient_failures_and_caps_the_delay() {
         let plan = |code, retryable, platform, attempt| {

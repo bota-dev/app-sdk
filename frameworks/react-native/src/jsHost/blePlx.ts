@@ -3,6 +3,8 @@ import type { JsBlePort, JsHostCandidate, JsHostContext, JsHostSubscription } fr
 import { createGeneratedJsCore } from './core';
 import { decodeBotaAdvertisement, formatAdvertisedDeviceName } from '../deviceModel';
 
+const SCAN_MODE_LOW_LATENCY = 2; // react-native-ble-plx ScanMode.LowLatency
+
 interface Subscription { remove(): void | Promise<void> }
 interface Characteristic { value?: string | null }
 interface Peripheral {
@@ -18,7 +20,7 @@ interface Peripheral {
 export interface BlePlxManager {
   state?(): Promise<string>;
   onStateChange?(listener: (state: string) => void, emitCurrentState?: boolean): Subscription;
-  startDeviceScan(uuids: string[] | null, options: { allowDuplicates: boolean },
+  startDeviceScan(uuids: string[] | null, options: { allowDuplicates: boolean; scanMode?: typeof SCAN_MODE_LOW_LATENCY },
     listener: (error: Error | null, device: Peripheral | null) => void): void | Promise<void>;
   stopDeviceScan(): void | Promise<void>;
   connectedDevices?(serviceUUIDs: string[]): Promise<Peripheral[]>;
@@ -225,7 +227,10 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
         // Android may deliver ADV_DATA and SCAN_RSP in separate callbacks. OS
         // duplicates must stay enabled so the local name can enrich the first
         // observation; this port restores the caller's duplicate policy below.
-        startup = Promise.resolve().then(() => manager.startDeviceScan(null, { allowDuplicates: true }, (error, device) => {
+        const options = context.lowLatencyScan && platform !== 'ios'
+          ? { allowDuplicates: true, scanMode: SCAN_MODE_LOW_LATENCY } as const
+          : { allowDuplicates: true };
+        startup = Promise.resolve().then(() => manager.startDeviceScan(null, options, (error, device) => {
           if (!active || context.signal.aborted) return;
           if (error) { onError?.(error); return; }
           if (!device) return;
