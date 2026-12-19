@@ -353,6 +353,9 @@ for (const [stage, expected] of [
   test(`public SDK ${expected}`, native, () => exerciseUpload('native-bridge', stage));
 }
 
+test('public WiFi cancellation on progress drains the lease and retains only verified bytes', native,
+  () => exerciseUpload('cancel-on-progress'));
+
 async function exerciseUpload(publicEntry, disabledAt) {
   const switching = publicEntry === 'ble-handoff';
   const viaBle = disabledAt === 'complete-via-ble';
@@ -487,13 +490,33 @@ async function exerciseUpload(publicEntry, disabledAt) {
       material.transfer = {transport:'local_wifi', published:true};
     }
     let profiles = 0;
+    const downloaded = [];
+    const stop = new AbortController();
     const sync = () => sdk.recordings.syncEncryptedRecordingV2(connected,recording,async context=>{
       profiles++;
       assert.equal(context.capability.localWifiRawValueHex,viaBle ? undefined : '020210001f0000000300b900b600b600');
       assert.equal(context.checkpoint,undefined);
       return {profile:'encrypted_upload_v2',uploadSessionId:uuid(request.upload_session_uuid),ownerRevision:request.owner_revision,securityPolicy:'v2_preferred',
         materialRegistrationId:adapter.registerMaterial(context.operationId,material)};
-    },undefined,{transport:viaBle ? 'ble' : 'local_wifi'});
+    }, progress => {
+      if (progress.phase === 'transfer' || progress.phase === 'transferring') {
+        assert.equal(progress.recordingUuid, recording.uuid);
+        assert.equal(progress.totalBytes, '330');
+        downloaded.push(progress.completedBytes);
+        if (publicEntry === 'cancel-on-progress') stop.abort();
+      }
+    },{transport:viaBle ? 'ble' : 'local_wifi', signal:stop.signal});
+    if (publicEntry === 'cancel-on-progress') {
+      await assert.rejects(sync(), { code: 'operation_cancelled' });
+      assert.deepEqual(downloaded, ['100']);
+      assert.equal(f.file().length, 100);
+      assert.ok(f.saved.has(key + '/local-wifi'));
+      for (const action of ['reader-close', 'lease-close', 'write:18']) assert.ok(f.calls.includes(action));
+      assert.ok(!f.calls.includes('submit-manifest') && !f.calls.includes('confirm'));
+      assert.equal(listeners.size, 0);
+      await adapter.destroy();
+      return;
+    }
     if (disabledAt && !complete) {
       await assert.rejects(sync(), error => error.code === 'local_wifi_disabled' && error.retryable === false &&
         !error.message.includes('private native detail'));
@@ -510,6 +533,9 @@ async function exerciseUpload(publicEntry, disabledAt) {
       // The phone radio is now on. Retry the same recording on the same SDK.
     }
     await sync();
+    if (publicEntry === true) assert.deepEqual(downloaded, ['100', '200', '300', '330']);
+    if (switching) assert.deepEqual(downloaded, ['250', '330']);
+    if (complete) assert.deepEqual(downloaded, []);
     if (complete) assert.ok(preflights > 0 && !f.calls.includes('write:16') && !f.calls.includes('native-create'));
     if (switching) assert.ok(f.calls.includes('range:150'));
     destroy=()=>adapter.destroy();
@@ -850,6 +876,8 @@ test('a late READY cannot start a join while the control timer is suspended', na
 
 test('a checkpoint write without matching readback does not count as saved progress', native, async () => {
   const f = fixture({ badReadback: true });
+  const reported = [];
+  f.options.onProgress = bytes => reported.push(bytes);
   const wifi = f.options.ports.localWifi, join = wifi.join;
   let saved;
   wifi.join = async (...args) => { saved = args[3]; return join(...args); };
@@ -858,6 +886,7 @@ test('a checkpoint write without matching readback does not count as saved progr
     await assert.rejects(f.host.run(f.context, Array(32).fill(4)), { code: 'checkpoint_commit_mismatch' });
     assert.equal(f.saved.size, 1);
     assert.equal(saved(), false);
+    assert.deepEqual(reported, []);
   } finally { await f.host.close(); }
 });
 

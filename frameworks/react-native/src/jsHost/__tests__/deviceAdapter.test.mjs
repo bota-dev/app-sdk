@@ -163,6 +163,40 @@ function controlFixture(options = {}) {
   return { ...f, settings, gate };
 }
 
+test('a switch checks the current device local WiFi profile without starting a network or upload', async () => {
+  const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+  const f = controlFixture({ files: { async flush() {} } });
+  f.ports.localWifi = { preflight: assert.fail, join: assert.fail };
+  const runtime = createBotaReactNativeJsRuntime(f.ports);
+  const signal = new AbortController().signal;
+  try {
+    await runtime.client.configure({ logLevel: 'none' });
+    const device = await runtime.client.devices.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
+    const capability = f.metadata.CHAR_LOCAL_WIFI_CAPABILITIES;
+    const storage = Uint8Array.of(1, 2, 24, 0, 127, 1, 0, 0, 0, 4, 0, 4, 244, 0, 16, 0, 8, 0, 0, 0, 16, 0, 0, 0);
+    f.values.set(f.metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, storage);
+    const profile = Uint8Array.of(2, 2, 16, 0, 31, 0, 0, 0, 3, 0, 185, 0, 182, 0, 182, 0);
+    f.values.set(capability, profile);
+    f.calls.length = 0;
+    await assert.rejects(runtime.supportsLocalWifiHandoff({ ...device, id: 'other' }, signal), { code: 'identity_mismatch' });
+    await assert.rejects(runtime.supportsLocalWifiHandoff(device, AbortSignal.abort()), { code: 'operation_cancelled' });
+    assert.equal(f.calls.length, 0);
+    assert.equal(await runtime.supportsLocalWifiHandoff(device, signal), false, 'no signed recovery');
+    storage[5] = 3;
+    f.calls.length = 0;
+    assert.equal(await runtime.supportsLocalWifiHandoff(device, signal), true);
+    assert.deepEqual(f.calls, [['read', { peripheralId: device.id,
+      serviceUuid: f.metadata.SERVICE_BOTA_UPLOAD_EXTENSIONS,
+      characteristicUuid: f.metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT }], ['read', { peripheralId: device.id,
+      serviceUuid: f.metadata.SERVICE_BOTA_LOCAL_WIFI, characteristicUuid: capability }]]);
+    profile[0] = 1;
+    await assert.rejects(runtime.supportsLocalWifiHandoff(device, signal));
+    f.values.delete(capability);
+    await assert.rejects(runtime.supportsLocalWifiHandoff(device, signal));
+    assert.equal(writesBeyondTimeSync(f).length, 0);
+  } finally { await runtime.client.destroy(); f.core.dispose(); }
+});
+
 async function factorySession(t, secure = true) {
   const f = controlFixture(), m = f.metadata, writes = [], probes = [];
   const proof = m.CHAR_FACTORY_CHALLENGE, leaf = m.CHAR_DEVICE_CERT, ack = m.CHAR_CERTIFICATE_RECEIPT;

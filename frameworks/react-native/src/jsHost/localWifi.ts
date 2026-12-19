@@ -74,6 +74,7 @@ interface Options {
   recovery?(checkpoint: JsValue, context: JsHostContext): Promise<JsValue>;
   sendSignedBlob(kind: number, envelope: Uint8Array, context: JsHostContext): Promise<void>;
   onTransferEvent(value: Uint8Array): void;
+  onProgress?(completed: string, total: string): void;
   onCleanupFailure(error: unknown): void;
 }
 /** I/O executor only. Rust decides frame acceptance, ranges, durability and FINISH. */
@@ -397,6 +398,9 @@ export class JsLocalWifiTransfer {
         await this.saveCheckpoint(checkpoint, context);
         this.rpc('Saved', { id: this.receiverId!, checkpoint });
         this.progressSaved = true;
+        // Report new durable bytes only. Final byte progress ends the switch
+        // window, while FINISH and the device receipt still gate completion.
+        this.options.onProgress?.(end, decimal(this.request.ciphertext_length));
       } finally { value.fill(0); }
     }
   }

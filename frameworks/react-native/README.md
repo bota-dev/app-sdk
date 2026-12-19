@@ -722,6 +722,21 @@ Host-owned explicit auto-sync calls remain separate. See the
 
 ### Unreleased local WiFi OS bridge
 
+Before starting an ordinary encrypted BLE transfer, a generated JS host can
+call `runtime.supportsLocalWifiHandoff(device, signal)`. Offer a manual switch
+only on `true`. A missing method, false result or rejected read leaves BLE
+available. The check reads the current device's signed recovery capabilities
+and local WiFi profile without requesting phone permissions, joining a
+network or preparing an upload.
+
+The same transfer progress callback reports new local WiFi bytes after
+checkpoint readback. A full byte count still requires cloud and device
+confirmation. After a confirmed hotspot failure, wait for cleanup before
+requesting managed Bluetooth recovery of the same capture. Bluetooth may
+restart at zero after the SDK verifies a new owner and the device accepts
+START. Stop, integrity errors, rejected authorization and uncertain cleanup
+must never initiate a fallback.
+
 The JS host accepts manifest chunks that arrive on the storage monitor before
 the matching PREPARED control notification. It still requires authenticated
 PREPARED and a verified manifest before opening the hotspot.

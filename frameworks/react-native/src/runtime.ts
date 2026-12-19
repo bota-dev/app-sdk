@@ -107,6 +107,8 @@ export interface BotaReactNativeJsRuntimeOptions {
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
+  /** Check recovery and hotspot profiles before BLE. Does not request OS permissions or a grant. */
+  supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal): Promise<boolean>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readEncryptedUploadV2AuthNonce(operationId: string): Promise<string>;
   registerEncryptedUploadV2Material(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -218,6 +220,7 @@ export function createBotaReactNativeJsRuntime(
     return { ...runtime,
       openActiveDiagnostics: device.openActiveDiagnostics,
       readDiagnosticModel: device.readDiagnosticModel,
+      supportsLocalWifiHandoff: device.supportsLocalWifiHandoff,
       readInstalledFirmwareVersion: serialNumber => device.readInstalledFirmwareVersion(serialNumber),
       readEncryptedUploadV2AuthNonce: operationId => device.readNonce(operationId),
       registerEncryptedUploadV2Material: (operationId, material) => device.registerMaterial(operationId, material),
