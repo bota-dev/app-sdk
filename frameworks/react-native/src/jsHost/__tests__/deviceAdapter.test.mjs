@@ -3736,3 +3736,89 @@ test('selecting a different bound target uses normal reconnect to retire the pre
   assert.deepEqual(f.manager.getConnectedDevices().map(device => device.serialNumber), [f.nextSerial]);
   assert.deepEqual(f.removed, [f.oldId]);
 });
+
+for (const fail of [false, true]) {
+  test(`radio loss joins queued observer cleanup and propagates native failure=${fail}`, { timeout: 5000 }, async t => {
+    const f = controlFixture({ platform: 'android' });
+    const held = f.gate(), removing = f.gate(), read = f.ports.ble.read;
+    let lose, removed = 0;
+    f.ports.ble.observeDisconnect = async (_id, callback) => { lose = callback; return { async remove() {} }; };
+    f.ports.ble.subscribe = async () => ({ async remove() {
+      removed++;
+      removing.enter();
+      await removing.pending;
+      if (fail) throw Object.assign(new Error('native teardown failed'), { code: 'cleanup_incomplete' });
+    } });
+    f.ports.ble.read = async (...args) => {
+      if (args[0].characteristicUuid === f.metadata.CHAR_DEVICE_STATUS) { held.enter(); await held.pending; }
+      return read(...args);
+    };
+    t.after(async () => {
+      held.release(); removing.release(); await f.adapter.destroy().catch(() => {}); f.core.dispose();
+    });
+    await f.adapter.configure({});
+    const peer = { id: 'selected', rssi: -50, discoveredAtMs: 0 };
+    const first = await f.adapter.connectSelected(peer);
+    await f.adapter.startStatusUpdates();
+    const reading = assert.rejects(f.adapter.readStatus());
+    await held.entered;
+    let settled = false;
+    const release = f.adapter.stopStatusUpdates().finally(() => { settled = true; });
+    void release.catch(() => {});
+    const mutation = assert.rejects(f.adapter.writeConnectionSettings(first, f.settings), { code: 'operation_cancelled' });
+    lose();
+    await mutation;
+    held.release();
+    await reading;
+    await removing.entered;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'the native monitor must be retired first');
+    removing.release();
+    if (fail) {
+      await assert.rejects(release, { code: 'cleanup_incomplete' });
+      await assert.rejects(f.adapter.connectSelected(peer));
+    } else {
+      await release;
+      assert.equal(removed, 1);
+      assert.equal((await f.adapter.connectSelected(peer)).serialNumber, first.serialNumber);
+    }
+  });
+}
+
+for (const fail of [false, true]) {
+  test(`radio loss joins active status removal without hiding native failure=${fail}`, { timeout: 5000 }, async t => {
+    const f = controlFixture({ platform: 'android' });
+    const removing = f.gate();
+    let lose, removed = 0;
+    f.ports.ble.observeDisconnect = async (_id, callback) => { lose = callback; return { async remove() {} }; };
+    f.ports.ble.subscribe = async () => ({ async remove() {
+      removed++;
+      removing.enter();
+      await removing.pending;
+      if (fail) throw Object.assign(new Error('native teardown failed'), { code: 'cleanup_incomplete' });
+    } });
+    t.after(async () => {
+      removing.release(); await f.adapter.destroy().catch(() => {}); f.core.dispose();
+    });
+    await f.adapter.configure({});
+    const peer = { id: 'selected', rssi: -50, discoveredAtMs: 0 };
+    const first = await f.adapter.connectSelected(peer);
+    await f.adapter.startStatusUpdates();
+    let settled = false;
+    const release = f.adapter.stopStatusUpdates().finally(() => { settled = true; });
+    void release.catch(() => {});
+    await removing.entered;
+    lose();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    removing.release();
+    if (fail) {
+      await assert.rejects(release, { code: 'cleanup_incomplete' });
+      await assert.rejects(f.adapter.connectSelected(peer));
+    } else {
+      await release;
+      assert.equal(removed, 1);
+      assert.equal((await f.adapter.connectSelected(peer)).serialNumber, first.serialNumber);
+    }
+  });
+}

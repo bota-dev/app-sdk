@@ -133,6 +133,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   let closing = false;
   let disconnecting = false;
   let lostLinkCleanup: Promise<void> | undefined;
+  let lostLinkGeneration: string | undefined;
   let closingLink: { generation: string; lost: boolean } | undefined;
   let controlEpoch = 0;
   const controlQueue: QueuedControl[] = [];
@@ -243,9 +244,10 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   const queueControl = async (name: string, args: readonly unknown[],
     body?: (context: JsHostContext) => Promise<unknown>, signal?: AbortSignal, traceId?: string): Promise<unknown> => {
     ready();
-    if (!connection && lostLinkCleanup && [
+    const removingObserver = [
       'stopStatusUpdates', 'stopRecordingStateUpdates', 'stopWiFiStatusUpdates', 'stopDeviceLogs',
-    ].includes(name)) return lostLinkCleanup;
+    ].includes(name);
+    if (!connection && lostLinkCleanup && removingObserver) return lostLinkCleanup;
     if (disconnecting) throw new BotaJsHostError('operation_cancelled', name);
     try { executor.checkControlAdmission(name, activeControl?.operationId); }
     catch (error) {
@@ -282,6 +284,14 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       signal?.addEventListener('abort', withdraw, { once: true });
       if (signal?.aborted) withdraw();
       pumpControls();
+    }).catch((error: unknown) => {
+      // Loss can cancel a queued removal or invalidate the active executor
+      // after native removal. Join the cleanup for that exact physical link.
+      // Explicit disconnect, scope changes and writes retain their rejection.
+      if (removingObserver && physical && physical.generation === lostLinkGeneration && lostLinkCleanup &&
+          error instanceof BotaJsHostError && error.operation === name &&
+          (error.code === 'operation_cancelled' || error.code === 'stale_host_owner')) return lostLinkCleanup;
+      throw error;
     });
   };
   const queueWorkflow = (operationId: string, start: (ticket?: QueueTicket) => Promise<void>): Promise<void> => {
@@ -398,6 +408,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           connection = null;
           presenceSession = '';
           connectionGeneration++;
+          lostLinkGeneration = generation;
           lostLinkCleanup = Promise.all([deviceControls.close(), executor.peripheralDisconnected(device.id)])
             .then(() => {});
           void lostLinkCleanup.catch(failure => executor.markCleanupFailed(failure));
