@@ -1,3 +1,7 @@
+## 2.0.0-beta.26 (candidate)
+
+- Synchronize the Flutter package and native dependency versions with SDK beta.26. The React Native foreground scan and Stop receipt handling are specific to the React Native host.
+
 ## 2.0.0-beta.25 (candidate)
 
 - Synchronize this Flutter package and its native dependencies with SDK beta.25. Includes the reviewed device OTA state and native-owned speech interfaces. Native host integration and device qualification remain separate.

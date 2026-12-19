@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0-beta.26 (candidate)
+
+- In React Native, recover retired Android links, shorten discovery for a unique foreground reconnect candidate and retain identity checks. Distinguish a missing Stop receipt, bound slow catalog reads, and preserve resumable transfers. Includes device-reported low battery and storage-full recording errors.
+
 ## 2.0.0-beta.25 (candidate)
 
 - Prepare a synchronized release from the reviewed SDK main for iOS and Android Demo native adoption. Includes the already merged saved-Wi-Fi, recording controls and encrypted upload changes. Publication and device qualification are not implied.
