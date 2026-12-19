@@ -736,3 +736,20 @@ test('generated revision 2 codecs route isolated challenges, binding ACK and con
     assert.equal(writes.length, beforeRejected);
   } finally { await controls.close(); await f.controls.close(); core.dispose(); }
 });
+
+test('only a missing receipt after a completed Stop write identifies a Stop receipt timeout', async () => {
+  for (const writeTimeout of [true, false]) {
+    const f = fixture({ operationTimeoutMs: 25 });
+    let writes = 0;
+    f.ble.write = async address => {
+      if (address.characteristicUuid !== 'RECORDING_CONTROL') return;
+      writes++;
+      if (writeTimeout) throw Object.assign(new Error('write timeout'), { code: 'timeout' });
+    };
+    await assert.rejects(f.controls.execute('requestStopRecording', [device, 'grant'], f.context),
+      error => error.code === 'timeout' && !!error.stopReceiptTimeout === !writeTimeout);
+    await assert.rejects(f.controls.execute('requestStartRecording', [device, 'grant'], f.context), { code: 'unconfirmed_transition' });
+    assert.equal(writes, 1);
+    await f.controls.close();
+  }
+});

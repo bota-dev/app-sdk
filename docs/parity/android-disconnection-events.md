@@ -408,3 +408,10 @@ Concurrent beta.11 publication documentation was subsequently retained without
 changing the tested runtime code. The resulting integration revision requires
 its own exact CI and License Gate; these validation artifacts do not publish the
 handshake fix or modify any released package.
+
+## React Native monitor removal during radio loss
+
+Radio loss can cancel a queued observer stop or invalidate its active
+executor after native removal. The JS host joins the retiring connection's
+cleanup only for these observer stops on that exact generation. Native cleanup failure still blocks reuse. Device writes,
+explicit disconnects, scope changes and shutdown retain their cancellation rules.

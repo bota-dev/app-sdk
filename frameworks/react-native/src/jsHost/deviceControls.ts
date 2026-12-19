@@ -614,7 +614,7 @@ export class JsDeviceControls {
             submitted = true;
             dispatched();
           }, timing);
-        }, undefined, timing);
+        }, undefined, timing, action === 'stop');
     } catch (error) {
       // Without a command ID, a late receipt could settle the next control on this link.
       if (submitted) this.uncertainRecordingReceipt = connection.generation;
@@ -721,7 +721,7 @@ export class JsDeviceControls {
   private async withResult(service: string, characteristic: string, connection: JsControlConnection,
     context: JsHostContext, decode: (value: JsGattValue) => JsValue | null,
     command: (beginResults: () => void, dispatched: () => void) => Promise<void>,
-    timeoutMs = this.numberMetadata('operationTimeoutMs'), timing?: RecordingTiming): Promise<JsValue> {
+    timeoutMs = this.numberMetadata('operationTimeoutMs'), timing?: RecordingTiming, stop = false): Promise<JsValue> {
     let accepting = false;
     const receipt = timing?.receipt();
     let resolve!: (value: JsValue) => void;
@@ -750,7 +750,7 @@ export class JsDeviceControls {
     try {
       this.requireOwner(connection, context);
       await command(() => { accepting = true; }, () => receipt?.dispatched());
-      return await timed(timing, 'receipt_wait', () => waitResult(result, timeoutMs, context));
+      return await timed(timing, 'receipt_wait', () => waitResult(result, timeoutMs, context, stop));
     } catch (error) {
       receipt?.failed(error);
       throw error;
@@ -1148,14 +1148,19 @@ function throwIfAborted(context: JsHostContext): void {
   if (context.signal.aborted) throw controlError('cancelled', context.operation);
 }
 
-async function waitResult<T>(promise: Promise<T>, timeoutMs: number, context: JsHostContext): Promise<T> {
+async function waitResult<T>(promise: Promise<T>, timeoutMs: number, context: JsHostContext, stopReceipt = false): Promise<T> {
   throwIfAborted(context);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort!: () => void;
   const interruption = new Promise<never>((_, reject) => {
     abort = () => reject(controlError('cancelled', context.operation));
     context.signal.addEventListener('abort', abort, { once: true });
-    timer = setTimeout(() => reject(controlError('timeout', context.operation)), timeoutMs);
+    timer = setTimeout(() => {
+      // Only this deadline runs after the Stop write resolved. A failed write,
+      // grant, subscription or transport callback cannot carry this marker.
+      const error = controlError('timeout', context.operation);
+      reject(stopReceipt ? Object.assign(error, { stopReceiptTimeout: true }) : error);
+    }, timeoutMs);
   });
   try { return await Promise.race([promise, interruption]); }
   finally { if (timer !== undefined) clearTimeout(timer); context.signal.removeEventListener('abort', abort); }

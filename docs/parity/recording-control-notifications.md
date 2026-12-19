@@ -107,3 +107,12 @@ Track the 23-byte rollout against the [firmware contract](../../FIRMWARE_PROTOCO
 - [ ] Integrate the audio-owned snapshot, independent recording capability and ordered settings readback on BES. Verify one-response reads at MTU 23, 24 and 25 and the full notification at 26. On older fixed-length firmware that uses ATT long reads, verify that fragments share one observation.
 - [ ] Compare Start, Pause, Resume and Stop on matched hardware and SDK builds. Record GATT reads, connection MTU, validation times and command-to-confirmation latency. Include Stop while paused, reconnect and small-MTU notification hints.
 - [ ] Qualify mixed client versions before a wider firmware rollout. Keep the legacy layout for unselected clients.
+
+## React Native Stop receipt deadline
+
+The JS host marks a timeout with `stopReceiptTimeout: true` only when the
+Stop write has completed and the receipt timer expires. The error code stays
+`timeout`. Authorization, transport and write failures do not carry this marker.
+Applications can read status again on the same connection to determine whether
+recording has stopped. An observed idle state cannot acknowledge a command.
+Keep the recording command fence until a verified new connection is established.

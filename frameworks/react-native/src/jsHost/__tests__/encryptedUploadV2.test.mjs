@@ -1067,3 +1067,70 @@ for (const origin of ['local_wifi', 'ble']) for (const fault of ['lost start', '
     }
   } finally { await f.host.close(); }
 });
+
+test('LIST allows a bounded grace period only for Rust-admitted entries, without reissuing LIST', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  for (const mode of ['late-end', 'empty', 'silent', 'stalled', 'limit', 'cancel']) {
+    const f = catalogFixture();
+    let writes = 0;
+    const entry = () => f.listeners.get('list')(Uint8Array.of(2));
+    f.ble.write = async () => {
+      writes++;
+      if (mode === 'empty') f.listeners.get('list')(new Uint8Array());
+      else if (mode !== 'silent') entry();
+    };
+    const result = f.reader.read(f.context, '42');
+    void result.catch(() => {});
+    await tick();
+    t.mock.timers.tick(1500);
+    await tick();
+    if (mode === 'empty' || mode === 'silent') {
+      assert.equal(f.listeners.size, 0);
+      await assert.rejects(result, { code: 'operation_timeout' });
+    } else {
+      assert.equal(f.listeners.size, 2);
+      if (mode === 'late-end') {
+        f.listeners.get('list')(Uint8Array.of(7));
+        assert.equal(await result, f.catalog);
+      } else if (mode === 'cancel') {
+        f.controller.abort();
+        await assert.rejects(result, { code: 'operation_cancelled' });
+      } else {
+        if (mode === 'limit') entry();
+        t.mock.timers.tick(1000);
+        await tick();
+        if (mode === 'limit') {
+          entry();
+          t.mock.timers.tick(499);
+          await tick();
+          assert.equal(f.listeners.size, 2);
+          t.mock.timers.tick(1);
+        }
+        await assert.rejects(result, { code: 'operation_timeout' });
+      }
+    }
+    assert.equal(writes, 1);
+    assert.equal(f.listeners.size, 0);
+  }
+});
+
+test('LIST allows a slow first entry without an earlier notification and never resends the command', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = catalogFixture();
+  let writes = 0;
+  f.ble.write = async () => { writes++; };
+  const result = f.reader.read(f.context, '42');
+  void result.catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.listeners.size, 2);
+  f.listeners.get('list')(Uint8Array.of(2));
+  t.mock.timers.tick(300);
+  await new Promise(resolve => setImmediate(resolve));
+  f.listeners.get('list')(Uint8Array.of(7));
+  assert.equal(await result, f.catalog);
+  assert.equal(writes, 1);
+  assert.equal(f.listeners.size, 0);
+});
