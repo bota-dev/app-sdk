@@ -12,7 +12,7 @@ let package = Package(
     .package(name: "FlutterFramework", path: "../FlutterFramework"),
     .package(
       url: "https://github.com/bota-dev/app-sdk.git",
-      exact: "2.0.0-beta.25"
+      exact: "2.0.0-beta.26"
     ),
   ],
   targets: [
