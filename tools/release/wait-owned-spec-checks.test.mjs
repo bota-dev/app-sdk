@@ -38,3 +38,15 @@ test('lookup uncertainty and invalid commits fail closed without promoting a bra
   await assert.rejects(waitForOwnedSpecsChecks({ commit, fetchImpl: async () => response([]), maxAttempts: 1 }));
   await assert.rejects(waitForOwnedSpecsChecks({ commit: '../main', fetchImpl: async () => assert.fail('invalid input reached network') }));
 });
+
+test('a rate-limited lookup waits for the limit to reset instead of failing the release', async () => {
+  const waits = [];
+  let calls = 0;
+  const limited = new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1000' } });
+  const fetchImpl = async () => (++calls === 1 ? limited : response(complete()));
+  const result = await waitForOwnedSpecsChecks({ commit, fetchImpl, sleep: async ms => { waits.push(ms); }, now: () => 400_000, maxAttempts: 2 });
+  assert.equal(result.commit, commit);
+  assert.deepEqual(waits, [600_000]);
+  const throttled = async () => new Response('', { status: 429, headers: { 'retry-after': '5' } });
+  await assert.rejects(waitForOwnedSpecsChecks({ commit, fetchImpl: throttled, sleep: async () => {}, maxAttempts: 2 }), /did not complete/);
+});
