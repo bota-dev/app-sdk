@@ -9,7 +9,7 @@ import { loadPolicy, resolveReleaseChannel } from './resolve-release-channel.mjs
 
 export async function publishExactNpmArtifact({
   platform, version, packageMetadata, shasum, publish, fetchImpl = fetch,
-  maxAttempts = 30, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+  maxAttempts = 120, sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 }) {
   if (!['react-native', 'web'].includes(platform)) throw new Error('unsupported npm platform');
   resolveReleaseChannel({ ref: `v${version}`, mode: 'recovery', policy: await loadPolicy() });
