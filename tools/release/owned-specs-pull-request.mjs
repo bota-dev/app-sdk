@@ -85,10 +85,22 @@ export async function waitForOwnedSpecsPullRequest({
         body: `Publish the metadata staged at ${commit}.\n\nThis PR requires independent review and the registry checks. The SDK publisher never approves or merges it.`,
       });
     } catch (error) {
-      // A lost create response can still have created the PR. Reconcile once, never blindly POST again.
-      if (error.status && error.status !== 422 && error.status < 500) throw error;
-      selected = await existing();
-      if (!selected) throw new Error('Specs PR creation outcome is unconfirmed; inspect the publication branch before retrying', { cause: error });
+      if (error.status === 403) {
+        // The organization does not let workflow tokens open pull requests. Hand the
+        // creation to a person or agent and wait for that exact PR; review and merge
+        // were already external, and the identity checks below still apply.
+        for (let attempt = 0; !selected; attempt++) {
+          if (attempt >= maxAttempts) throw new Error(`No Specs PR was opened from ${branch} within the bounded wait`, { cause: error });
+          onWait(`GitHub does not let this workflow open pull requests. Open one from ${branch} into main: https://github.com/${repository}/compare/main...${encodeURIComponent(branch)}?expand=1 (${attempt + 1}/${maxAttempts})`);
+          await sleep(Math.min(30_000, Math.max(0, deadline - Date.now())));
+          selected = await existing();
+        }
+      } else {
+        // A lost create response can still have created the PR. Reconcile once, never blindly POST again.
+        if (error.status && error.status !== 422 && error.status < 500) throw error;
+        selected = await existing();
+        if (!selected) throw new Error('Specs PR creation outcome is unconfirmed; inspect the publication branch before retrying', { cause: error });
+      }
     }
   }
   const number = identity(selected);

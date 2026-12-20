@@ -22,7 +22,7 @@ const approved = () => ({ id: 10, user: { id: 2 }, state: 'APPROVED', commit_id:
 const contents = (changes = {}) => ({ type: 'file', path: file, sha: blob, size: Buffer.byteLength(bytes),
   encoding: 'base64', content: Buffer.from(bytes).toString('base64'), ...changes });
 
-function scenario({ lists = [[]], polls = [merged()], postError = null, files = [{ filename: file, status: 'added', sha: blob }],
+function scenario({ lists = [[]], polls = [merged()], postError = null, postStatus = 201, files = [{ filename: file, status: 'added', sha: blob }],
   reviews = [approved()], staged = contents(), retained = contents() } = {}) {
   const calls = [];
   const messages = [];
@@ -41,6 +41,7 @@ function scenario({ lists = [[]], polls = [merged()], postError = null, files = 
     else if (target.pathname.endsWith('/git/ref/heads/' + branch)) value = { object: { type: 'commit', sha: commit } };
     else if (target.pathname.endsWith('/pulls') && method === 'POST') {
       if (postError) throw postError;
+      if (postStatus !== 201) return new Response('{}', { status: postStatus, headers: { 'Content-Type': 'application/json' } });
       assert.deepEqual(JSON.parse(options.body), {
         title: 'Publish immutable CocoaPods metadata', head: branch, base: 'main',
         body: `Publish the metadata staged at ${commit}.\n\nThis PR requires independent review and the registry checks. The SDK publisher never approves or merges it.`,
@@ -155,4 +156,19 @@ test('stops reading an oversized streamed API response and releases its body', a
   assert.equal(pulls, 2, 'the reader consumed beyond the first chunk that exceeded the bound');
   assert.equal(cancelled, true, 'the remaining response body was not cancelled');
   assert.equal(body.locked, false, 'the response reader lock was not released');
+});
+
+test('a refused create waits for a person or agent to open the exact PR, then verifies it as usual', async () => {
+  const run = scenario({ lists: [[], [], [pr()]], postStatus: 403, polls: [merged()] });
+  assert.equal((await waitForOwnedSpecsPullRequest(run.options)).pullRequest, 7);
+  assert.equal(run.calls.filter(call => call.method === 'POST').length, 1);
+  assert.match(run.messages[0], /Open one from publish\/12345-1 into main: https:\/\/github\.com\/bota-dev\/app-sdk\/compare\/main\.\.\.publish%2F12345-1\?expand=1/);
+  const nobody = scenario({ lists: [[]], postStatus: 403 });
+  await assert.rejects(waitForOwnedSpecsPullRequest(nobody.options), /No Specs PR was opened/);
+  const drifted = scenario({ lists: [[], [pr({ base: { ref: 'other', repo: repository } })]], postStatus: 403 });
+  await assert.rejects(waitForOwnedSpecsPullRequest(drifted.options));
+  for (const postStatus of [401, 404]) {
+    const refused = scenario({ postStatus });
+    await assert.rejects(waitForOwnedSpecsPullRequest(refused.options), new RegExp('HTTP ' + postStatus));
+  }
 });
