@@ -340,6 +340,11 @@ retrying.
 
 A new specification is staged on a unique publication branch and submitted as a
 pull request in the SDK repository for that exact commit.
+The organization does not let workflow tokens open pull requests, so the
+release may be refused with HTTP 403 when it tries. It then prints a compare
+link and waits, within the same bounded deadline, for a person or agent to open
+the pull request from that branch into `main`. The same identity, approval and
+retained-metadata checks then apply.
 
 Every PR event, including title/body-only edits, runs the real required `Scan`.
 Title/body-only edits use a separate concurrency group so they cannot cancel
