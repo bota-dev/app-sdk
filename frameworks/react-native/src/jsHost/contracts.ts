@@ -178,6 +178,8 @@ export interface JsHostMaterialPort {
   release(handle: OpaqueHostHandle, context: JsHostContext): Promise<void>;
 }
 export interface JsLifecyclePort {
+  /** Native clock while a bounded BLE task is running. Otherwise use the host timer. */
+  waitForBlePoll?(milliseconds: number, signal: AbortSignal): Promise<void> | undefined;
   current(): 'foreground' | 'background' | 'suspended';
   observe(listener: (state: 'foreground' | 'background' | 'suspended') => void): JsHostSubscription;
   /** True only if this installed host can start/settle JS tasks in the background. */

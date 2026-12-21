@@ -1134,3 +1134,22 @@ test('LIST allows a slow first entry without an earlier notification and never r
   assert.equal(writes, 1);
   assert.equal(f.listeners.size, 0);
 });
+
+test('upload context waits on the native BLE clock while a transfer is leased', async () => {
+  const f = protectedFixture();
+  let reads = 0, waits = 0;
+  const core = { codec(name, input) {
+    if (name === 'acceptUploadContextSnapshot' && reads++ === 0) return null;
+    const value = f.core.codec(name, input);
+    return name === 'protocolMetadata' ? { ...value, contextPollIntervalMs: 120 } : value;
+  } };
+  const exchanger = new JsUploadContextExchange({ core, ports: {
+    ble: f.ports.ble, randomBytes: f.ports.randomBytes,
+    lifecycle: { async waitForBlePoll(ms, signal) { assert.equal(ms, 120); assert(!signal.aborted); waits++; } },
+  }, peripheralId: 'physical', maximumWriteBytes: 244, maximumSignedBlobBytes: 1024,
+    gatt: (_context, body) => body(), checkOwner() {} });
+  await exchanger.refresh(f.material.uploadContext, f.context);
+  assert.equal(waits, 1);
+  await exchanger.close();
+  await f.host.close();
+});

@@ -9,7 +9,7 @@ import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type Tra
 
 export interface JsEncryptedUploadV2Options {
   readonly core: Pick<RawJsCoreFactory, 'codec'>;
-  readonly ports: Pick<BotaJsHostPorts, 'persistence' | 'files'> & Partial<Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'localWifi'>>;
+  readonly ports: Pick<BotaJsHostPorts, 'persistence' | 'files'> & Partial<Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'localWifi' | 'lifecycle'>>;
   /** Validated, non-secret Rust EncryptedUploadV2BatchRequest metadata. */
   readonly request: JsValue;
   /** Stable scoped registration key; reconnects use the same key. */
@@ -208,7 +208,7 @@ export class JsEncryptedUploadV2Catalog {
 
 export interface JsUploadContextExchangeOptions {
   readonly core: Pick<RawJsCoreFactory, 'codec'>;
-  readonly ports: Pick<BotaJsHostPorts, 'ble' | 'randomBytes'>;
+  readonly ports: Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'lifecycle'>;
   readonly peripheralId: string;
   readonly maximumWriteBytes: number;
   readonly maximumSignedBlobBytes: number;
@@ -434,7 +434,9 @@ export class JsUploadContextExchange {
       if (Date.now() >= deadline) throw new BotaJsHostError('operation_timeout', context.operation);
       const interval = this.metadata.contextPollIntervalMs;
       if (typeof interval !== 'number' || !Number.isFinite(interval) || interval <= 0) throw new BotaJsHostError('invalid_core_deadline', context.operation);
-      await delay(interval, context);
+      const nativeWait = this.options.ports.lifecycle?.waitForBlePoll?.(interval, context.signal);
+      if (nativeWait) await catalogResult(nativeWait, interval + 1000, context);
+      else await delay(interval, context);
     }
   }
 
@@ -765,7 +767,7 @@ export class JsEncryptedUploadV2Host {
     if (!this.exchange) {
       const capabilities = object(object(this.request).capabilities!);
       this.exchange = new JsUploadContextExchange({ core: this.options.core,
-        ports: { ble: this.options.ports.ble!, randomBytes: this.options.ports.randomBytes! },
+        ports: { ble: this.options.ports.ble!, randomBytes: this.options.ports.randomBytes!, lifecycle: this.options.ports.lifecycle },
         peripheralId: this.options.peripheralId!, maximumWriteBytes: this.options.maximumWriteBytes!,
         maximumSignedBlobBytes: number(capabilities.maximum_signed_blob_bytes),
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner, isLinkRetired: this.options.isLinkRetired,
