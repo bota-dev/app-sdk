@@ -34,15 +34,16 @@ A Goer reply with status `0x05` during deprovision or factory reset means the
 device was busy. Ordinary token provisioning preserves a nonzero first byte as
 a provisioning rejection. The [firmware contract](../../FIRMWARE_PROTOCOL.md#authenticated-factory-reset)
 describes the older timeout, reset-pending and reset-finalized status allocations.
-Before this update, the standalone Rust reset decoder required at least three
-bytes and could read a deletion count from a padded refusal. The reset workflow
-already handled nonzero statuses ahead of the decoder. Swift and Kotlin
-deprovision read only the first byte, even for oversized replies. The corrected
-decoders enforce each command's response shape. A reset
-refusal carries the `factory_reset` operation, the original status byte and a
-non-retryable error. A declined reset exits before application result
-persistence or a device receipt. Only a successful three-byte result carries a
-deletion count. The remove-only operation accepts exactly one result byte.
+The raw reset decoder reads the status and little-endian count fields from the
+first three bytes. It accepts trailing bytes and reports truncation for shorter
+records, including one-byte refusals. Reading a raw count from a refusal does
+not establish that the device deleted any recordings.
+
+The reset workflow accepts exactly three bytes for success. Any nonzero first
+byte rejects the command regardless of the remaining length. The workflow
+reports a non-retryable refusal with the original protocol status and exits
+before application persistence or a device receipt. A malformed reply has no
+protocol status. Remove-only deprovision requires exactly one result byte.
 
 The retired [React Native client at 6cb2bed](https://github.com/bota-dev/react-native-sdk/blob/6cb2bedd58350cf7986b066c293d8a13dc6c0385/src/managers/DeviceManager.ts#L2135-L2143)
 sent a bare `06`. Its [receipt flow](https://github.com/bota-dev/react-native-sdk/blob/6cb2bedd58350cf7986b066c293d8a13dc6c0385/src/managers/DeviceManager.ts#L2208-L2226)
@@ -62,8 +63,9 @@ manufacturing identity remain outside the reset deletion boundary.
 | Requirement | Implementation and verification |
 |---|---|
 | Remove-only result is exactly one byte | Core fixture and WebAssembly codec tests reject empty and oversized replies. JS, Web and native mappings distinguish busy (`05`) from invalid token (`01`). |
-| Reset refusal uses the first byte at every nonzero length | The shared parser feeds the decoder and reset reducer. Rust workflow and C ABI tests verify the distinct error, factory-reset operation and original protocol status. |
-| Reset success requires `00` and the complete u16LE count | Parser and workflow tests reject malformed success replies. The existing success and recovery cases exercise persistence before the device receipt. |
+| Reset refusal uses the first byte at every nonzero length | The Rust reducer and RN runtime tests verify the refusal category, original status, and absence of persistence or a receipt. |
+| Reset success requires `00` and the complete u16LE count | Workflow tests reject malformed success replies. The existing success and recovery cases exercise persistence before the device receipt. |
+| Raw reset records preserve their field-reader contract | JS, C ABI, Android and Apple codec tests read nonzero and extended records as fields. Short records retain the decode truncation error. |
 | Reserved and unconfirmed results stay distinguishable | Goer reserves `06` and `07` for these two command replies. Public Web deprovision codec tests retain their raw values. RN client tests preserve timeout identity. |
 
 The scoped native checks passed for Android SDK (24), React Native Android

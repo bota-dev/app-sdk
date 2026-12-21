@@ -1424,12 +1424,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provisioning_replies_distinguish_busy_and_invalid_token() {
+    fn deprovision_replies_distinguish_busy_and_invalid_token() {
         let mut codecs = CodecState::default();
-        for (status, name, reset_code) in [
-            (1, "invalid_token", "protocol_rejected"),
-            (5, "device_busy", "device_busy"),
-        ] {
+        for (status, name) in [(1, "invalid_token"), (5, "device_busy")] {
             let json = codecs
                 .execute("decodeDeprovisionResult", object!({"bytes":[status]}))
                 .unwrap();
@@ -1437,39 +1434,39 @@ mod tests {
                 serde_json::from_slice::<Value>(&json).unwrap(),
                 object!({"success":false, "error":name})
             );
-            for packet in [vec![status], vec![status, 0, 0, 0]] {
-                let error = codecs
-                    .execute("decodeFactoryResetResult", object!({"bytes":packet}))
-                    .unwrap_err();
-                assert_eq!(
-                    (
-                        error.code.as_str(),
-                        error.operation.as_str(),
-                        error.protocol_status
-                    ),
-                    (reset_code, "factory_reset", Some(status))
-                );
-            }
         }
         assert!(
             codecs
-                .execute("decodeDeprovisionResult", object!({"bytes":[5,0]}))
+                .execute("decodeDeprovisionResult", object!({"bytes":[5,0,0]}))
                 .is_err()
         );
-        for bytes in [vec![], vec![0], vec![0, 1], vec![0, 1, 2, 3]] {
-            assert!(
-                codecs
-                    .execute("decodeFactoryResetResult", object!({"bytes":bytes}))
-                    .is_err()
+    }
+
+    #[test]
+    fn raw_factory_reset_codec_preserves_its_field_reader_contract() {
+        let mut codecs = CodecState::default();
+        for (bytes, status, count) in [
+            (vec![1, 0, 0], 1, 0),
+            (vec![1, 1, 0], 1, 1),
+            (vec![5, 0x34, 0x12, 9], 5, 0x1234),
+            (vec![0, 1, 1, 0], 0, 257),
+        ] {
+            let json = codecs
+                .execute("decodeFactoryResetResult", object!({"bytes":bytes}))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&json).unwrap(),
+                object!({"result_code":status, "deleted_recording_count":count})
             );
         }
-        let json = codecs
-            .execute("decodeFactoryResetResult", object!({"bytes":[0,52,18]}))
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&json).unwrap()["deleted_recording_count"],
-            0x1234
-        );
+        for bytes in [vec![], vec![1], vec![5, 0]] {
+            let error = codecs
+                .execute("decodeFactoryResetResult", object!({"bytes":bytes}))
+                .unwrap_err();
+            assert_eq!(error.code.as_str(), "truncated_packet");
+            assert_eq!(error.operation.as_str(), "decode");
+            assert_eq!(error.protocol_status, None);
+        }
     }
 
     #[test]

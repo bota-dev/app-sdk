@@ -1,9 +1,8 @@
 use bota_device_sdk_ffi::{
-    BotaDeviceSdkErrorViewV1, BotaDeviceSdkPacketV1, BotaDeviceSdkPacketViewV1,
-    BotaDeviceSdkStatusV1, bota_device_sdk_v1_engine_free, bota_device_sdk_v1_engine_last_error,
-    bota_device_sdk_v1_engine_new, bota_device_sdk_v1_error_free, bota_device_sdk_v1_error_view,
-    bota_device_sdk_v1_packet_free, bota_device_sdk_v1_packet_view,
-    bota_device_sdk_v1_protocol_decode, bota_device_sdk_v1_protocol_encode, field_id, packet_kind,
+    BotaDeviceSdkPacketV1, BotaDeviceSdkPacketViewV1, BotaDeviceSdkStatusV1,
+    bota_device_sdk_v1_engine_free, bota_device_sdk_v1_engine_new, bota_device_sdk_v1_packet_free,
+    bota_device_sdk_v1_packet_view, bota_device_sdk_v1_protocol_decode,
+    bota_device_sdk_v1_protocol_encode, field_id, packet_kind,
 };
 use std::{ptr, slice};
 
@@ -34,37 +33,30 @@ fn device_status_decode_and_firmware_data_encode_use_core_codecs() {
 }
 
 #[test]
-fn factory_reset_refusals_expose_the_distinct_code_operation_and_status_on_the_abi() {
+fn raw_factory_reset_decoder_returns_the_status_and_count_fields() {
     let engine = bota_device_sdk_v1_engine_new();
-    for (bytes, code) in [(vec![5], 22), (vec![5, 0, 0], 22), (vec![1, 0, 0], 17)] {
-        let status = bytes[0];
+    for (bytes, status, count) in [
+        (vec![1, 0, 0], 1, 0),
+        (vec![5, 0x34, 0x12, 0xff], 5, 0x1234),
+        (vec![0, 1, 1, 0], 0, 257),
+    ] {
         let input = BotaDeviceSdkPacketV1::new(packet_kind::PROTOCOL_DECODE_FACTORY_RESET_RESULT)
             .with_bytes(field_id::VALUE, bytes);
-        let mut output = ptr::null_mut();
-        let mut error = ptr::null_mut();
-        let mut view = BotaDeviceSdkErrorViewV1::default();
-        // The engine and input live across the decode and the error view is read before release.
-        unsafe {
+        let decoded = decode(engine, &input);
+        let fields = unsafe { slice::from_raw_parts(decoded.fields, decoded.field_count as usize) };
+        for (id, expected) in [
+            (field_id::RESULT_CODE, status),
+            (field_id::DELETED_RECORDING_COUNT, count),
+        ] {
             assert_eq!(
-                bota_device_sdk_v1_protocol_decode(engine, &input.view(), &mut output),
-                BotaDeviceSdkStatusV1::OperationFailed
+                fields
+                    .iter()
+                    .find(|field| field.field_id == id)
+                    .unwrap()
+                    .unsigned_value,
+                expected
             );
-            assert!(output.is_null());
-            assert_eq!(
-                bota_device_sdk_v1_engine_last_error(engine, &mut error),
-                BotaDeviceSdkStatusV1::Ok
-            );
-            assert_eq!(
-                bota_device_sdk_v1_error_view(error, &mut view),
-                BotaDeviceSdkStatusV1::Ok
-            );
-            bota_device_sdk_v1_error_free(error);
         }
-        assert_eq!((view.code, view.operation, view.retryable), (code, 12, 0));
-        assert_eq!(
-            (view.has_protocol_status, view.protocol_status),
-            (1, u16::from(status))
-        );
     }
     unsafe { bota_device_sdk_v1_engine_free(engine) };
 }

@@ -10,14 +10,14 @@ use crate::{
     generated::protocol::{
         CHAR_AUTH_NONCE, CHAR_DEVICE_COMMAND, CHAR_PROVISIONING_RESULT,
         DEVICE_CMD_BLE_FACTORY_RESET, DEVICE_CMD_BLE_FACTORY_RESET_RESULT_ACK,
-        FACTORY_RESET_GRANT_LENGTH, SERVICE_BOTA_AUTH, SERVICE_BOTA_CONTROL,
+        FACTORY_RESET_GRANT_LENGTH, PROVISIONING_BUSY, SERVICE_BOTA_AUTH, SERVICE_BOTA_CONTROL,
         SERVICE_BOTA_PROVISIONING,
     },
     model::{
         DeviceSerialNumber, DurableFactoryResetResult, FactoryResetCommandId, FactoryResetResult,
         HostMaterialId, ProvisioningNonce,
     },
-    protocol::{encode_bounded_payload, parse_factory_reset_result},
+    protocol::{FactoryResetReply, encode_bounded_payload, parse_factory_reset_reply},
     workflow::{WorkflowContext, WorkflowReducer},
 };
 
@@ -467,8 +467,19 @@ impl WorkflowReducer for FactoryResetWorkflow {
             ) if Some(request_id) == self.subscription_request_id
                 && characteristic_uuid == CHAR_PROVISIONING_RESULT =>
             {
-                let result = match parse_factory_reset_result(&value) {
-                    Ok(result) => result,
+                let result = match parse_factory_reset_reply(&value) {
+                    Ok(FactoryResetReply::Success(result)) => result,
+                    Ok(FactoryResetReply::Rejected(status)) => {
+                        let code = if status == PROVISIONING_BUSY {
+                            ErrorCode::DeviceBusy
+                        } else {
+                            ErrorCode::ProtocolRejected
+                        };
+                        let error = DeviceSdkError::new(code, Operation::FactoryReset, false)
+                            .with_protocol_status(u16::from(status))
+                            .with_detail("device rejected authenticated factory reset");
+                        return Ok(self.fail(error, context));
+                    }
                     Err(error) => return Ok(self.fail(error, context)),
                 };
                 if phase == Phase::WritingOpcode {

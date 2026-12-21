@@ -17,24 +17,22 @@ import org.junit.Test
 
 class FactoryResetManagerTest {
     @Test
-    fun factoryResetStatusSurvivesTheNativeDecoderAndJniBridge() {
+    fun rawFactoryResetDecoderPreservesFieldsAndTruncationErrors() {
         CoreModelMapper().use { mapper ->
-            for (status in listOf(1, 5, 6, 7)) {
-                for (size in 1..4) {
-                    val bytes = ByteArray(size).also { it[0] = status.toByte() }
-                    val failure = runCatching { mapper.parseFactoryResetResult(bytes) }.exceptionOrNull() as BotaSDKError.Core
-                    assertEquals(if (status == 5) BotaErrorCode.DeviceBusy else BotaErrorCode.ProtocolRejected, failure.code)
-                    assertEquals(BotaOperation.FactoryReset, failure.operation)
-                    assertEquals(status.toUShort(), failure.protocolStatus)
-                    assertEquals(false, failure.retryable)
+            for (status in listOf(0, 1, 5, 0x81)) {
+                val record = byteArrayOf(status.toByte(), 0x34, 0x12)
+                for (bytes in listOf(record, record + byteArrayOf(9))) {
+                    val fields = mapper.parseFactoryResetResult(bytes)
+                    assertEquals(status.toUByte(), fields.resultCode)
+                    assertEquals(0x1234u.toUShort(), fields.deletedRecordingCount)
                 }
             }
-            for (bytes in listOf(byteArrayOf(), byteArrayOf(0), byteArrayOf(0, 1), byteArrayOf(0, 1, 2, 3))) {
+            for (bytes in listOf(byteArrayOf(), byteArrayOf(1), byteArrayOf(5, 0))) {
                 val failure = runCatching { mapper.parseFactoryResetResult(bytes) }.exceptionOrNull() as BotaSDKError.Core
-                assertEquals(BotaErrorCode.ProtocolRejected, failure.code)
+                assertEquals(BotaErrorCode.TruncatedPacket, failure.code)
+                assertEquals(BotaOperation.Decode, failure.operation)
                 assertNull(failure.protocolStatus)
             }
-            assertEquals(0x1234u.toUShort(), mapper.parseFactoryResetResult(byteArrayOf(0, 0x34, 0x12)).deletedRecordingCount)
         }
     }
 

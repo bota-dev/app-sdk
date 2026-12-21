@@ -2058,7 +2058,8 @@ test('profile nonce reads stay inside the captured exclusive lease and cancellat
 });
 
 test('runtime preserves the operation and status of factory-reset refusals without a wipe receipt', async () => {
-  for (const [bytes, code] of [[[5], 'device_busy'], [[5, 9, 8, 7], 'device_busy'], [[1, 9], 'protocol_rejected']]) {
+  for (const [bytes, code] of [[[5], 'device_busy'], [[5, 9, 8, 7], 'device_busy'], [[1, 9], 'protocol_rejected'],
+    [[1, 0, 0], 'protocol_rejected'], [[0x81, 1, 0], 'protocol_rejected']]) {
     const f = fixture();
     f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
     let notify;

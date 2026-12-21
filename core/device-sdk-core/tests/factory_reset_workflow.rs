@@ -343,11 +343,14 @@ fn factory_reset_rejections_never_persist_or_send_receipt() {
     for value in [
         vec![1],
         vec![1, 9],
+        vec![1, 0, 0],
+        vec![1, 1, 0],
         vec![5],
         vec![5, 0, 0],
         vec![5, 0, 0, 9],
         vec![6],
         vec![7],
+        vec![0x81, 0x34, 0x12],
     ] {
         let result_code = value[0];
         let mut engine = WorkflowEngine::default();
@@ -611,6 +614,8 @@ fn malformed_success_and_disconnect_before_result_never_send_receipt() {
         assert!(matches!(
             engine.status(),
             WorkflowStatus::Failed { error } if error.code == ErrorCode::ProtocolRejected
+                && error.protocol_status.is_none()
+                && !error.retryable
         ));
     }
 

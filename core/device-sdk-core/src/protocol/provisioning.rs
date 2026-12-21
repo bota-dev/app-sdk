@@ -248,29 +248,32 @@ fn invalid_wifi_packet(detail: impl Into<String>) -> DeviceSdkError {
     .with_detail(detail)
 }
 
+/// Reads the two fields of the legacy reset record, including nonzero status records.
 pub fn parse_factory_reset_result(bytes: &[u8]) -> Result<FactoryResetResult, DeviceSdkError> {
+    let cursor = Cursor::new(bytes);
+    cursor.require(3)?;
+    Ok(FactoryResetResult {
+        result_code: cursor.u8(0)?,
+        deleted_recording_count: cursor.u16_le(1)?,
+    })
+}
+
+pub(crate) enum FactoryResetReply {
+    Success(FactoryResetResult),
+    Rejected(u8),
+}
+
+pub(crate) fn parse_factory_reset_reply(bytes: &[u8]) -> Result<FactoryResetReply, DeviceSdkError> {
     use crate::error::{ErrorCode, Operation};
 
     match bytes {
-        [protocol::PROVISIONING_SUCCESS, low, high] => Ok(FactoryResetResult {
-            result_code: protocol::PROVISIONING_SUCCESS,
-            deleted_recording_count: u16::from_le_bytes([*low, *high]),
-        }),
-        [] | [protocol::PROVISIONING_SUCCESS, ..] => Err(DeviceSdkError::new(
-            ErrorCode::ProtocolRejected,
-            Operation::FactoryReset,
-            false,
-        )
-        .with_detail("factory-reset success requires a status and a two-byte deletion count")),
-        [status, ..] => {
-            let code = if *status == protocol::PROVISIONING_BUSY {
-                ErrorCode::DeviceBusy
-            } else {
-                ErrorCode::ProtocolRejected
-            };
-            Err(DeviceSdkError::new(code, Operation::FactoryReset, false)
-                .with_protocol_status(u16::from(*status))
-                .with_detail("device rejected authenticated factory reset"))
+        [protocol::PROVISIONING_SUCCESS, _, _] => {
+            parse_factory_reset_result(bytes).map(FactoryResetReply::Success)
         }
+        [status, ..] if *status != protocol::PROVISIONING_SUCCESS => {
+            Ok(FactoryResetReply::Rejected(*status))
+        }
+        _ => Err(DeviceSdkError::new(ErrorCode::ProtocolRejected, Operation::FactoryReset, false)
+            .with_detail("factory-reset reply requires a status and success requires a two-byte deletion count")),
     }
 }

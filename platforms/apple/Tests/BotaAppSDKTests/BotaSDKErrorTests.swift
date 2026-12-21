@@ -31,28 +31,22 @@ final class BotaSDKErrorTests: XCTestCase {
         }
     }
 
-    func testFactoryResetStatusSurvivesTheNativeDecoderAndNSErrorBridge() throws {
+    func testRawFactoryResetDecoderPreservesFieldsAndTruncationErrors() throws {
         let mapper = try CoreModelMapper()
-        for status: UInt8 in [1, 5, 6, 7] {
-            for count in 1...4 {
-                let bytes = Data([status] + Array(repeating: UInt8(0), count: count - 1))
-                XCTAssertThrowsError(try mapper.parseFactoryResetResult(bytes)) { error in
-                    let ns = error as NSError
-                    XCTAssertEqual(ns.code, status == 5 ? 22 : 17)
-                    XCTAssertEqual(ns.userInfo["botaErrorCode"] as? String, status == 5 ? "device_busy" : "protocol_rejected")
-                    XCTAssertEqual(ns.userInfo["botaOperation"] as? String, "factory_reset")
-                    XCTAssertEqual(ns.userInfo["retryable"] as? Bool, false)
-                    XCTAssertEqual(ns.userInfo["protocolStatus"] as? UInt16, UInt16(status))
-                }
+        for status: UInt8 in [0, 1, 5, 0x81] {
+            for bytes in [Data([status, 0x34, 0x12]), Data([status, 0x34, 0x12, 9])] {
+                let fields = try mapper.parseFactoryResetResult(bytes)
+                XCTAssertEqual(fields.resultCode, status)
+                XCTAssertEqual(fields.deletedRecordingCount, 0x1234)
             }
         }
-        for bytes in [Data(), Data([0]), Data([0, 1]), Data([0, 1, 2, 3])] {
+        for bytes in [Data(), Data([1]), Data([5, 0])] {
             XCTAssertThrowsError(try mapper.parseFactoryResetResult(bytes)) { error in
-                XCTAssertEqual((error as? BotaSDKError)?.code, .protocolRejected)
+                XCTAssertEqual((error as? BotaSDKError)?.code, .truncatedPacket)
+                XCTAssertEqual((error as? BotaSDKError)?.operation, .decode)
                 XCTAssertNil((error as NSError).userInfo["protocolStatus"])
             }
         }
-        XCTAssertEqual(try mapper.parseFactoryResetResult(Data([0, 0x34, 0x12])).deletedRecordingCount, 0x1234)
     }
 
     func testProtocolFailureRetainsStatusAndRetryPolicy() {
