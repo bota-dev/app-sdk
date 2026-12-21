@@ -1,0 +1,131 @@
+{
+  "notice": "Synthetic test material only. Never install these keys on production devices.",
+  "probeHex": "0201",
+  "capabilityHex": "040103",
+  "versions": {
+    "2": {
+      "recipientFixture": "wifi-config-v2.vector.json",
+      "signerPublicJwk": {
+        "kty": "EC",
+        "x": "BevoSzhWVyRT4vkDI344d7KvOTnzYMciazhkHNNmCvM",
+        "y": "zmMqasJbugx2SpYV8e0jIce7q4seYGB7kiJC0ZS1UvA",
+        "crv": "P-256"
+      },
+      "cases": [
+        {
+          "response": {
+            "format": "bota-wifi-config-v2",
+            "envelope_base64": "Qk9UQVdGUDIAEAABAAMABPnPi7Cb3sT0nmiVigR3D2ZGn+uqaFQ6YaKhi8wmZTenRRtvogRcopYHZ64osoKLM1shpO/CGffaSoiIfPpZwNrYFWAiXWt0ma75E92fo+UG4bd7WuVWgFTDvWr/PUoRwtOS8/Zs+ThvMMijoR3ob5oEHUh9ki2f1SQY+RXZIJlDYlD2TEnjwbJaUi/9e6O2f+GUqjbBennuS8l0BT8yQPp2/mybWl6SCtXcFDwFcUKQcsxwfN/hItAHn051cqFZVtHDYFs5juAT0Ve3HZg0mFBvu6c5Bk5fe+D8JbntH/H3E4FUUg6+O12m+ak9YBY3nDv/9giA07eFt9YiLR+jIV1ByzVvM/R7q/xCW20hIcqO+AGpPtAoaIbbwPpfUNjvPs/MH6ET9zv/vRDMBWoT4A3Rd0iEFcq5QggyzNm/N9mI/Kf6kKvTJy926FzMp4sAf7KXueRkm+eQlFeGo5X6GP4sRyhr16EzG4qM/I1jy1ZrpTSbx9+e9i3qW0lGY6O8YU+//QOw2HMKUr5C3fGYQySpbfNHcM5JR2KuJgKiXwK0v8K7wXjGYr24492lUHoXOhyGQpA5VND0tKpyVnQz5B5tkWTXMHN092XK4xLtuv8DevcyjD5AND1O8ACq5T4m7eKd5V+WpRhCGRDuIdU=",
+            "key_base64": "Hx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8=",
+            "request_id": "200",
+            "auth_nonce": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+            "action": "list_saved",
+            "serial_number": "TEST000001",
+            "binding_generation": 2,
+            "expires_at": "2027-01-15T08:01:00.000Z"
+          },
+          "requestPlainHex": "0100",
+          "credentialHex": "b2010400c800000000000000a305b9a5afc8bc40a6ed21bc483d682fd919",
+          "resultPlainHex": "000101020304050607080201010304486f6d65020102064f6666696365",
+          "resultHex": "b2020400c80000000000000064b10e8f1ee8306f9dbad1efd581d94cb7514fc0398592db1e424f271ed21ab1c86e58c43bd4a313843c06498b"
+        },
+        {
+          "response": {
+            "format": "bota-wifi-config-v2",
+            "envelope_base64": "Qk9UQVdGUDIAEAABAAMAA/nPi7Cb3sT0nmiVigR3D2ZGn+uqaFQ6YaKhi8wmZTenRRtvogTAZstRZQIaAXQChiZj74QksrHSpQUlp4FzT0S6OWiqCU3t66qV7xluAZ6FX7rWmYaKJnxcUaUD6aqAw1d2ryhDyTtXDA/u/IL+W7KBYRUfbTM3BrjQfwErIQOlvlK/78/lhw/ro5YwmI8OKG2WMQQA9IftvBVYmbvtfJgueZrnQe0UGrA+xuT5PhNB1XERSRR3tETGukD71eSyoofeUkcvG2aAMyY7KuWPCwhgNQEOEPNeXOSpKY7r0D2f+IpPclsk0VGl+/H2VSTvpFDBYiQw5qMX7tXZEai/L9cX7b80/OjeHr0V9C2AeEkVRTXepw5vp0YvPIJz+X1YNvUDTalUio9uen1Jlx/jhtJ52VwJSOrHx+y1D2aKjXdipdgITmLz6G3sATGDttPSmlHdjwoOFDaOtMl9Zvli32Ll3I4bkNBuD/cmXYSPBjE/zp6XzVveBr4v9PSS4rxDdRiqq9tvE7X1KmlagDUAP9Q09AwpLcvvkkIaNpMGokeIuIJzZkSsunz/EgaSf0huXlNiW87IjC2ftiWyl/IM/8OMCzpaC0zLXfvcVbVCvviQtQ3VWC6Px71FGlfiYW48B+46IcW7X/6yY3h0MKY=",
+            "key_base64": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA=",
+            "request_id": "201",
+            "auth_nonce": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+            "action": "forget",
+            "serial_number": "TEST000001",
+            "binding_generation": 2,
+            "expires_at": "2027-01-15T08:01:00.000Z"
+          },
+          "requestPlainHex": "01010203040506070802064f6666696365",
+          "credentialHex": "b2010300c9000000000000008a52c4e77a755b3e5f8425dcb4764c949ee935f89a488af41d47811ed6895d8831",
+          "resultPlainHex": "00",
+          "resultHex": "b2020300c900000000000000144f1d2b055fa647ba2e275f7114a050b6"
+        },
+        {
+          "response": {
+            "format": "bota-wifi-config-v2",
+            "envelope_base64": "Qk9UQVdGUDIAEAABAAMABPnPi7Cb3sT0nmiVigR3D2ZGn+uqaFQ6YaKhi8wmZTenRRtvogRmmjaLAxAMleXYEvZ8090oXchDlBKlSclDj8zyEzNE2tVin0bA2mLcCTA2SZjq5+lkhQCKJ/BtqUCXUjyDUZlD7Xjoir0d7zCRcO2nzpMw4i7OvRhuzvG5O7l3GjYsANxam+z/GSaAtmkaSzaKXLqV8ZcFhr0cYDqoqL1mkhPDn2PiSfU4WUVUn72QKlymtxnDZgahqTByFNUjFwo0ZCex8gVo5oHOFETeHJnvXP7yDi7aTwSwPPaWZS0gR4Wi1T9xJPBS8IUzfCVbjMdzVQPlXxFVdED1G+VeUjVL219j+YunTjtdg2KMtOlCKkLF4EDZdZMBhVYOfRdpiuSTS3bP6jNhXwMaff5zC0wpgYzNeW7GPJXvpWmH2VmPG/a4gBFH8iXawEhjtK4I1M1ms2ZRLfpFMzsxhzMPXYP2Ohq9zYDdziAOSxo+GGsgmhZYN/iNqFl9Smw1UtqudTPD4pFxolAnTKSGwfFmof2mKOymEr4jkSNi47CWBD+UR3skSSgHGHsNiyRR/mXXd+25ExNQBqrlQwl5cjLYQZDAKC64ditqzokU8/3GdGhTN9QJLqmpdXg6IzZIjcIcjYReOH6V+lyfc//4Pkw=",
+            "key_base64": "ISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISE=",
+            "request_id": "202",
+            "auth_nonce": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+            "action": "list_saved",
+            "serial_number": "TEST000001",
+            "binding_generation": 2,
+            "expires_at": "2027-01-15T08:01:00.000Z"
+          },
+          "requestPlainHex": "0100",
+          "credentialHex": "b2010400ca0000000000000093bdee179c3e260d57bc70f2521a1faff9c7",
+          "resultPlainHex": "000102020304050607080101010304486f6d65",
+          "resultHex": "b2020400ca00000000000000aacf852974ff3f939fbe9311bf3173a28a0c42c460eeadea9abf8ba81054f4fab1df1e"
+        }
+      ]
+    },
+    "3": {
+      "recipientFixture": "wifi-config-v3.vector.json",
+      "signerPublicJwk": {
+        "kty": "EC",
+        "x": "B9-IP_R8oUFImscY1ML8JZX0-aFCzk9C4u4iXSkzCcQ",
+        "y": "Rj4O8QIqeon-Isq0UkKjjNN4_Z2dd-klCrnXE1JEVzM",
+        "crv": "P-256"
+      },
+      "cases": [
+        {
+          "response": {
+            "format": "bota-wifi-config-v3",
+            "envelope_base64": "Qk9UQVdGUDMAEAABAAMABLdqmMWf3qlfexA2oEssnmktOw82fdOedysqw7Z8k7W6tGtPYQQ5zkDyTPCiD7+5JbEoTlq/WLft7/bEMmXX0eEmFsQ9BqEp5+aFV1ZuwKnWBc8GLbKEncEpjBnjRP6a3B8FnBSdmob/eNzRP3EDiJJBXrWMu+BffUmvoyEvmorlDySxBdkmAtdHpPVEBxxzO9eRDJ4iCamslpgllztEVVirUY8wSgXa24e/f96MnMcKeKVspJUXzdmRW1gAbBwuPkCBMs2a2x9aloWNV6pz7OO+5fvkcW9M48fGSQM0j/1gNLsWYyGtPm+U+vCYCe6ucRDQj+NyCnPzIrcdSZ9xfbj8SG718fZ/Db8Rfsi8KsFLqhYpIOCzd0i83jHeqKkBC9M+PmyOmXAtlRbZ4RZx2rW360erTpfiXuRVApNLH7iJD+EI/JlX4mfNXh8dSJZYDPAX/Ly3ZFraSS401OYUhrHz3RQ10ge78dyGsqkIbo0qDiZh8cjAwgZZEFkFgho3D8kuxwkMY2XHtHDMYhdWxkQA6muNRV+Vg7pjw+Wnl18dHjoXu1RuHcS7RP4EerhM72j6QntlXkHtGXs+EO9kpcq7nBRTx4XaueTjYt8qhejekYifuLzO75n8Zb99YdOeF0GTFv3QAuH2ng911QzaL944w0NRAWFi5ZN8I6/kAb5v71X3dbAxiokvTizBxg==",
+            "key_base64": "Hx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8=",
+            "request_id": "300",
+            "auth_nonce": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+            "action": "list_saved",
+            "serial_number": "TEST000001",
+            "binding_generation": 2,
+            "expires_at": "2027-01-15T08:01:00.000Z"
+          },
+          "requestPlainHex": "0100",
+          "credentialHex": "b20104002c010000000000009fb2574dc80d633d5c5cf0add03b38342b05",
+          "resultPlainHex": "000101020304050607080201010304486f6d65020102064f6666696365",
+          "resultHex": "b20204002c01000000000000fc620040e9d07cc211eebaec49fba2aeeadcaac9b020e712df6d29e090b8391129d508b9338e2acbbb48db6851"
+        },
+        {
+          "response": {
+            "format": "bota-wifi-config-v3",
+            "envelope_base64": "Qk9UQVdGUDMAEAABAAMAA7dqmMWf3qlfexA2oEssnmktOw82fdOedysqw7Z8k7W6tGtPYQSI6wr6Q4FKhZoB3YtHME6JK/me9fVy6qdlYEjSM6WCLTWbUjE9IYZfaTW9zZw72OXxTJy/9XS8eBrLWqQERjFTCSuImD4ITPEyaXY2J8sMCeSDCpZLx7i6IF2oOCAbtomGd9mn9S9YfNnc3BYReSq14V39vk5owmoGh7a75jy+FS1Myo4VO1IArGsfulRqM5V/dD5rHLyfxkGzbwhvz18zzd44VSY+mIij4bzS2kB/mY7YeG+tjqFW3qzmoY/2rq9yuI8Laz7ZrHn7XbZO/5uYRx8S7JKpEcem63eJ78awwKs1YrpXOjeu1HRPgOy0VCeeGChOVFnyQopIwKRfmQrYhuTj2qQyO+w+8wVeeZ2sofAUS0BRvZvPr3mX2Uqcxkur8MnI3UW9JfWGuj4PdfeG0IdeqHTp2CQ5bF/BYxfN4BvcMYmORhy5h8dlYVqm9mIzHVmJoW8iftwGH8IMo0/2+1wYSBGp/+0AYV+DOog+vsk9cUXRXMtyBOpV18q3g3WHbxSx6ewq2bM1HfFRw80B3xKFmuEpi+ngF6N7pi7jn6Kxco3/WzxxaXrvVo9BY9thKPdD3uFlxyUE4xoZVff2nFdZINWjFmSan3Wuzqy4bGa4RdRegeC10ZVH3RTh0Gfn9snBT73goQ==",
+            "key_base64": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA=",
+            "request_id": "301",
+            "auth_nonce": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+            "action": "forget",
+            "serial_number": "TEST000001",
+            "binding_generation": 2,
+            "expires_at": "2027-01-15T08:01:00.000Z"
+          },
+          "requestPlainHex": "01010203040506070802064f6666696365",
+          "credentialHex": "b20103002d01000000000000b4389ebf29848211b634eb60d100eac2eaf7c9f0e71abfa3767412ba9fbf69834d",
+          "resultPlainHex": "00",
+          "resultHex": "b20203002d01000000000000eff489f1006198018719ebff529aba004b"
+        },
+        {
+          "response": {
+            "format": "bota-wifi-config-v3",
+            "envelope_base64": "Qk9UQVdGUDMAEAABAAMABLdqmMWf3qlfexA2oEssnmktOw82fdOedysqw7Z8k7W6tGtPYQSMwsbiUegnvOAiKOvqiuGT/rTyKPQRD1KtSyl6BusWXI0UsttbX8IQV6m+KSaV6Dm8tAPNtwTv/PhdkPeLAXhPwIf84SvjS7KL3J4nvC4AHf7HFJvP9+C2V+1QvyFmpmb7JuatvW9Ko7KX034CCXu+5FAbVnsb9cNItRYjVs+TJELSvKMkEYUKYQYcEczKhvsNJSpSol4KULuZ2SCouNZ+BQyA3bzN3t0ciH/uXW+IWtGvdOsW6u1zsgIj60HxuYfPUw39A2Jc+FU4GDnKDbi2si4WIttvKhay0c/r0T4x+p0AChKaj2mVcNCkRu3NYcRiVRMg0LmBymXe1xL5+CF67cljsT90mGct40UDgX1qnUfXNOyzn/oQEQXoafOiaWXxB0C6PvIRBcQ6Ppa5daP1NjBK+jaUsjNSy2yn1439eXohcCUQM2i6c0OKwIHciblF48UP3ySa3rLGkCrOS4ODFjHFJxZFZD+L165W32ZGKcfB3Vpn01bHBuGL4VtUdRqrlFiDs1kx0lOYBerKlhI3iEc4uCtB+kuSth/yMBrRNdrHjsLGFhnkbQhmW0mpqiqFe9fq9KpK2190ilVF+iYS2ktkXudY4oWxS17WwdYxYAqudOCxeJjkjtE2TBUNzbAQSjONs6NiGg==",
+            "key_base64": "ISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISE=",
+            "request_id": "302",
+            "auth_nonce": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+            "action": "list_saved",
+            "serial_number": "TEST000001",
+            "binding_generation": 2,
+            "expires_at": "2027-01-15T08:01:00.000Z"
+          },
+          "requestPlainHex": "0100",
+          "credentialHex": "b20104002e0100000000000004bf72ef4decf5016eb36bec51b2e9887183",
+          "resultPlainHex": "000102020304050607080101010304486f6d65",
+          "resultHex": "b20204002e01000000000000e5dacb38275c6ae9b669368e122d585d8e30acb0d122ce9967606aa6eaa84243460e37"
+        }
+      ]
+    }
+  }
+}

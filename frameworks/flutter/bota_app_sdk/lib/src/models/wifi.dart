@@ -25,6 +25,7 @@ final class BotaWifiConfigResult {
   static const grantExpired = BotaWifiConfigResult._('grantExpired');
   static const decryptionError = BotaWifiConfigResult._('decryptionError');
   static const storageError = BotaWifiConfigResult._('storageError');
+  static const authFailed = BotaWifiConfigResult._('authFailed');
 
   final String name;
   final int? rawValue;

@@ -225,7 +225,13 @@ test('a replacement connection fences queued writes even when its peripheral and
 test('WiFi requires configuration authorization and subscribes before ordered grant/credentials', async () => {
   const f = fixture();
   await assert.rejects(f.controls.execute('configureWiFi', [device, 'ssid', 'password'], f.context), { code: 'invalid_input' });
-  assert.deepEqual(await f.controls.execute('configureWiFi', [device, 'ssid', 'password', JSON.stringify({ format: 'bota-wifi-config-v2', expiresAt: '2099-01-01T00:00:00Z' })], f.context), { success: true });
+  const grant = { format: 'bota-wifi-config-v2', expiresAt: '2099-01-01T00:00:00Z' };
+  const configure = action => f.controls.execute('configureWiFi',
+    [device, 'ssid', 'password', JSON.stringify({ ...grant, action })], f.context);
+  for (const action of [undefined, 'list_saved', 'forget']) {
+    await assert.rejects(configure(action), { code: 'invalid_input' });
+  }
+  assert.deepEqual(await configure('set'), { success: true });
   assert.deepEqual(f.calls.filter(call => ['subscribe', 'write', 'remove'].includes(call[0])).map(call => call.slice(0, 2)),
     [['subscribe', 'WIFI_STATUS'], ['write', 'WIFI_GRANT'], ['write', 'WIFI_CREDENTIAL'], ['remove', 'WIFI_STATUS']]);
   assert.deepEqual(await f.controls.execute('scanWiFiNetworks', [device], f.context),

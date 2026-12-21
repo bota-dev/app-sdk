@@ -229,6 +229,7 @@ final class CoreModelMapper: @unchecked Sendable {
         case 2: return .grantExpired
         case 3: return .decryptionError
         case 4: return .storageError
+        case 5: return .authFailed
         case let value: return .unknown(value)
         }
     }

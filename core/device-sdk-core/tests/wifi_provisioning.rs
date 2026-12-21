@@ -120,3 +120,42 @@ fn v3_uses_explicit_binding_proof_profile_and_preserves_v2() {
     wrong[7] = b'2';
     assert!(WifiProvisioning::new([7; 32], &wrong, 41, 1).is_err());
 }
+
+#[test]
+fn saved_management_uses_distinct_signed_actions() {
+    use bota_device_sdk_core::protocol::SavedWifiTarget;
+    let vectors: Value =
+        serde_json::from_str(include_str!("../../../protocol/wifi-saved.vector.json")).unwrap();
+    for version in ["2", "3"] {
+        let cases = vectors["versions"][version]["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 3);
+        for case in cases {
+            let response = &case["response"];
+            let decode = |name: &str| STANDARD.decode(response[name].as_str().unwrap()).unwrap();
+            let grant = decode("envelope_base64");
+            let key: [u8; 32] = decode("key_base64").try_into().unwrap();
+            let request = response["request_id"].as_str().unwrap().parse().unwrap();
+            let (action, target) = match response["action"].as_str().unwrap() {
+                "list_saved" => (4, None),
+                "forget" => (
+                    3,
+                    Some(SavedWifiTarget {
+                        snapshot_id: "578437695752307201".into(),
+                        reference: 2,
+                        ssid: "Office".into(),
+                    }),
+                ),
+                other => panic!("unexpected management action {other}"),
+            };
+            for wrong in [1, 2, 3, 4].into_iter().filter(|&code| code != action) {
+                assert!(WifiProvisioning::new(key, &grant, request, wrong).is_err());
+            }
+            let create = || WifiProvisioning::new(key, &grant, request, action).unwrap();
+            assert!(create().seal_saved_network("Office").is_err());
+            assert_eq!(
+                create().seal_management(target.as_ref()).unwrap(),
+                unhex(case["credentialHex"].as_str().unwrap())
+            );
+        }
+    }
+}

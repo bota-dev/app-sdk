@@ -56,6 +56,15 @@
       }
     },
     {
+      "name": "wifi-config-auth-failed",
+      "operation": "parseWiFiConfigResult",
+      "inputHex": "05",
+      "expected": {
+        "success": false,
+        "error": "auth_failed"
+      }
+    },
+    {
       "name": "wifi-credential-packet",
       "operation": "createWiFiCredentialPacket",
       "input": {

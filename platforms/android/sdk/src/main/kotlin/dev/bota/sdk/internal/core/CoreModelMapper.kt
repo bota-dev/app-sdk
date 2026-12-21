@@ -317,6 +317,7 @@ internal class CoreModelMapper(
             2.toUByte() -> WiFiConfigResult.GrantExpired
             3.toUByte() -> WiFiConfigResult.DecryptionError
             4.toUByte() -> WiFiConfigResult.StorageError
+            5.toUByte() -> WiFiConfigResult.AuthFailed
             else -> WiFiConfigResult.Unknown(result)
         }
     }

@@ -601,7 +601,12 @@ impl CodecState {
             )?),
             "decodeWiFiStatusEvent" => {
                 let bytes = input::<Bytes>(value)?.bytes;
-                if bytes.len() == 29 && bytes[0] == 0xb2 && bytes[1] == 2 {
+                if bytes.first() == Some(&0xb2)
+                    && matches!(
+                        bytes.get(1).copied(),
+                        Some(2 | wire::WIFI_SAVED_FRAGMENT_KIND)
+                    )
+                {
                     output(&())
                 } else {
                     output(&dto::decode_wifi_status_dto(&bytes)?)
