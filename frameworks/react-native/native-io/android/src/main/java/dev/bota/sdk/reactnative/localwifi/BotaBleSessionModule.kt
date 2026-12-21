@@ -1,5 +1,9 @@
 package dev.bota.sdk.reactnative.localwifi
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.Intent
 import android.os.Handler
 import android.os.PowerManager
@@ -21,6 +25,23 @@ internal class BotaBleSessionModule(private val context: ReactApplicationContext
     private var started = false
     private var starting = false
     private var wanted = false
+
+    // BLE PLX lists clients owned by this instance. Android can retain the
+    // physical link after process death. Never expose the system device list.
+    @SuppressLint("MissingPermission") // Host owns Bluetooth permissions. Revocation is a lookup miss.
+    @ReactMethod
+    fun isGattConnected(peripheralId: String, promise: Promise) {
+        val match = try {
+            context.getSystemService(BluetoothManager::class.java)
+                ?.getConnectedDevices(BluetoothProfile.GATT)
+                ?.any { it.address.equals(peripheralId, ignoreCase = true) &&
+                    it.bondState == BluetoothDevice.BOND_BONDED } == true
+        } catch (_: RuntimeException) {
+            false
+        }
+        Log.i(NAME, if (match) "Retained GATT link found" else "No retained GATT match")
+        promise.resolve(match)
+    }
 
     private fun release(token: String) {
         delays[token]?.let { main.removeCallbacks(it); it.run() }

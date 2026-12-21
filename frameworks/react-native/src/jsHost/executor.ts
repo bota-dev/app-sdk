@@ -717,7 +717,32 @@ export class BotaJsHostExecutor {
             const mobile = this.ports.platform === 'android' || this.ports.platform === 'ios';
             const initial = mobile && owner.operation === 'Reconnect' && owner.options.initialAutoReconnect?.aborted === false &&
               scanAttempt === 1 && isForeground(this.ports);
-            const scanContext = initial && this.ports.platform === 'android' ? { ...context, lowLatencyScan: true } : context;
+            // Only the first automatic attempt can use this shortcut. A stale
+            // system link therefore cannot keep later radio scans from running.
+            const system = initial ? owner.options.systemCandidate : undefined;
+            if (system) {
+              let deadline: ReturnType<typeof setTimeout> | undefined;
+              let found = false;
+              try {
+                found = await Promise.race([
+                  system.lookup(system.id),
+                  new Promise<false>(resolve => { deadline = setTimeout(() => resolve(false), 500); }),
+                ]);
+              } catch { /* Optional system lookup. Keep ordinary discovery available. */ }
+              finally { if (deadline !== undefined) clearTimeout(deadline); }
+              if (!current()) return;
+              this.check(context);
+              if (found === true && !owner.options.initialAutoReconnect?.aborted && isForeground(this.ports)) {
+                // Feed real system evidence through the same Rust selection,
+                // link deadline, full serial check and secure adoption as RF.
+                await event({ ScanResult: { candidate: {
+                  peripheral_id: system.id, name: null, advertised_address: null, rssi: -127,
+                } } });
+                return;
+              }
+            }
+            const scanContext = initial ? { ...context, lowLatencyScan: this.ports.platform === 'android',
+              systemLookupAttempted: !!system && this.ports.platform === 'ios' } : context;
             let probe: ReturnType<typeof observeForegroundProbe>;
             if (initial && owner.options.foregroundProbe) {
               try {

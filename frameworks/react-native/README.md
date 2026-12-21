@@ -216,6 +216,13 @@ Await `devices.disconnect(device)` before displaying a manual disconnect as
 complete. See [secure BLE disconnect and reconnect](../../docs/parity/ble-link-security.md#disconnect-and-reconnect).
 For interrupted V2 uploads, follow the [Bluetooth power-cycle and resume flow](../../docs/parity/background-bound-ble.md#resuming-a-v2-recording-after-a-phone-bluetooth-power-cycle).
 
+On foreground restart, the first automatic reconnect checks for a retained
+system link using the verified peripheral ID saved in the current scope.
+Android requires a native rebuild with the updated `BotaBleSession` module.
+iOS uses the BLE PLX control-service lookup. Both paths still acquire a local
+connection and verify the full serial and link security before adoption.
+An unavailable lookup falls back to discovery.
+
 For the first foreground automatic scan on Android and iOS, an exact
 peripheral ID or advertised address starts connection immediately after
 scan teardown. A unique matching manufacturer advertisement can shorten

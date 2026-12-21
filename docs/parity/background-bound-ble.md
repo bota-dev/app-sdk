@@ -43,6 +43,18 @@ automatic loop when no such request owns recovery. The host checks foreground
 visibility immediately before starting. Only Android requests PLX LowLatency.
 The OS controls radio duty cycle.
 
+Before starting that scan, the SDK checks the exact OS ID in the scoped
+connection record for the requested serial. Android checks the bonded target
+against the system GATT list through the optional native session method.
+iOS queries connected peripherals for the Bota control service. The query
+budget is 500 ms within the existing discovery window. An unavailable bridge,
+error, timeout or miss leaves radio discovery available. A hit supplies one
+candidate to the Rust reconnect workflow without starting the radio scan.
+Its normal link deadline, full serial check, security admission and status
+subscription still apply. A retry after a stale link uses normal discovery.
+Do not treat system membership, the display name or a serial suffix as proof
+of device identity. Existing active-session recovery keeps its single owner.
+
 - An exact OS identifier or advertised address still stops scanning immediately.
 - The host observes a single candidate for 400 ms after receiving a structured
   manufacturer model and serial suffix. The Rust host policy checks the model,

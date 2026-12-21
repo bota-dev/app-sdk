@@ -935,3 +935,23 @@ test('generic OS state observation joins removal and state reads without hidden 
   removal.resolve(); await disposing;
   assert.equal(removals, 1);
 });
+
+test('iOS cold lookup requires the exact stored ID and control service, with no duplicate lookup on fallback', async () => {
+  const { createPlatformBlePlxPort } = loadSource('blePlx.ts');
+  const { createGeneratedJsCore } = loadSource('core.ts');
+  const core = createGeneratedJsCore();
+  const service = core.codec('protocolMetadata', {}).SERVICE_BOTA_CONTROL;
+  core.dispose();
+  const queries = [];
+  const manager = {
+    async connectedDevices(services) { queries.push(services); return [{ id: 'retained', name: 'Bota Note XWHI' }]; },
+    startDeviceScan() {}, stopDeviceScan() {},
+  };
+  const ios = createPlatformBlePlxPort(manager, 'ios');
+  assert.equal(await ios.isSystemConnected('different'), false);
+  assert.equal(await ios.isSystemConnected('retained'), true);
+  const scan = await ios.scan(false, () => assert.fail(), { ...context(), systemLookupAttempted: true });
+  await scan.remove();
+  assert.deepEqual(queries, [[service], [service]]);
+  assert.equal(createPlatformBlePlxPort(manager, 'android').isSystemConnected, undefined);
+});

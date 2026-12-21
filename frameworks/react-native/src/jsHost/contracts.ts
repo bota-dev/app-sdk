@@ -43,6 +43,8 @@ export interface RawJsCoreFactory {
 export interface JsHostContext {
   /** Set only on the initial foreground Android auto-reconnect scan. */
   readonly lowLatencyScan?: boolean;
+  /** The service-filtered system lookup has already run for this attempt. */
+  readonly systemLookupAttempted?: boolean;
   readonly operationId: string;
   readonly operation: string;
   readonly requestId: Decimal;
@@ -79,6 +81,8 @@ export type JsGattValue = Uint8Array | OpaqueHostHandle;
 export interface JsBlePort {
   /** Metadata decoded directly from the most recent manufacturer advertisement. */
   advertisementMetadata?(peripheralId: string): JsAdvertisementMetadata | undefined;
+  /** Optional service-filtered system link check. Never implies local ownership. */
+  isSystemConnected?(peripheralId: string): Promise<boolean>;
   /** Actual OS radio/permission state; absence remains unknown. */
   readBluetoothState?(context: JsHostContext): Promise<string>;
   observeBluetoothState?(onState: (state: string) => void, context: JsHostContext,
@@ -205,6 +209,7 @@ export interface BotaJsHostPorts {
 
 export interface JsWorkflowOptions {
   initialAutoReconnect?: AbortSignal;
+  systemCandidate?: { id: string; lookup(peripheralId: string): Promise<boolean> };
   savedConnection?: JsValue;
   foregroundProbe?: { serial: string; storedName: string | null; storedAddress: string | null };
   /** Exact bound peripheral waiting in the system connection queue. */

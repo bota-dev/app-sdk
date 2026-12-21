@@ -1,4 +1,5 @@
 interface NativeSession {
+  isGattConnected?(peripheralId: string): Promise<boolean>;
   setActive(active: boolean): Promise<void>;
   waitToRetryFor(token: string, delayMs: number): Promise<void>;
   cancelRetry(token: string): Promise<void>;
@@ -44,6 +45,8 @@ export function createBackgroundBleSession(platform: string, bridge: Partial<Nat
     resume: activate,
     backgroundBle: {
       setActive,
+      ...(platform === 'android' && typeof native.isGattConnected === 'function'
+        ? { isGattConnected: native.isGattConnected.bind(native) } : {}),
       isAvailable: () => active,
       canRecover: () => active || changing !== undefined,
       canScan: () => platform !== 'android' || visible(),

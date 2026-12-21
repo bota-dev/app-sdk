@@ -3856,3 +3856,67 @@ for (const fail of [false, true]) {
     }
   });
 }
+
+for (const platform of ['android', 'ios']) {
+  for (const scenario of ['connected', 'absent', 'refused', 'timeout', 'wrong scope', 'wrong serial', 'cancelled', 'link failed']) {
+    test(platform + ' retained system GATT on cold start: ' + scenario, { timeout: 4500 }, async t => {
+      const serial = 'C8SU2XXWHI', key = 'connection/' + serial;
+      const id = platform === 'android' ? '12:34:56:78:9A:BC' : 'CB21E55D-0CEC-4642-99DA-2AF36CD16B08';
+      const initial = new AbortController();
+      const events = [];
+      const queried = async target => {
+        assert.equal(target, id);
+        events.push('query');
+        if (scenario === 'refused') throw new Error('unavailable');
+        if (scenario === 'timeout') return new Promise(() => {});
+        if (scenario === 'cancelled') initial.abort();
+        return scenario !== 'absent';
+      };
+      const f = fixture({ platform, adapterOptions: {
+        ...(platform === 'android' ? { isGattConnected: queried } : {}),
+        bleDiagnostics: { level: () => 'debug', onEvent() {} },
+      }, preparePorts(ports) {
+        ports.lifecycle = { current: () => 'foreground', backgroundExecution: false, observe: () => ({ async remove() {} }) };
+        if (platform === 'ios') ports.ble.isSystemConnected = queried;
+        ports.ble.ensureSecure = async () => { events.push('security'); };
+        ports.ble.scan = async (_, notify) => {
+          events.push('scan');
+          notify({ peripheral_id: id, advertised_address: null, name: 'Bota Note XWHI', rssi: -42 });
+          return { async remove() { events.push('stop'); } };
+        };
+        ports.ble.connect = async (target, context, mode) => {
+          assert.equal(target, id);
+          assert.equal(mode, undefined, 'normal bounded link deadline');
+          events.push('connect');
+          if (scenario === 'link failed' && !events.includes('scan')) throw new Error('link lost');
+        };
+      } });
+      t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+      const prior = { device: scenario === 'wrong scope' ? 'OTHER00001' : serial,
+        candidate: { peripheral_id: id, name: 'Bota Note XWHI', advertised_address: '12:34:56:78:9A:BC', rssi: -45 } };
+      f.saved.set(key, prior);
+      await f.adapter.configure();
+      if (scenario === 'wrong serial') f.values.set(f.metadata.CHAR_SERIAL_NUMBER, Buffer.from('OTHER0XWHI'));
+      const opts = { scanTimeoutMs: 1500, connectionTimeoutMs: 1000 };
+      const work = f.adapter.reconnect(serial, { ...opts, initialAutoReconnect: initial.signal });
+      if (scenario === 'wrong serial') {
+        await assert.rejects(work);
+        assert.deepEqual(events, ['query', 'connect']);
+        assert.deepEqual(f.saved.get(key), prior);
+        assert.ok(f.calls.some(c => c[0] === 'disconnect'));
+        return;
+      }
+      if (scenario === 'link failed') {
+        await assert.rejects(work);
+        assert.deepEqual(events, ['query', 'connect']);
+        await f.adapter.reconnect(serial, opts);
+        assert.deepEqual(events.slice(2), ['scan', 'stop', 'connect', 'security']);
+        return;
+      }
+      assert.equal((await work).serialNumber, serial);
+      assert.deepEqual(events, [...(scenario === 'wrong scope' ? [] : ['query']),
+        ...(scenario === 'connected' ? [] : ['scan','stop']), 'connect','security']);
+      if (scenario === 'connected') assert.equal(f.saved.get(key).candidate.name, prior.candidate.name);
+    });
+  }
+}
