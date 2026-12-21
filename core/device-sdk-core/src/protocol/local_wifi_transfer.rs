@@ -1,6 +1,6 @@
 //! Shared local-WiFi receive policy. The existing v2 coordinator owns cloud
-//! staging and receipt/CONFIRM. This receiver owns only immutable ciphertext
-//! download evidence; it never creates BLE sequence numbers or window ACKs.
+//! staging and receipt/CONFIRM. Marked captures durably receive BLE metadata
+//! before download. No audio window ACKs or BLE sequence numbers are synthesized.
 use super::{
     CommonHeaderV2, EncryptedUploadV2Transfer, LocalWifiEvidence, LocalWifiPrepare,
     decode_encrypted_upload_v2_transfer, decode_local_wifi_evidence, encode_local_wifi_finish,
@@ -113,6 +113,8 @@ pub struct LocalWifiHttpResponse {
 enum Phase {
     Prepared,
     Manifest,
+    Markers,
+    MarkerPersist,
     Resume,
     Response,
     Reading,
@@ -130,6 +132,7 @@ pub struct LocalWifiTransferReceiver {
     evidence: Option<LocalWifiEvidence>,
     recipient: super::OrdinaryRecipientProfile,
     manifest: Vec<u8>,
+    markers: Option<super::MarkerBatchReceiver>,
     phase: Phase,
     offset: u64,
     pending: Option<LocalWifiCheckpoint>,
@@ -164,10 +167,21 @@ impl LocalWifiTransferReceiver {
             evidence: None,
             recipient,
             manifest: Vec::new(),
+            markers: None,
             phase: Phase::Prepared,
             offset: 0,
             pending: None,
         })
+    }
+    pub fn new_marked(
+        config: LocalWifiTransferConfig,
+        context_digest: [u8; 32],
+    ) -> Result<Self, DeviceSdkError> {
+        let mut receiver = Self::new(config)?;
+        receiver.markers = Some(super::MarkerBatchReceiver::for_authorization(
+            context_digest,
+        ));
+        Ok(receiver)
     }
     pub fn prepared(&mut self, bytes: &[u8]) -> Result<(), DeviceSdkError> {
         if self.phase != Phase::Prepared {
@@ -217,9 +231,50 @@ impl LocalWifiTransferReceiver {
             if <[u8; 32]>::from(Sha256::digest(&self.manifest)) != e.manifest_sha256 {
                 return Err(invalid());
             }
-            self.phase = Phase::Resume;
+            self.phase = if self.markers.is_some() {
+                Phase::Markers
+            } else {
+                Phase::Resume
+            };
         }
         Ok(done)
+    }
+
+    pub fn marker(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Option<super::PendingMarkerDocument>, DeviceSdkError> {
+        if self.phase != Phase::Markers || bytes.len() > p::LOCAL_WIFI_EVENT_BYTES {
+            return Err(invalid());
+        }
+        let EncryptedUploadV2Transfer::MarkerChunk(chunk) =
+            decode_encrypted_upload_v2_transfer(bytes)?
+        else {
+            return Err(invalid());
+        };
+        let pending = self
+            .markers
+            .as_mut()
+            .ok_or_else(invalid)?
+            .push(self.config.prepare.transport_session_id, chunk)?;
+        if pending.is_some() {
+            self.phase = Phase::MarkerPersist;
+        }
+        Ok(pending)
+    }
+
+    pub fn marker_saved(&mut self, index: u32) -> Result<bool, DeviceSdkError> {
+        if self.phase != Phase::MarkerPersist {
+            return Err(invalid());
+        }
+        let markers = self.markers.as_mut().ok_or_else(invalid)?;
+        markers.saved(index)?;
+        if markers.complete() {
+            self.phase = Phase::Resume;
+            return Ok(true);
+        }
+        self.phase = Phase::Markers;
+        Ok(false)
     }
     /// The host has checked the scoped BLE journal and sink. Bind only the
     /// ciphertext prefix to the newly received manifest. resume() still

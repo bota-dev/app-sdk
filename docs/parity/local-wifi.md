@@ -1,6 +1,6 @@
 # Local WiFi transport and recovery
 
-Local WiFi is an opt-in carrier for ordinary encrypted-v2 batch recordings.
+Local WiFi is an opt-in carrier for encrypted-v2 batch recordings.
 It reuses the current SDK task/provider, cloud recording, durable device owner
 and signed receipt/CONFIRM. Bluetooth remains the default. The manifest registers
 B07A000B, profile-2 capability/control/events and channel 4; existing capabilities,
@@ -9,8 +9,8 @@ recording identities and signed document sizes retain their meanings.
 ## Selection and component ownership
 
 The public sync options and managed target accept `transport: 'local_wifi'`.
-Omission uses BLE. The host rejects unsupported ports/profile or marked/BYO local
-recordings before acquiring backend authority. Independent local capabilities
+Omission uses BLE. For marked local recordings the managed host also requires
+the optional marker capability and Bota recipient before installing authority. Independent local capabilities
 are supplied alongside the unchanged encrypted-v2 capability bytes. There is no
 automatic channel takeover or second upload queue.
 
@@ -78,17 +78,50 @@ every byte before either direction is installed; an expansion error returns
 without constructing a session. They are not fixed encryption keys. The control
 tests reject a different key or transcript, reflected frames and replayed counters.
 
+## Highlight integration checklist
+
+The [wire sequence](../../FIRMWARE_PROTOCOL.md#optional-highlight-relay-for-local-wifi)
+is a source candidate. Keep these checks together for rollout.
+
+- SDK and App: require `LOCAL_WIFI_MARKERS_VERSION === 1` in the runtime, an
+  explicit local selection, authenticated profile 2 and the separate device
+  capability for marked entries. A missing capability keeps the recording
+  eligible for BLE. Ordinary local transfers skip the extra read and marker
+  wait. BLE keeps its original audio-first receive order.
+- API: enable both `LOCAL_WIFI_UPLOAD_ENABLED` and `LOCAL_WIFI_MARKERS_ENABLED`
+  for admission. The latter defaults off. Send `markers_required: true` only
+  for marked local destinations on create/recovery and require it echoed in
+  local session status. Reject an ordinary response before installation.
+- SDK and firmware: replay and persist the full marker set before hotspot
+  activation. Missing pages, corrupt bytes, queue overflow or failed durable
+  storage must block download and confirmation. Recheck owner identity on retry.
+  After the audio manifest use the existing `/markers/batch` and paired receipt
+  workflow. The host binds every document and the marker completion to
+  the installed authorization context. It waits for the matching device
+  terminal after CONFIRM before removing local evidence. A marked local owner interrupted after manifest acceptance can
+  replay the batch before polling for publication. Skip the audio PUT and
+  manifest on this retry. A pending result retains the recording.
+- Joint acceptance pending: confirm the characteristic allocation, install a
+  compatible firmware and SDK build, and enable the test backend. Verify BLE
+  and ordinary local transfers on old and new devices, then marked local
+  transfers with interruption before OPEN, during Range and after publication.
+  Verify both the App timeline and device retention with either receipt missing,
+  then verify cleanup only after paired validation and CONFIRM.
+
 ## Receive, shutdown and completion
 
 After PREPARE, storage notifications can reach the JS host before the control
-monitor delivers PREPARED. Both share a 32-frame queue. The host waits for
+monitor delivers PREPARED. Early frames share a 32-frame queue. Only after the
+manifest is verified may the marked transfer buffer up to 1024 marker frames
+during durable writes. The ordinary transfer limit stays at 32. The host waits for
 authenticated PREPARED under the original deadline, then passes same-session
 manifest chunks to Rust in arrival order. Rust verifies the recording identity,
 chunk offsets and manifest hash before the host opens the hotspot. HTTP validates
 status, exact object/ETag, Content-Range and content length. File bytes and prefix
 checkpoints must be durably persisted/read back before FINISH. A verified complete
 file skips another GET; cloud completion reconciliation skips duplicate staging.
-Only the original signed receipt followed by device CONFIRM authorizes deletion.
+Deletion requires the original signed receipt (both final receipts for a
+marked recording) followed by device CONFIRM.
 
 At warning level, `[LocalWiFi] Event order` records when the host buffers an
 early manifest or rejects an unexpected event. The fields identify the action,

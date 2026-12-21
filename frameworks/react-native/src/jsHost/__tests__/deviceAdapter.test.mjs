@@ -34,7 +34,7 @@ function fixture(options = {}) {
       async connect(id) { calls.push(['connect', id]); }, async discoverServices(id) { calls.push(['discover', id]); },
       async disconnect(id) { calls.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) { calls.push(['read', address]); const value = values.get(address.characteristicUuid);
-        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES].includes(address.characteristicUuid)) {
+        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
           throw Object.assign(new Error('Optional extension is absent'), { code: 'characteristic_not_found', ...address });
         }
         if (!value) throw new Error(`No fixture for ${address.characteristicUuid}`); return Uint8Array.from(value); },
@@ -189,6 +189,13 @@ test('a switch checks the current device local WiFi profile without starting a n
       serviceUuid: f.metadata.SERVICE_BOTA_UPLOAD_EXTENSIONS,
       characteristicUuid: f.metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT }], ['read', { peripheralId: device.id,
       serviceUuid: f.metadata.SERVICE_BOTA_LOCAL_WIFI, characteristicUuid: capability }]]);
+    const extension = f.metadata.CHAR_LOCAL_WIFI_MARKERS;
+    assert.equal(extension, 'B07A000B-0004-1000-8000-00805F9B34FB');
+    assert.equal(await runtime.supportsLocalWifiHandoff(device, signal, true), false, 'ordinary device');
+    for (const bytes of [[], [0], [2], [1, 0], [1]]) {
+      f.values.set(extension, Uint8Array.from(bytes));
+      assert.equal(await runtime.supportsLocalWifiHandoff(device, signal, true), bytes.length === 1 && bytes[0] === 1);
+    }
     profile[0] = 1;
     await assert.rejects(runtime.supportsLocalWifiHandoff(device, signal));
     f.values.delete(capability);

@@ -495,6 +495,7 @@ export class JsEncryptedUploadV2Host {
   private evidence: JsValue | null = null;
   private markers: JsEncryptedUploadV2MarkerDocument[] = [];
   private markersRequired = false;
+  private markerFolder = '';
   private authorization: Uint8Array | null = null;
   private extendedManifestLength: string | null = null;
   private authorizationSha256: JsValue | null = null;
@@ -589,8 +590,16 @@ export class JsEncryptedUploadV2Host {
         return event('CheckpointLoaded', this.readCheckpoint(journal));
       }
       case 'DeleteCheckpoint':
-        if (this.localWifi) { await this.localWifi.removeCheckpoint(context); return null; }
-        await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
+        if (this.localWifi) await this.localWifi.removeCheckpoint(context);
+        else await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
+        // This effect also runs on rejected checkpoints. Only a completed handoff
+        // may retire its own staged export. Never infer files from another owner.
+        if (this.confirmed && this.markerFolder) {
+          for (const { handle } of this.markers) {
+            await this.step(context, () => this.options.ports.files!.remove(handle, context));
+          }
+          this.markers = [];
+        }
         return null;
       case 'TruncateSink': {
         const fields = object(payload);
@@ -736,6 +745,7 @@ export class JsEncryptedUploadV2Host {
         peripheralId: this.options.peripheralId!, maximumWriteBytes: this.options.maximumWriteBytes!,
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,
         inspect: (prefix, flush, owner, final = false) => this.inspectFile(this.options.sink, prefix, flush, owner, true, final),
+        appendMarker: (fields, owner) => this.appendMarkerDocument(fields, owner),
         controlGrant: (sessionId, owner) => this.options.material!.localWifiControlGrant!(sessionId, owner),
         recovery: this.options.material!.localWifiRecovery
           ? (checkpoint, owner) => this.options.material!.localWifiRecovery!(checkpoint, owner) : undefined,
@@ -752,10 +762,16 @@ export class JsEncryptedUploadV2Host {
         ...(this.options.expectedMarkersRequired === undefined ? {} : { markersRequired: this.options.expectedMarkersRequired }) }));
       this.markersRequired = admitted.markersRequired === true;
       if (this.markersRequired && !this.options.material!.submitMarkers) throw new BotaJsHostError('missing_primitive:markers', context.operation);
+      if (this.markersRequired && this.localWifi) await this.localWifi.requireMarkers(context, admitted.markerContextDigest!);
       this.extendedManifestLength = admitted.extendedManifestLength == null ? null : decimal(admitted.extendedManifestLength);
       this.authorizationSha256 = admitted.sha256 ?? null;
+      // A channel change may keep the audio prefix while the marker export is
+      // bound to a new session. Preserve the first BLE owner's legacy file IDs.
+      if (this.markersRequired && (this.localWifi || (this.options.material!.transfer && number(object(this.request).owner_revision) > 1))) {
+        this.markerFolder = Array.from(wireBytes(admitted.sha256!), b => b.toString(16).padStart(2, '0')).join('') + '/';
+      }
       this.authorization?.fill(0);
-      this.authorization = authorization.slice();
+      this.authorization = Uint8Array.from(authorization);
       const material = this.options.material!;
       await this.contextExchange().sendSignedBlob(number(admitted.blobKind), authorization, context,
         material.retainedAuthorizationExpired ? () => material.retainedAuthorizationExpired!(context) : undefined);
@@ -795,6 +811,7 @@ export class JsEncryptedUploadV2Host {
     if (object(this.request).local_wifi === true) {
       if (!this.localWifi) throw new BotaJsHostError('unsupported_capability', context.operation);
       this.startContext = context;
+      this.markers = [];
       await context.emit(event('TransferStarted'));
       this.pumpPromise = this.localWifi.run(context, this.authorizationSha256!, this.extendedManifestLength).then(async result => {
         this.requireOwner(context);
@@ -997,27 +1014,7 @@ export class JsEncryptedUploadV2Host {
           break;
         }
         case 'AppendMarkerDocument': {
-          const bytes = wireBytes(fields.document!);
-          try {
-            const index = number(fields.document_index);
-            const handle = await this.step(context, () => this.options.ports.files!.open(`${this.key}/marker/${index}`, 'file', context));
-            if (handle.kind !== 'file' || handle.scope !== this.scope) throw new BotaJsHostError('invalid_scope', context.operation);
-            const metadata = await this.step(context, () => this.options.ports.files!.metadata(handle, context));
-            const retained = await this.step(context, () => this.options.ports.files!.read(handle, '0', bytes.length, context));
-            if (!(retained instanceof Uint8Array)) throw new BotaJsHostError('missing_primitive:marker_file_read', context.operation);
-            const recovery = object(this.codec('planEncryptedUploadV2MarkerFileRecovery', {
-              bytes: publicMetadataBytes(bytes), existingBytes: publicMetadataBytes(retained), durableLength: metadata.durableUnits,
-            }));
-            retained.fill(0);
-            if (recovery.truncate === true) await this.step(context, () => this.options.ports.files!.truncate(handle, '0', context));
-            if (recovery.write === true) {
-              const appended = await this.step(context, () => this.options.ports.files!.append(handle, '0', bytes, context));
-              if (appended.durableUnits !== bytes.length.toString()) throw new BotaJsHostError('durable_file_mismatch', context.operation);
-            }
-            const proof = await this.inspectFile(handle, bytes.length.toString(), true, context, false);
-            if (proof.length !== bytes.length.toString() || canonical(proof.sha256) !== canonical(fields.document_sha256!)) throw new BotaJsHostError('integrity_failed', context.operation);
-            this.markers.push({ index, count: number(fields.document_count), sha256: fields.document_sha256!, handle });
-          } finally { bytes.fill(0); }
+          await this.appendMarkerDocument(fields, context);
           response = { Applied: { request_id: fields.request_id! } };
           break;
         }
@@ -1094,6 +1091,35 @@ export class JsEncryptedUploadV2Host {
     return null;
   }
 
+  private async appendMarkerDocument(fields: Record<string, JsValue>, context: JsHostContext): Promise<void> {
+    const bytes = wireBytes(fields.document!);
+    try {
+      const index = number(fields.document_index);
+      const path = `${this.key}/marker/${this.markerFolder}${index}`;
+      const handle = await this.step(context, () => this.options.ports.files!.open(path, 'file', context));
+      if (handle.kind !== 'file' || handle.scope !== this.scope || handle.id === this.options.sink.id) {
+        throw new BotaJsHostError('invalid_scope', context.operation);
+      }
+      const metadata = await this.step(context, () => this.options.ports.files!.metadata(handle, context));
+      const retained = await this.step(context, () => this.options.ports.files!.read(handle, '0', bytes.length, context));
+      if (!(retained instanceof Uint8Array)) throw new BotaJsHostError('missing_primitive:marker_file_read', context.operation);
+      let recovery: Record<string, JsValue>;
+      try {
+        recovery = object(this.codec('planEncryptedUploadV2MarkerFileRecovery', {
+          bytes: publicMetadataBytes(bytes), existingBytes: publicMetadataBytes(retained), durableLength: metadata.durableUnits,
+        }));
+      } finally { retained.fill(0); }
+      if (recovery.truncate === true) await this.step(context, () => this.options.ports.files!.truncate(handle, '0', context));
+      if (recovery.write === true) {
+        const appended = await this.step(context, () => this.options.ports.files!.append(handle, '0', bytes, context));
+        if (appended.durableUnits !== bytes.length.toString()) throw new BotaJsHostError('durable_file_mismatch', context.operation);
+      }
+      const proof = await this.inspectFile(handle, bytes.length.toString(), true, context, false);
+      if (proof.length !== bytes.length.toString() || canonical(proof.sha256) !== canonical(fields.document_sha256!)) throw new BotaJsHostError('integrity_failed', context.operation);
+      this.markers.push({ index, count: number(fields.document_count), sha256: fields.document_sha256!, handle });
+    } finally { bytes.fill(0); }
+  }
+
   private async stageArtifacts(fields: Record<string, JsValue>, context: JsEffectContext): Promise<JsValue> {
     this.protectedPorts(context);
     if (!this.manifest || !this.evidence || canonical(fields.evidence!) !== canonical(this.evidence)) throw new BotaJsHostError('integrity_failed', context.operation);
@@ -1132,18 +1158,56 @@ export class JsEncryptedUploadV2Host {
     this.receipt.bytes.fill(0);
     let rejected = false;
     let rejection: unknown;
-    this.confirmationError = error => { rejected = true; rejection = error; };
+    const terminal = this.localWifi && this.markersRequired ? deferred<void>() : undefined;
+    this.confirmationError = error => { rejected = true; rejection = error; terminal?.reject(error); };
     this.confirmationListener = value => {
       try {
         this.requireOwner(context);
         this.codec('acceptEncryptedUploadV2Confirm', { request: this.request,
           receiptSha256: this.receipt!.sha256, bytes: publicMetadataBytes(value) });
-      } catch (error) { rejected = true; rejection = error; }
+      } catch (error) { this.confirmationError?.(error); }
     };
     const frame = wireBytes(this.codec('planEncryptedUploadV2Confirm', { request: this.request, receiptSha256: this.receipt.sha256 }));
     try {
-      this.confirmationAttempted = true;
-      await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context);
+      if (terminal) {
+        const request = object(this.request);
+        const address = this.address('CHAR_TRANSFER_STATUS_V2');
+        const complete = (value: JsGattValue) => {
+          this.requireOwner(context);
+          return this.codec('localWifiTransfer', { op: 'ConfirmStatus', bytes: publicMetadataBytes(value),
+            session_id: request.transport_session_id!, ciphertext_length: request.ciphertext_length! }) === true;
+        };
+        // CONFIRM can be queued before flash deletion finishes. A successful
+        // write alone cannot retire the local copy of a marked Wi-Fi export.
+        let listening = false;
+        const subscription = await this.options.gatt!(context, () => this.options.ports.ble!.subscribe(
+          address, value => {
+            if (!listening) return;
+            try { if (complete(value)) terminal.resolve(); }
+            catch (error) { this.confirmationError?.(error); }
+          }, context, error => this.confirmationError?.(error)));
+        try {
+          this.requireOwner(context);
+          if (rejected) throw rejection;
+          listening = this.confirmationAttempted = true;
+          await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context);
+          try {
+            await catalogResult(terminal.promise, Math.min(2000, this.timeout()), context);
+          } catch (error) {
+            if (rejected || !(error instanceof BotaJsHostError && error.code === 'operation_timeout')) throw error;
+            // Recover a lost notification only on this connection and session.
+            const value = await this.step(context, () => this.options.gatt!(context, () =>
+              this.options.ports.ble!.read(address, context)));
+            if (!complete(value)) throw error;
+          }
+        } finally {
+          listening = false;
+          await this.removeSubscription(subscription, context);
+        }
+      } else {
+        this.confirmationAttempted = true;
+        await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context);
+      }
       if (rejected) throw rejection;
       if (this.subscription) {
         const subscription = this.subscription;

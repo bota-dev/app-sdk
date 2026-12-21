@@ -79,6 +79,7 @@ struct Plan {
     local_wifi: bool,
     #[serde(default)]
     local_wifi_capability_bytes: Vec<u8>,
+    local_wifi_markers_version: Option<u8>,
     serial_number: String,
     recording: Recording,
     capability_bytes: Vec<u8>,
@@ -385,10 +386,17 @@ fn reduce_managed(mut value: Value) -> Result<Vec<u8>, DeviceSdkError> {
 }
 fn plan(input: Plan) -> Result<EncryptedUploadV2BatchRequest, DeviceSdkError> {
     if input.local_wifi {
-        if input.checkpoint.is_some() || input.recording.markers_required == Some(true) {
-            return Err(invalid(
-                "local WiFi requires ordinary transfer without BLE checkpoint",
-            ));
+        if input.checkpoint.is_some() {
+            return Err(invalid("local WiFi cannot use a BLE checkpoint"));
+        }
+        if input.local_wifi_markers_version
+            != input
+                .recording
+                .markers_required
+                .unwrap_or(false)
+                .then_some(1)
+        {
+            return Err(invalid("local WiFi marker capability mismatch"));
         }
         let mtu = input
             .maximum_write_bytes
@@ -399,7 +407,9 @@ fn plan(input: Plan) -> Result<EncryptedUploadV2BatchRequest, DeviceSdkError> {
             &input.local_wifi_capability_bytes,
             mtu,
         )?;
-    } else if !input.local_wifi_capability_bytes.is_empty() {
+    } else if !input.local_wifi_capability_bytes.is_empty()
+        || input.local_wifi_markers_version.is_some()
+    {
         return Err(invalid(
             "local capability requires explicit local WiFi selection",
         ));
@@ -715,6 +725,11 @@ mod tests {
         input["maximumWriteBytes"] = object!(182);
         input["recording"]["markersRequired"] = object!(true);
         assert!(call("planEncryptedUploadV2Request", input.clone()).is_err());
+        input["localWifiMarkersVersion"] = object!(2);
+        assert!(call("planEncryptedUploadV2Request", input.clone()).is_err());
+        input["localWifiMarkersVersion"] = object!(1);
+        assert!(call("planEncryptedUploadV2Request", input.clone()).is_ok());
+        input["localWifiMarkersVersion"] = Value::Null;
         input["recording"]["markersRequired"] = object!(false);
         input["checkpoint"] = object!({"version":1,"uploadSessionId":"11111111-1111-1111-1111-111111111111","ownerRevision":3,"revision":2,"nextCiphertextOffset":"128","prefixSha256":"77".repeat(32),"highestContiguousSequence":1,"transportSessionId":"55","sinkRegistrationId":"saved-sink","windowPackets":8,"dataPayloadBytes":100});
         assert!(call("planEncryptedUploadV2Request", input).is_err());

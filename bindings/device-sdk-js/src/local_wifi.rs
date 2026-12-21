@@ -40,11 +40,22 @@ enum Request {
     ControlFree {
         id: u32,
     },
+    MarkerCapability {
+        bytes: Vec<u8>,
+    },
+    ConfirmStatus {
+        bytes: Vec<u8>,
+        session_id: u64,
+        ciphertext_length: u64,
+    },
     Capabilities {
         bytes: Vec<u8>,
         att_mtu: u16,
     },
     Create {
+        #[serde(default)]
+        markers_required: bool,
+        marker_context_digest: Option<[u8; 32]>,
         manifest_length: Option<usize>,
         request: EncryptedUploadV2BatchRequest,
         authorization_sha256: [u8; 32],
@@ -56,6 +67,14 @@ enum Request {
     Manifest {
         id: u32,
         bytes: Vec<u8>,
+    },
+    Marker {
+        id: u32,
+        bytes: Vec<u8>,
+    },
+    MarkerSaved {
+        id: u32,
+        index: u32,
     },
     Prefix {
         id: u32,
@@ -218,11 +237,38 @@ impl LocalWifiCodecs {
                 self.controls.remove(&id);
                 output(&())
             }
+            Request::MarkerCapability { bytes } => output(&(bytes == [1]).then_some(1u8)),
+            Request::ConfirmStatus {
+                bytes,
+                session_id,
+                ciphertext_length,
+            } => {
+                let status = decode_encrypted_upload_v2_status(&bytes)?;
+                if session_id == 0
+                    || status.transport_session_id != session_id
+                    || status.result != 0
+                    || status.phase == p::ENCRYPTED_UPLOAD_V2_PHASE_ERROR
+                {
+                    return Err(invalid(
+                        "marked local confirmation session or result mismatch",
+                    ));
+                }
+                let complete = status.phase == p::ENCRYPTED_UPLOAD_V2_PHASE_COMPLETE;
+                if complete
+                    && (status.progress_percent != 100
+                        || status.durable_ciphertext_bytes != ciphertext_length)
+                {
+                    return Err(invalid("incomplete local confirmation evidence"));
+                }
+                output(&complete)
+            }
             Request::Capabilities { bytes, att_mtu } => {
                 let c = decode_local_wifi_capabilities(&bytes, att_mtu)?;
                 public_output(json!({"bandMask":c.band_mask}))
             }
             Request::Create {
+                markers_required,
+                marker_context_digest,
                 manifest_length,
                 request,
                 authorization_sha256,
@@ -246,14 +292,24 @@ impl LocalWifiCodecs {
                 {
                     return Err(invalid("unsupported local WiFi manifest length"));
                 }
-                let receiver = LocalWifiTransferReceiver::new_with_manifest_length(
-                    LocalWifiTransferConfig {
-                        prepare,
-                        ciphertext_length: request.ciphertext_length,
-                        ciphertext_sha256: request.ciphertext_sha256,
-                    },
-                    length,
-                )?;
+                let config = LocalWifiTransferConfig {
+                    prepare,
+                    ciphertext_length: request.ciphertext_length,
+                    ciphertext_sha256: request.ciphertext_sha256,
+                };
+                if markers_required != marker_context_digest.is_some() {
+                    return Err(invalid(
+                        "local marker context required only for marked transfers",
+                    ));
+                }
+                let receiver = if let Some(digest) = marker_context_digest {
+                    if length != p::UPLOAD_MANIFEST_V2_FIXED_LENGTH {
+                        return Err(invalid("marked WiFi requires a managed recipient"));
+                    }
+                    LocalWifiTransferReceiver::new_marked(config, digest)?
+                } else {
+                    LocalWifiTransferReceiver::new_with_manifest_length(config, length)?
+                };
                 self.next = self
                     .next
                     .checked_add(1)
@@ -266,6 +322,8 @@ impl LocalWifiCodecs {
                 output(&())
             }
             Request::Manifest { id, bytes } => output(&self.get(id)?.manifest(&bytes)?),
+            Request::Marker { id, bytes } => output(&self.get(id)?.marker(&bytes)?),
+            Request::MarkerSaved { id, index } => output(&self.get(id)?.marker_saved(index)?),
             Request::Prefix { id, checkpoint } => {
                 output(&self.get(id)?.resume_prefix(checkpoint.as_ref())?)
             }
@@ -379,6 +437,11 @@ impl LocalWifiCodecs {
                         "link"
                     }
                     _ => match decode_encrypted_upload_v2_transfer(&bytes)? {
+                        EncryptedUploadV2Transfer::MarkerChunk(c)
+                            if c.common.transport_session_id == session_id =>
+                        {
+                            "marker"
+                        }
                         EncryptedUploadV2Transfer::ManifestChunk(c)
                             if c.common.transport_session_id == session_id =>
                         {

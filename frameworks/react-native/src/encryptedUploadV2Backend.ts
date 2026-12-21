@@ -54,6 +54,7 @@ export interface EncryptedUploadV2BackendOptions {
 
 /** Version 2 supports Dashboard capture preparation and signed BLE/local Wi-Fi handoff in the generated host. */
 export const MANAGED_CAPTURE_RECOVERY_VERSION = 2 as const;
+export const LOCAL_WIFI_MARKERS_VERSION = 1 as const;
 export type EncryptedUploadV2RecoveryState = 'reconciling' | 'awaiting_device_confirmation';
 export type EncryptedUploadV2PendingCreate =
   | { phase: 'recording_create_unknown' }

@@ -1,4 +1,4 @@
-export { MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
+export { LOCAL_WIFI_MARKERS_VERSION, MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
 export type { EncryptedUploadV2RecoveryState, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
 export type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';

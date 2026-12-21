@@ -1569,7 +1569,7 @@ provisioning result notification. See [the canonical v1 wire contract](protocol/
 for cryptography, bounds, trusted enrollment and rollout prerequisites. This is
 source documentation, not a published-runtime or physical-device qualification.
 
-## Local WiFi ordinary-v2 source preview (2026-10-23)
+## Local WiFi encrypted-v2 source preview
 
 Profile 2 (2026-10-29) is mandatory. Read [Minimal Control Security](protocol/local-wifi-control-v1.md)
 for the exact signed HPKE grant, existing nonce ordering, kind 7 allocation,
@@ -1597,7 +1597,8 @@ header and nonzero transport `session_id`; original upload/recording UUIDs,
 generation, owner revision and hashes keep their original meanings.
 MANIFEST_CHUNK 0x43 remains on the original v2 transfer characteristic.
 Channel `local_wifi` is signed value 4 / authorization bit 0x08; channels 1..3
-remain unchanged. Only ordinary BATCH is supported by this source candidate.
+remain unchanged. Ordinary BATCH uses the original authorization and receipt.
+The optional marked path below requires an independent firmware capability.
 
 The reference admission helpers require the original exclusive recording owner.
 Open channel 4 durably before PREPARE; replay manifest metadata from offset zero.
@@ -1615,6 +1616,40 @@ Explicit SDK/managed-provider selection is available in source. Composed tests
 use simulated OS/device effects. Native join/TLS IO and the optional JS/OS bridge
 are implemented in source; actual secure BLE, App permission/UI integration and
 phone/firmware acceptance remain pending. Production firmware is externally owned.
+
+### Optional Highlight relay for local WiFi
+
+Proposed read-only characteristic `B07A000B-0004-1000-8000-00805F9B34FB`,
+exactly one byte `01`. Confirm this allocation with firmware before rollout.
+Keep the 16-byte profile-2 value and existing handles unchanged. Only check the
+extension for marked local transfers (`completion_state=2`). Absent, malformed
+or unknown versions leave BLE available. Never send marked audio as ordinary.
+
+1. Reuse the marked BATCH identity and 864-byte kind 5 bundle with signed
+   channel mask `0x08`. Wait for success, then read a fresh nonce and install
+   kind 7. Keep the original control proof and `LOCAL_PREPARE`.
+2. On the existing storage transfer characteristic push `0x43` manifest then
+   `0x4A` seal and all pages for the same transport ID, in order, from zero.
+   Each frame is at most 182 bytes (60-byte marker header, up to 122 data
+   bytes). Pace the burst for up to 32 early frames. Once the host verifies
+   the manifest it can buffer up to 1024 marker frames while writing to disk.
+   The control indication `LOCAL_PREPARED` can reach the host after early storage frames.
+   There is no marker request opcode or marker HTTP resource.
+3. The host checks all offsets, hashes and document counts (seal plus 1–4096
+   pages), flushes and reads back each document before `LINK_OPEN`. On failure
+   stop and replay the entire metadata set on the next PREPARE. Only verified
+   audio prefixes may resume by Range. Keep TLS, FINISH/EOF and CLOSE/OFF.
+4. After leaving the hotspot, the host publishes the audio and manifest then
+   sends the marker batch. Reuse the marked 632-byte kind 6 and CONFIRM rules
+   above. Firmware must verify and durably record both final receipts for
+   this owner before accepting CONFIRM for deletion. Retain audio and sidecars
+   on partial proof, mismatch or interruption. An audio receipt alone, a
+   marker ACK, FINISH or OFF never permits deletion of a marked recording.
+5. On successful cleanup, report `STATUS_V2` on the storage service (000A).
+   For marked local transfers the host waits for phase 9, result 0, profile 3,
+   the same transport ID, 100% progress and the exact durable audio length.
+   A missing notification allows one status read on the same link. An absent
+   or conflicting terminal leaves the local checkpoint and marker files intact.
 
 See [source conformance](docs/parity/local-wifi.md) and the
 [complete field/security contract](../internal-docs/device/App-Local-WiFi-Protocol-Contract.md).

@@ -46,7 +46,8 @@ async function fixture(t, localWifi, managedConnection = false) {
       async discoverServices() {}, async disconnect(id) { events.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) {
         events.push(['read', address.characteristicUuid]);
-        if (address.characteristicUuid === metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT) {
+        if (address.characteristicUuid === metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT ||
+            (address.characteristicUuid === metadata.CHAR_LOCAL_WIFI_MARKERS && !values.has(address.characteristicUuid))) {
           throw Object.assign(new Error('Optional extension absent'), { code: 'characteristic_not_found', ...address });
         }
         if (address.characteristicUuid === metadata.CHAR_DEVICE_STATUS && f.holdStatus) {
@@ -375,10 +376,18 @@ test('local WiFi admission validates secure BLE and actual capabilities before c
   f.values.set(f.metadata.CHAR_LOCAL_WIFI_CAPABILITIES, new Uint8Array(16));
   await assert.rejects(attempt()); assert.equal(f.http.length, 0); assert.equal(f.managed().length, 0);
   f.values.set(f.metadata.CHAR_LOCAL_WIFI_CAPABILITIES, Uint8Array.from([2, 2, 16, 0, 31, 0, 0, 0, 3, 0, 185, 0, 182, 0, 182, 0]));
-  await assert.rejects(f.sync({ ...recording, markersRequired: true }, { transport: 'local_wifi' }));
+  const markerReads = () => f.events.filter(([action, uuid]) =>
+    action === 'read' && uuid === f.metadata.CHAR_LOCAL_WIFI_MARKERS).length;
+  assert.equal(markerReads(), 0);
+  await assert.rejects(f.sync({ ...recording, markersRequired: true }, { transport: 'local_wifi' }),
+    { code: 'BOTA_UPLOAD_WIFI_MARKERS_UNSUPPORTED' });
+  assert.equal(preflights, 3);
+  assert.equal(markerReads(), 1);
   assert.equal(f.http.length, 0);
+  assert.equal(f.managed().length, 0);
   await assert.rejects(attempt(), { code: 'BOTA_UPLOAD_HTTP_409' });
-  assert.equal(preflights, 3); assert.equal(f.http.length, 1);
+  assert.equal(markerReads(), 1, 'ordinary local WiFi skips the optional marker read');
+  assert.equal(preflights, 4); assert.equal(f.http.length, 1);
   assert.equal(f.http[0].body.upload_method, 'unknown');
   assert.equal(f.http[0].body.recording_uuid, recording.uuid);
   assert.equal(f.fileOpens, 0);

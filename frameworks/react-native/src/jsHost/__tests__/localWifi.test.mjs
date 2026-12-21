@@ -46,7 +46,7 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
   const sink={id:'sink',kind:'file',scope};
   function common(kind,len) {const b=Buffer.alloc(len);b[0]=kind;b[1]=2;b.writeBigUInt64LE(BigInt(request.transport_session_id),4);return b;}
   function evidence(kind) {const b=common(kind,128);b.set(request.upload_session_uuid,12);b.fill(2,28,44);b.writeUInt32LE(3,44);b.writeUInt32LE(request.owner_revision,48);b.writeBigUInt64LE(330n,52);b.set(hash(data),60);b.set(hash(manifest),92);b.writeUInt32LE(1,124);return b;}
-  function emit(characteristic,frame) {const wire=characteristic==='CHAR_LOCAL_WIFI_EVENT'?peer.seal(frame):frame;if(tamperReady&&frame[0]===0x90&&frame[14]===2)wire[wire.length-1]^=1;callbacks.get(metadata[characteristic])?.(new Uint8Array(wire));}
+  function emit(characteristic,frame) {const wire=characteristic==='CHAR_LOCAL_WIFI_EVENT'?peer.seal(frame):frame;if(tamperReady&&frame[0]===0x90&&frame[14]===2)wire[wire.length-1]^=1;callbacks.get(metadata[characteristic])?.(frame[0] === 0x4a ? Buffer.from(wire) : new Uint8Array(wire));}
   const ble={async read(){calls.push('caps');return Uint8Array.from([2,2,16,0,31,0,0,0,3,0,185,0,182,0,182,0]);},
     async subscribe(address,accept,context){
       // BLE PLX stops delivering a monitor's notifications as soon as its signal aborts.
@@ -87,8 +87,158 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
     async inspect(prefix,flush){if(flush)await files.flush();return {length:String(file.length),sha256:hash(file.subarray(0,Number(prefix)))};},
     async controlGrant(session){request.transport_session_id=session;return wrongGrantKey?JSON.stringify({...JSON.parse(peer.grant),control_key_base64:Buffer.alloc(32,9).toString('base64')}):peer.grant;},async sendSignedBlob(kind,bytes){assert.equal(kind,7);assert.deepEqual(Buffer.from(bytes),peer.envelope);},
     onTransferEvent(){},onCleanupFailure(){calls.push('cleanup-failed');}};
-  return {host:new JsLocalWifiTransfer(options),options,context,controller,calls,saved,file:()=>file,reads:()=>reads,
+  return {host:new JsLocalWifiTransfer(options),metadata,options,context,controller,calls,saved,file:()=>file,reads:()=>reads,
     tamper(){const frame=common(0x90,16);frame[15]=0x11;const wire=peer.seal(frame);wire[wire.length-1]^=1;callbacks.get(metadata.CHAR_LOCAL_WIFI_EVENT)?.(wire);}};
+}
+
+function markerDocument(kind, length, requestId) {
+  const bytes = Buffer.alloc(length, 7);
+  bytes.write('BOTAMRK1');
+  bytes.writeUInt16LE(1, 8);
+  bytes.writeUInt16LE(kind, 10);
+  bytes.writeUInt32LE(length, 12);
+  bytes.writeUInt32LE(requestId, 16);
+  return bytes;
+}
+
+function markerFrames(prepared, documents) {
+  return documents.flatMap((document, index) => {
+    const frames = [];
+    for (let offset = 0; offset < document.length; offset += 122) {
+      const part = document.subarray(offset, offset + 122);
+      const frame = Buffer.alloc(60 + part.length);
+      prepared.copy(frame, 0, 0, 12);
+      frame[0] = 0x4a;
+      frame.writeUInt32LE(index, 12);
+      frame.writeUInt32LE(documents.length, 16);
+      frame.writeUInt16LE(offset, 20);
+      frame.writeUInt16LE(document.length, 22);
+      frame.writeUInt16LE(part.length, 24);
+      frame.set(hash(document), 28);
+      frame.set(part, 60);
+      frames.push(frame);
+    }
+    return frames;
+  });
+}
+
+const markerDocs = [markerDocument(2, 200, 1), markerDocument(3, 402, 2), markerDocument(3, 218, 3)];
+
+function advertiseMarkers(f) {
+  const read = f.options.ports.ble.read;
+  f.options.ports.ble.read = (address, context) => address.characteristicUuid === f.metadata.CHAR_LOCAL_WIFI_MARKERS
+    ? Uint8Array.of(1) : read(address, context);
+}
+
+for (const [name, code] of [
+  ['ordinary recording', 'unexpected_event'],
+  ['before manifest', 'unexpected_event'],
+  ['stale session', 'invalid_input'],
+  ['corrupt page', 'integrity_failed'],
+  ['missing last page', 'timeout'],
+  ['extra page', 'unexpected_event'],
+  ['queue overflow', 'payload_too_large'],
+  ['cancel on persist', 'operation_cancelled'],
+]) test(`local WiFi rejects marked push (${name}) before hotspot OPEN and still drains OFF`, native, async () => {
+  const f = fixture({ closeTimeout: name === 'missing last page' ? 120 : 2000,
+    prepareReplies({ chunks, prepared, control, storage }) {
+      const frames = markerFrames(prepared, markerDocs);
+      control(prepared);
+      if (name === 'before manifest') storage(frames[0]);
+      chunks.forEach(storage);
+      if (name === 'stale session') frames[0][4] ^= 1;
+      if (name === 'corrupt page') frames.at(-1)[60] ^= 1;
+      if (name === 'missing last page') frames.splice(-2);
+      if (name === 'extra page') frames.push(frames.at(-1));
+      if (name === 'queue overflow') frames.push(...Array(32).fill(frames.at(-1)));
+      frames.forEach(storage);
+    } });
+  advertiseMarkers(f);
+  f.options.appendMarker = async () => {
+    if (name === 'cancel on persist') f.controller.abort();
+  };
+  try {
+    await f.host.preflight(f.context);
+    if (name !== 'ordinary recording') await f.host.requireMarkers(f.context, Array(32).fill(7));
+    await assert.rejects(f.host.run(f.context, Array(32).fill(4)), { code });
+  } finally { await f.host.close(); }
+  assert.ok(!f.calls.includes('write:16') && !f.calls.includes('get') && !f.calls.includes('write:49'));
+  assert.equal(f.calls.filter(x => x === 'write:18').length, 1);
+  assert.equal(f.calls.filter(x => x === 'unsubscribe').length, 2);
+});
+
+for (const overflow of [false, true]) test(
+  `local WiFi buffers marked bursts during seal readback only within the 1024 frame limit (overflow: ${overflow})`,
+  native, async () => {
+    const documents = [markerDocs[0], ...Array.from({ length: 10 }, (_, i) => markerDocument(3, 402, i + 2))];
+    let burst;
+    const f = fixture({ prepareReplies({ chunks, prepared, control, storage }) {
+      control(prepared);
+      chunks.forEach(storage);
+      const frames = markerFrames(prepared, documents);
+      frames.splice(0, 2).forEach(storage);
+      burst = () => (overflow ? Array(1025).fill(frames[0]) : frames).forEach(storage);
+    } });
+    // Native replay starts one subprocess per RPC. Cache only the stateless
+    // classification of the identical overflow frame during this burst.
+    if (overflow && useNative) {
+      const codec = f.options.core.codec;
+      let cached;
+      f.options.core.codec = (name, input) => {
+        if (name === 'localWifiTransfer' && input.op === 'Event' && input.bytes[0] === 0x4a && input.bytes[12] === 1) {
+          return cached ??= codec(name, input);
+        }
+        return codec(name, input);
+      };
+    }
+    advertiseMarkers(f);
+    let saved = 0;
+    f.options.appendMarker = async fields => {
+      assert.deepEqual(Buffer.from(fields.document), documents[saved]);
+      if (saved++ === 0) burst();
+      assert.ok(!f.calls.includes('write:16'));
+    };
+    try {
+      await f.host.preflight(f.context);
+      await f.host.requireMarkers(f.context, Array(32).fill(7));
+      const transfer = f.host.run(f.context, Array(32).fill(4));
+      if (overflow) await assert.rejects(transfer, { code: 'payload_too_large' });
+      else await transfer;
+      assert.equal(saved, overflow ? 1 : documents.length);
+      assert.equal(f.calls.includes('write:16'), !overflow);
+    } finally { await f.host.close(); }
+  });
+
+function markerFiles(port, calls, scenario) {
+  const files = new Map();
+  const lookup = handle => files.get(handle.id) ?? Buffer.alloc(0);
+  const marker = {
+    async metadata(handle) { return { durableUnits: String(lookup(handle).length) }; },
+    async read(handle, offset, count) {
+      const data = lookup(handle).subarray(Number(offset), Number(offset) + count);
+      if (data.length) calls.push('marker-readback');
+      const value = Uint8Array.from(data);
+      if (data.length && scenario === 'bad readback') value[0] ^= 1;
+      return value;
+    },
+    async append(handle, offset, bytes) {
+      assert.equal(offset, '0');
+      assert.ok(!files.has(handle.id));
+      files.set(handle.id, Buffer.from(bytes));
+      return { durableUnits: String(bytes.length) };
+    },
+    async flush() { calls.push('marker-flush'); },
+    async remove(handle) {
+      assert.ok(files.delete(handle.id));
+      calls.push('marker-remove');
+    },
+  };
+  for (const method of Object.keys(marker)) {
+    const original = port[method];
+    port[method] = (handle, ...args) => handle.id.includes('/marker/')
+      ? marker[method](handle, ...args) : original(handle, ...args);
+  }
+  return files;
 }
 
 test('real Rust host path joins, downloads, persists, FINISHes and restores network before cloud handoff',native,async()=>{
@@ -356,12 +506,34 @@ for (const [stage, expected] of [
 test('public WiFi cancellation on progress drains the lease and retains only verified bytes', native,
   () => exerciseUpload('cancel-on-progress'));
 
-async function exerciseUpload(publicEntry, disabledAt) {
+test('Rust workflow marked local WiFi uses the same scoped marker file sink as BLE', native,
+  () => exerciseUpload(false, undefined, 'success'));
+
+test('public SDK marked local WiFi handoff reuses BLE audio but never an old marker export', native,
+  () => exerciseUpload('ble-handoff', undefined, 'success'));
+
+for (const scenario of ['success', 'retry', 'unsupported', 'lost capability', 'bad replay',
+  'bad readback', 'audio receipt only', 'receipt rejected', 'stale documents', 'stale receipt',
+  'lost status', 'wrong status', 'wrong length', 'no terminal', 'status failed']) {
+  test(`public SDK marked local WiFi with early BLE push and paired receipts: ${scenario}`, native,
+    () => exerciseUpload(true, undefined, scenario));
+}
+
+async function exerciseUpload(publicEntry, disabledAt, markerCase) {
   const switching = publicEntry === 'ble-handoff';
   const viaBle = disabledAt === 'complete-via-ble';
   const complete = disabledAt === 'complete' || viaBle;
-  const f = switching ? fromBle(150) : fixture({ initialFile: complete ? Buffer.alloc(330,9) : undefined });
+  const prepareReplies = markerCase ? ({ chunks, prepared, storage, control }) => {
+    chunks.forEach(storage);
+    const pushed = markerCase === 'stale documents'
+      ? markerDocs.map(doc => Buffer.from(doc).fill(42, 32, 64)) : markerDocs;
+    markerFrames(prepared, pushed).forEach(storage);
+    setImmediate(() => control(prepared));
+  } : undefined;
+  const f = switching ? fromBle(150, undefined, prepareReplies)
+    : fixture({ initialFile: complete ? Buffer.alloc(330,9) : undefined, prepareReplies });
   const {request,core:rust,sink,ports} = f.options;
+  const documents = markerCase ? markerFiles(ports.files, f.calls, markerCase) : null;
   const disabled = () => { throw Object.assign(new Error('private native detail'), {code:'local_wifi_disabled'}); };
   let preflights = 0;
   if (publicEntry === 'native-bridge') {
@@ -408,9 +580,29 @@ async function exerciseUpload(publicEntry, disabledAt) {
   authorization.writeBigUInt64LE(330n,offset('UPLOAD_AUTHORIZATION_V2_MINIMUM_CIPHERTEXT_LENGTH_OFFSET'));
   authorization.writeBigUInt64LE(330n,offset('UPLOAD_AUTHORIZATION_V2_MAXIMUM_CIPHERTEXT_LENGTH_OFFSET'));
   let attempt=0,state=0,uploadAuthorizationInstalled=false;
+  const status = () => {
+    const frame = Buffer.alloc(24);
+    frame[0] = 2; frame[1] = markerCase === 'no terminal' ? 8 : 9;
+    if (markerCase === 'status failed') frame.writeUInt16LE(1, 2);
+    frame.writeBigUInt64LE(BigInt(request.transport_session_id) + (markerCase === 'wrong status' ? 1n : 0n), 4);
+    frame.writeBigUInt64LE(markerCase === 'wrong length' ? 329n : 330n, 12);
+    frame[20] = 100; frame[21] = 3;
+    return frame;
+  };
   ports.randomBytes=n=>new Uint8Array(n).fill(1);
   ports.ble.subscribe=async(address,accept,...args)=>{listeners.set(address.characteristicUuid,accept);const sub=await realSubscribe(address,accept,...args);return {async remove(){listeners.delete(address.characteristicUuid);await sub.remove();}};};
   ports.ble.read=async(address,...args)=>{
+    if (address.characteristicUuid === metadata.CHAR_TRANSFER_STATUS_V2) {
+      assert.ok(markerCase === 'lost status' || markerCase === 'no terminal');
+      f.calls.push('status-read');
+      return status();
+    }
+    if (address.characteristicUuid === metadata.CHAR_LOCAL_WIFI_MARKERS) {
+      assert.ok(markerCase, 'ordinary transfer must not probe marker support');
+      const unavailable = markerCase === 'unsupported' ||
+        (markerCase === 'lost capability' && f.calls.includes('blob:4'));
+      return Uint8Array.of(unavailable ? 0 : 1);
+    }
     if(address.characteristicUuid!==metadata.CHAR_UPLOAD_CONTEXT_V2)return realRead(address,...args);
     const payload=Buffer.alloc(state===1?16:state===2?116:0,7), frame=Buffer.alloc(12+payload.length);
     frame[0]=0x66;frame[1]=2;frame[2]=state;frame.writeUInt32LE(attempt,4);frame.writeUInt16LE(payload.length,10);frame.set(payload,12);return new Uint8Array(frame);
@@ -419,10 +611,16 @@ async function exerciseUpload(publicEntry, disabledAt) {
     if(address.characteristicUuid===metadata.CHAR_UPLOAD_CONTEXT_V2){attempt=Buffer.from(value).readUInt32LE(4);state=1;return;}
     if(address.characteristicUuid===metadata.CHAR_TRANSFER_SIGNED_BLOB_V2){
       if(value[0]===vector('ble-blob-commit')[0]){const result=vector('ble-blob-result');result[2]=value[2];Buffer.from(value).copy(result,4,4,8);result.writeUInt16LE(0,8);
-        if(value[2]===1)uploadAuthorizationInstalled=true;if(value[2]===3)state=2;if(value[2]===4)state=3;listeners.get(address.characteristicUuid)(new Uint8Array(result));}return;
+        if(value[2]===1 || value[2]===5)uploadAuthorizationInstalled=true;
+        if (value[2] === 6 && markerCase === 'receipt rejected') result.writeUInt16LE(6, 8);
+        f.calls.push('blob:' + value[2]);if(value[2]===3)state=2;if(value[2]===4)state=3;listeners.get(address.characteristicUuid)(new Uint8Array(result));}return;
     }
     if(address.characteristicUuid===metadata.CHAR_TRANSFER_CONTROL_V2){
-      const parsed=rust.codec('decodeEncryptedUploadV2Transfer',{bytes:Array.from(value)});assert.equal(parsed.kind,'confirm');f.calls.push('confirm');return;
+      const parsed=rust.codec('decodeEncryptedUploadV2Transfer',{bytes:Array.from(value)});assert.equal(parsed.kind,'confirm');f.calls.push('confirm');
+      const terminal = listeners.get(metadata.CHAR_TRANSFER_STATUS_V2);
+      assert.equal(Boolean(terminal), Boolean(markerCase));
+      if (terminal && markerCase !== 'lost status') setImmediate(() => terminal(status()));
+      return;
     }
     return realWrite(address,value,...args);
   };
@@ -431,6 +629,26 @@ async function exerciseUpload(publicEntry, disabledAt) {
     async reconcileStaging(){f.calls.push('reconcile');return false;},async stageCiphertext(){throw new Error('Reconciled ciphertext must not be PUT twice');},
     async submitManifest(){f.calls.push('submit-manifest');},async finalize(){f.calls.push('finalize');},async completionReceipt(){f.calls.push('receipt');return new Uint8Array(receipt);},
     async confirmed(){f.calls.push('confirmed');},async cancel(){f.calls.push('cancel');}};
+  if (markerCase) {
+    ports.files.open = async id => ({ ...sink, id });
+    material.authorization = async () => Buffer.concat([authorization, Buffer.alloc(176, 4), markerDocument(0x1003, 280, 4)]);
+    material.submitMarkers = async handles => {
+      f.calls.push('submit-markers');
+      assert.equal(handles.length, markerDocs.length);
+      handles.forEach(({ index, count, sha256, handle }, i) => {
+        assert.equal(index, i);
+        assert.equal(count, markerDocs.length);
+        assert.deepEqual(sha256, hash(markerDocs[i]));
+        assert.deepEqual(documents.get(handle.id), markerDocs[i]);
+      });
+    };
+    material.completionReceipt = async () => {
+      f.calls.push('receipt');
+      const proof = markerDocument(0x1002, 296, 5);
+      if (markerCase === 'stale receipt') proof.fill(42, 32, 64);
+      return markerCase === 'audio receipt only' ? receipt.slice() : Buffer.concat([receipt, proof]);
+    };
+  }
   let destroy, retainedBleKey;
   if (publicEntry) {
     const { createJsDeviceAdapter } = loadSource('deviceAdapter.ts');
@@ -454,17 +672,26 @@ async function exerciseUpload(publicEntry, disabledAt) {
         }
         return values.get(address.characteristicUuid) ?? priorRead(address,...args);
       } });
-    Object.assign(ports.files,{ async open(id){return { ...sink,id };},async finalize(){},async remove(){} });
+    Object.assign(ports.files,{ async open(id){return { ...sink,id };},async finalize(){} });
+    ports.files.remove ??= async () => {};
     const adapter=createJsDeviceAdapter(rust,ports), sdk=createBotaDeviceSDK(adapter);
     await sdk.configure({logLevel:'none'});
     const connected=await adapter.connectSelected({id:'device',name:'Bota Note',rssi:-50});
     const uuid=bytes=>Buffer.from(bytes).toString('hex').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
     const recording={uuid:uuid(request.recording),generation:3,storageFormat:3,
       ciphertextLength:'330',ciphertextSha256:Buffer.from(request.ciphertext_sha256).toString('hex')};
+    if (markerCase) recording.markersRequired = true;
     const identity=rust.codec('encryptedUploadV2LocalIdentity',{scope:ports.persistence.namespace,serialNumber:request.device,recording});
     // The two transports now share a capture. Invalid state for this capture
     // must fail closed, while a different recording stays untouched.
     const key=`encrypted-upload-v2/${identity.journalKey}`;
+    if (markerCase === 'retry' || markerCase === 'bad replay') {
+      const digest = createHash('sha256').update(authorization).digest('hex');
+      const retained = Buffer.from(markerDocs[0]);
+      if (markerCase === 'bad replay') retained[42] ^= 1;
+      documents.set(`${key}/marker/${digest}/0`, retained);
+    }
+    if (switching && markerCase) documents.set(`${key}/marker/0`, Buffer.from([15]));
     const invalid={sentinel:'invalid checkpoint'};
     f.saved.set(key,invalid);
     let admitted=false;
@@ -506,6 +733,33 @@ async function exerciseUpload(publicEntry, disabledAt) {
         if (publicEntry === 'cancel-on-progress') stop.abort();
       }
     },{transport:viaBle ? 'ble' : 'local_wifi', signal:stop.signal});
+    if (markerCase && !['success', 'retry', 'lost status'].includes(markerCase)) {
+      try {
+        await assert.rejects(sync(), error => {
+          if (markerCase === 'unsupported' || markerCase === 'lost capability') {
+            assert.equal(error.code, 'BOTA_UPLOAD_WIFI_MARKERS_UNSUPPORTED');
+          }
+          return true;
+        });
+        if (markerCase === 'unsupported' || markerCase === 'lost capability') {
+          assert.equal(profiles, markerCase === 'unsupported' ? 0 : 1);
+          assert.ok(!f.calls.includes('blob:5'));
+        }
+        if (markerCase === 'bad readback' || markerCase === 'bad replay') assert.ok(f.calls.includes('marker-readback'));
+        const statusFailure = ['wrong status', 'wrong length', 'no terminal', 'status failed'].includes(markerCase);
+        if (markerCase === 'stale documents') assert.equal(documents.size, 0);
+        if (statusFailure || ['audio receipt only', 'receipt rejected', 'stale receipt'].includes(markerCase)) {
+          assert.ok(f.calls.includes('receipt') && f.saved.has(key + '/local-wifi'));
+          assert.equal(documents.size, markerDocs.length);
+        } else assert.ok(!f.calls.includes('write:16') && !f.calls.includes('submit-manifest'));
+        assert.equal(f.calls.includes('blob:6'), statusFailure || markerCase === 'receipt rejected');
+        assert.equal(f.calls.includes('confirm'), statusFailure);
+        assert.ok(!f.calls.includes('confirmed'));
+        assert.ok(!f.calls.includes('marker-remove'));
+        assert.equal(listeners.size, 0);
+      } finally { await adapter.destroy(); }
+      return;
+    }
     if (publicEntry === 'cancel-on-progress') {
       await assert.rejects(sync(), { code: 'operation_cancelled' });
       assert.deepEqual(downloaded, ['100']);
@@ -551,6 +805,15 @@ async function exerciseUpload(publicEntry, disabledAt) {
   }
   assert.deepEqual(f.calls.filter(v=>['reconcile','submit-manifest','finalize','receipt','confirm','confirmed','cancel'].includes(v)),
     ['reconcile','submit-manifest','finalize','receipt','confirm','confirmed']);
+  if (markerCase) {
+    assert.equal(f.calls.includes('status-read'), markerCase === 'lost status');
+    const ordered = ['blob:5', 'blob:7', ...(markerCase === 'retry' ? ['marker-readback'] : []),
+      'marker-flush', 'marker-readback', 'marker-flush', 'marker-readback',
+      'marker-flush', 'marker-readback', 'write:16', 'get', 'write:49', 'write:18', 'submit-manifest', 'submit-markers',
+      'receipt', 'blob:6', 'confirm', 'confirmed', ...markerDocs.map(() => 'marker-remove')];
+    assert.deepEqual(f.calls.filter(c => ordered.includes(c)), ordered);
+    assert.deepEqual([...documents.values()], switching ? [Buffer.from([15])] : []);
+  }
   assert.ok(!f.calls.includes('unexpected-renewal'));
   if (retainedBleKey) assert.deepEqual(f.saved.get(retainedBleKey),{sentinel:'BLE checkpoint must remain untouched'});
   assert.equal([...f.saved.keys()].filter(key=>key.startsWith('encrypted-upload-v2/') && key!==retainedBleKey).length,0);
@@ -712,9 +975,9 @@ test('only published owners can redirect confirmation and a missing WiFi prefix 
 const bleKey = 'encrypted-upload-v2/test';
 const wifiKey = bleKey + '/local-wifi';
 const previousOwner = { sessionId: '01010101-0101-0101-0101-010101010101', ownerRevision: 5 };
-function fromBle(length, onRead) {
+function fromBle(length, onRead, prepareReplies) {
   const initialFile = Buffer.alloc(length, 9);
-  const f = fixture({ initialFile, successor: true, onRead });
+  const f = fixture({ initialFile, successor: true, onRead, prepareReplies });
   const checkpoint = { device: 'EVFXXW67KP', recording: Array(16).fill(2), recording_generation: 3,
     upload_session_uuid: Array(16).fill(1), owner_revision: 5, transport_session_id: '19',
     checkpoint_revision: 2, next_ciphertext_offset: String(length), prefix_sha256: hash(initialFile),

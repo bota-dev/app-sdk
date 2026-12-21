@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add optional Highlight support to React Native local Wi-Fi transfers on compatible firmware. Verify BLE marker documents before opening the hotspot and retain evidence until the paired receipts and matching device completion are confirmed. Ordinary transfers keep their existing order.
+
 ## 2.0.0-beta.26 (candidate)
 
 - In React Native, recover retired Android links, shorten discovery for a unique foreground reconnect candidate and retain identity checks. Distinguish a missing Stop receipt, bound slow catalog reads, and preserve resumable transfers. Includes device-reported low battery and storage-full recording errors.

@@ -1,5 +1,6 @@
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
+import { checkLocalWifiMarkers } from './localWifiMarkers';
 import { verifiedPrefix } from './contracts';
 
 declare const performance: { now(): number };
@@ -7,9 +8,11 @@ const CONTROL_LIFETIME_MS = 270_000;
 import { canonical, checkpointCoversRecording, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 import { logger } from '../utils/logger';
 
+function storageReply(kind: JsValue): boolean { return kind === 'manifest' || kind === 'marker'; }
+
 // Only report protocol labels. Never pass a frame, connection identity or key to a log handler.
-function reportOrder(action: 'buffered' | 'rejected', expected: string, kind: JsValue, storage = kind === 'manifest'): void {
-  const received = kind === 'prepared' || kind === 'manifest' || kind === 'link' || kind === 'eof' ? kind : 'unknown';
+function reportOrder(action: 'buffered' | 'rejected', expected: string, kind: JsValue, storage = storageReply(kind)): void {
+  const received = kind === 'prepared' || storageReply(kind) || kind === 'link' || kind === 'eof' ? kind : 'unknown';
   try {
     logger.warn('[LocalWiFi] Event order', { action, expected, received, source: storage ? 'storage' : 'control' });
   } catch { /* A host log handler must never affect transfer or cleanup. */ }
@@ -73,6 +76,7 @@ interface Options {
   controlGrant(sessionId: string, context: JsHostContext): Promise<string>;
   recovery?(checkpoint: JsValue, context: JsHostContext): Promise<JsValue>;
   sendSignedBlob(kind: number, envelope: Uint8Array, context: JsHostContext): Promise<void>;
+  appendMarker?(document: Record<string, JsValue>, context: JsHostContext): Promise<void>;
   onTransferEvent(value: Uint8Array): void;
   onProgress?(completed: string, total: string): void;
   onCleanupFailure(error: unknown): void;
@@ -106,6 +110,8 @@ export class JsLocalWifiTransfer {
   private closeListener: ((frame: Uint8Array) => void) | undefined;
   private closed = false;
   private preflightDone = false;
+  private markerContextDigest: JsValue = null;
+  private get markersRequired(): boolean { return this.markerContextDigest !== null; }
   private readonly key: string;
 
   constructor(private readonly options: Options) {
@@ -127,6 +133,16 @@ export class JsLocalWifiTransfer {
       this.options.ports.ble.read(this.address('CHAR_LOCAL_WIFI_CAPABILITIES'), context)));
     this.rpc('Capabilities', { bytes: Array.from(bytes(value)), att_mtu: this.options.maximumWriteBytes + 3 });
     this.preflightDone = true;
+  }
+  async requireMarkers(context: JsHostContext, digest: JsValue): Promise<void> {
+    if (!this.preflightDone || this.active || !this.options.appendMarker || typeof this.metadata.CHAR_LOCAL_WIFI_MARKERS !== 'string') {
+      throw new BotaJsHostError('unsupported_capability', context.operation);
+    }
+    const value = await this.step(context, () => this.options.gatt(context, () =>
+      this.options.ports.ble.read(this.address('CHAR_LOCAL_WIFI_MARKERS'), context)));
+    checkLocalWifiMarkers(this.options.core, value, context);
+    if (!Array.isArray(digest)) throw new BotaJsHostError('invalid_marker_context', context.operation);
+    this.markerContextDigest = digest;
   }
   run(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null = null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
     if (this.active || !this.preflightDone || this.closed) throw new BotaJsHostError('stale_host_owner', context.operation);
@@ -189,32 +205,39 @@ export class JsLocalWifiTransfer {
     await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
   }
   private async transfer(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
-    const created = obj(this.rpc('Create', { manifest_length: manifestLength, request: this.request, authorization_sha256: authorizationSha256 }));
+    const created = obj(this.rpc('Create', { manifest_length: manifestLength, request: this.request,
+      authorization_sha256: authorizationSha256, ...(this.markersRequired
+        ? { markers_required: true, marker_context_digest: this.markerContextDigest } : {}) }));
     this.receiverId = number(created.id);
     // LINK_CLOSE is acknowledged on the same monitor after the transfer signal aborts.
     const controlMonitor = new AbortController();
     const controlContext = { ...context, signal: controlMonitor.signal };
-    let preparing = false;
+    let phase: 'control' | 'manifest' | 'marker' = 'control';
     const accept = (characteristic: string, value: unknown) => {
       if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.controlFinished) return;
       let frame: Uint8Array | undefined;
       try {
         this.options.checkOwner(characteristic === 'CHAR_LOCAL_WIFI_EVENT' ? (this.closeContext ?? controlContext) : context);
         frame = characteristic === 'CHAR_LOCAL_WIFI_EVENT'
-          ? bytes(this.rpc('ControlOpen', { id: this.controlId!, bytes: Array.from(bytes(value)) })) : bytes(value).slice();
+          ? bytes(this.rpc('ControlOpen', { id: this.controlId!, bytes: Array.from(bytes(value)) })) : Uint8Array.from(bytes(value));
         if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.closeListener) { this.closeListener(frame); return; }
         if (this.closed || this.controller.signal.aborted) return;
         this.check(context);
-        if (frame.length > 182 || this.queue.length >= 32) throw new BotaJsHostError('payload_too_large', context.operation);
+        // A verified manifest permits a bounded burst during marker file I/O.
+        // Early storage events and all ordinary sessions keep the old limit.
+        const queueLimit = phase === 'marker' ? 1024 : 32;
+        if (frame.length > 182 || this.queue.length >= queueLimit) throw new BotaJsHostError('payload_too_large', context.operation);
         if (this.transferred) {
           if (characteristic === 'CHAR_RECORDING_TRANSFER_V2') this.options.onTransferEvent(frame);
           return;
         }
         const kind = this.rpc('Event', { bytes: Array.from(frame), session_id: this.request.transport_session_id! });
         const storage = characteristic === 'CHAR_RECORDING_TRANSFER_V2';
-        const prepareReply = kind === 'prepared' || kind === 'manifest';
-        if ((kind === 'manifest') !== storage || prepareReply !== preparing) {
-          reportOrder('rejected', preparing ? (storage ? 'manifest' : 'prepared') : 'link or eof', kind, storage);
+        const prepareReply = kind === 'prepared' || storageReply(kind);
+        const inPhase = phase === 'marker' ? kind === 'marker' : prepareReply === (phase === 'manifest');
+        if (storageReply(kind) !== storage || !inPhase || (kind === 'marker' && !this.markersRequired)) {
+          const expected = phase === 'control' ? 'link or eof' : phase === 'marker' || storage ? phase : 'prepared';
+          reportOrder('rejected', expected, kind, storage);
           throw new BotaJsHostError('unexpected_event', context.operation);
         }
         this.queue.push({ kind, frame: frame.slice() }); this.wake?.();
@@ -256,13 +279,17 @@ export class JsLocalWifiTransfer {
       if (result.state !== 0) throw new BotaJsHostError('protocol_rejected', context.operation);
     } finally { keyProof.fill(0); }
     this.controlAttempted = true;
-    await this.write(bytes(created.frame), context, () => { preparing = true; });
+    await this.write(bytes(created.frame), context, () => { phase = 'manifest'; });
     this.rpc('Prepared', { id: this.receiverId, bytes: Array.from(await this.next('prepared', context)) });
     while (this.rpc('Manifest', { id: this.receiverId, bytes: Array.from(await this.next('manifest', context)) }) !== true) { /* bounded by Rust */ }
-    preparing = false;
-    // A second PREPARED or extra chunk can already be behind the entire manifest.
+    if (this.markersRequired) {
+      phase = 'marker';
+      await this.receiveMarkers(context);
+    }
+    phase = 'control';
+    // The bounded FIFO may already contain a duplicate PREPARED or extra fragment.
     if (this.queue.length) {
-      reportOrder('rejected', 'end of manifest', this.queue[0]!.kind);
+      reportOrder('rejected', this.markersRequired ? 'end of markers' : 'end of manifest', this.queue[0]!.kind);
       throw new BotaJsHostError('unexpected_event', context.operation);
     }
     const journal = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
@@ -316,6 +343,20 @@ export class JsLocalWifiTransfer {
     const result = obj(this.rpc('Eof', { id: this.receiverId, bytes: Array.from(await this.next('eof', context)) }));
     this.transferred = true;
     return { manifest: bytes(result.manifest), evidence: result.evidence! };
+  }
+  private async receiveMarkers(context: JsHostContext): Promise<void> {
+    for (;;) {
+      const frame = await this.next('marker', context);
+      let result: JsValue;
+      try { result = this.rpc('Marker', { id: this.receiverId!, bytes: Array.from(frame) }); }
+      finally { frame.fill(0); }
+      if (result === null) continue;
+      const fields = obj(result);
+      // Persist one complete document at a time. Rust advances only on readback.
+      try { await this.step(context, () => this.options.appendMarker!(fields, context)); }
+      finally { if (Array.isArray(fields.document)) fields.document.fill(0); }
+      if (this.rpc('MarkerSaved', { id: this.receiverId!, index: number(fields.document_index) }) === true) return;
+    }
   }
   private expire(context: JsHostContext): void {
     if (context.signal.aborted || this.controlFinished || this.transferred) return;
@@ -515,9 +556,9 @@ export class JsLocalWifiTransfer {
     for (;;) {
       this.check(context);
       // The storage and control monitors can deliver the same PREPARE's replies
-      // in either order. Leave manifest chunks in the bounded FIFO until Rust
+      // in either order. Leave storage chunks in the bounded FIFO until Rust
       // accepts PREPARED. Never skip another control event or extend the deadline.
-      const index = kind === 'prepared' ? this.queue.findIndex(entry => entry.kind !== 'manifest') : 0;
+      const index = kind === 'prepared' ? this.queue.findIndex(entry => !storageReply(entry.kind)) : 0;
       if (kind === 'prepared' && !reportedEarly && this.queue[0]?.kind === 'manifest') {
         reportedEarly = true;
         reportOrder('buffered', kind, 'manifest');
