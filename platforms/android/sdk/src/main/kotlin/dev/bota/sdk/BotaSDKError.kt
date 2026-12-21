@@ -22,6 +22,7 @@ public sealed interface BotaErrorCode {
     public data object UploadOwnershipUnknown : BotaErrorCode
     public data object DownloadFailed : BotaErrorCode
     public data object Internal : BotaErrorCode
+    public data object DeviceBusy : BotaErrorCode
     public data class Unknown(public val rawValue: UInt) : BotaErrorCode
 }
 

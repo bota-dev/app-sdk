@@ -25,6 +25,7 @@ pub enum ErrorCode {
     UploadOwnershipUnknown,
     DownloadFailed,
     Internal,
+    DeviceBusy,
 }
 
 impl ErrorCode {
@@ -51,6 +52,7 @@ impl ErrorCode {
             Self::UploadOwnershipUnknown => "upload_ownership_unknown",
             Self::DownloadFailed => "download_failed",
             Self::Internal => "internal",
+            Self::DeviceBusy => "device_busy",
         }
     }
 }

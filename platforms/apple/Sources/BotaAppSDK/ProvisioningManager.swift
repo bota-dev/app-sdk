@@ -5,6 +5,7 @@ public enum ProvisioningFailure: String, Equatable, Sendable {
     case storageError = "storage_error"
     case chunkError = "chunk_error"
     case alreadyPaired = "already_paired"
+    case deviceBusy = "device_busy"
     case unknown
 }
 
@@ -195,7 +196,11 @@ public actor ProvisioningManager {
         try await withThrowingTaskGroup(of: DeprovisionResult.self) { group in
             group.addTask {
                 for try await data in notifications {
-                    return deprovisionResult(data.first)
+                    guard data.count == 1, let status = data.first else {
+                        throw BotaSDKError(code: .invalidInput, operation: .provision, retryable: false,
+                                           detail: "Deprovision result must contain exactly one status byte")
+                    }
+                    return deprovisionResult(status)
                 }
                 throw BotaSDKError(
                     code: .unexpectedEvent,
@@ -219,13 +224,14 @@ public actor ProvisioningManager {
         }
     }
 
-    private static func deprovisionResult(_ status: UInt8?) -> DeprovisionResult {
+    private static func deprovisionResult(_ status: UInt8) -> DeprovisionResult {
         switch status {
         case 0: DeprovisionResult(success: true)
         case 1: DeprovisionResult(success: false, error: .invalidToken)
         case 2: DeprovisionResult(success: false, error: .storageError)
         case 3: DeprovisionResult(success: false, error: .chunkError)
         case 4: DeprovisionResult(success: false, error: .alreadyPaired)
+        case 5: DeprovisionResult(success: false, error: .deviceBusy)
         default: DeprovisionResult(success: false, error: .unknown)
         }
     }

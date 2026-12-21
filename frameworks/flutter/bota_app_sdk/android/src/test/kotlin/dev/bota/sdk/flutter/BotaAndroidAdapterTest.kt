@@ -29,6 +29,7 @@ import dev.bota.sdk.model.FirmwareUpdatePhase
 import dev.bota.sdk.model.FirmwareUpdateProgress
 import dev.bota.sdk.model.LteStatus
 import dev.bota.sdk.model.PairingState
+import dev.bota.sdk.model.ProvisioningFailure
 import dev.bota.sdk.model.ProvisioningMaterial
 import dev.bota.sdk.model.ProvisioningMaterialRequest
 import dev.bota.sdk.model.RecordingInitiator
@@ -296,6 +297,21 @@ class BotaAndroidAdapterTest {
             details.detail,
         )
         adapter.detach()
+    }
+
+    @Test
+    fun deviceBusyCrossesDeprovisionAndFactoryResetBridges() {
+        val result = BotaAndroidMapper.deprovisionResult(DeprovisionResult(false, ProvisioningFailure.DeviceBusy))
+        assertFalse(result.success)
+        assertEquals("deviceBusy", result.error?.name)
+
+        val failure = BotaAndroidMapper.error(
+            BotaSDKError.Core(BotaErrorCode.DeviceBusy, BotaOperation.FactoryReset, false, 5u, "busy"),
+        )
+        assertEquals("deviceBusy", failure.code.name)
+        assertEquals("factoryReset", failure.operation.name)
+        assertEquals(5L, failure.protocolStatus)
+        assertFalse(failure.retryable)
     }
 
     @Test

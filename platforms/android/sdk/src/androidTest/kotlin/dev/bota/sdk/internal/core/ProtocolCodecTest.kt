@@ -41,7 +41,7 @@ class ProtocolCodecTest {
                 assertTrue("${fixture.getString("name")}: $error", expectsError)
             }
         }
-        assertEquals(24, matched)
+        assertEquals(25, matched)
     }
 
     @Test

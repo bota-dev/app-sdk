@@ -857,6 +857,7 @@ private fun BotaErrorCode.stableName(): String = when (this) {
     BotaErrorCode.UploadOwnershipUnknown -> "upload_ownership_unknown"
     BotaErrorCode.DownloadFailed -> "download_failed"
     BotaErrorCode.Internal -> "internal"
+    BotaErrorCode.DeviceBusy -> "device_busy"
     is BotaErrorCode.Unknown -> "unknown"
 }
 

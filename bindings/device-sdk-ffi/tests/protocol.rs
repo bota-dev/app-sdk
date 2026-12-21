@@ -33,6 +33,35 @@ fn device_status_decode_and_firmware_data_encode_use_core_codecs() {
 }
 
 #[test]
+fn raw_factory_reset_decoder_returns_the_status_and_count_fields() {
+    let engine = bota_device_sdk_v1_engine_new();
+    for (bytes, status, count) in [
+        (vec![1, 0, 0], 1, 0),
+        (vec![5, 0x34, 0x12, 0xff], 5, 0x1234),
+        (vec![0, 1, 1, 0], 0, 257),
+    ] {
+        let input = BotaDeviceSdkPacketV1::new(packet_kind::PROTOCOL_DECODE_FACTORY_RESET_RESULT)
+            .with_bytes(field_id::VALUE, bytes);
+        let decoded = decode(engine, &input);
+        let fields = unsafe { slice::from_raw_parts(decoded.fields, decoded.field_count as usize) };
+        for (id, expected) in [
+            (field_id::RESULT_CODE, status),
+            (field_id::DELETED_RECORDING_COUNT, count),
+        ] {
+            assert_eq!(
+                fields
+                    .iter()
+                    .find(|field| field.field_id == id)
+                    .unwrap()
+                    .unsigned_value,
+                expected
+            );
+        }
+    }
+    unsafe { bota_device_sdk_v1_engine_free(engine) };
+}
+
+#[test]
 fn fragmented_device_logs_keep_decoder_state_on_the_engine() {
     let engine = bota_device_sdk_v1_engine_new();
     let first = BotaDeviceSdkPacketV1::new(packet_kind::PROTOCOL_DECODE_DEVICE_LOGS)

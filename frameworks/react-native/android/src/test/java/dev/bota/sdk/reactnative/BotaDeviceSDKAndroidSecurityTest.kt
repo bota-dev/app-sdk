@@ -1,5 +1,8 @@
 package dev.bota.sdk.reactnative
 
+import dev.bota.sdk.BotaErrorCode
+import dev.bota.sdk.BotaOperation
+import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.model.ConnectedDevice
 import dev.bota.sdk.DeviceApiEnvironment
 import dev.bota.sdk.model.ConnectionState
@@ -30,6 +33,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BotaDeviceSDKAndroidSecurityTest {
+    @Test
+    fun resetRejectionCarriesFirmwareStatusInPromiseUserInfo() {
+        val busy = BotaSDKError.Core(BotaErrorCode.DeviceBusy, BotaOperation.FactoryReset, false, 5u, "busy")
+        assertEquals(
+            mapOf("botaErrorCode" to "device_busy", "botaOperation" to "factory_reset",
+                "retryable" to false, "protocolStatus" to 5),
+            busy.factoryResetRejectionInfo(),
+        )
+        for (status in listOf<UShort>(1u, 6u, 7u)) {
+            val info = busy.copy(code = BotaErrorCode.ProtocolRejected, protocolStatus = status).factoryResetRejectionInfo()
+            assertEquals("protocol_rejected", info?.get("botaErrorCode"))
+            assertEquals(status.toInt(), info?.get("protocolStatus"))
+        }
+        assertEquals(null, busy.copy(code = BotaErrorCode.Timeout).factoryResetRejectionInfo())
+        assertEquals(null, busy.copy(protocolStatus = null).factoryResetRejectionInfo())
+        assertEquals(null, busy.copy(operation = BotaOperation.Provision).factoryResetRejectionInfo())
+    }
+
     @Test
     fun deviceControlsDelegateTypedValuesToAndroidFacade() = runTest {
         val connected = ConnectedDevice(

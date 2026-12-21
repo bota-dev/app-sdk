@@ -1488,6 +1488,19 @@ test('destroy aborts a direct owner, waits for settlement, and is terminal', asy
   assert.equal(laterBodyCalled, false)
 })
 
+test('factory reset forwards the busy error and protocol status from the core', () => {
+  const error = normalizeCoreError({
+    code: 'DeviceBusy',
+    operation: 'FactoryReset',
+    protocol_status: 5,
+    retryable: false,
+  }, 'unknown')
+  assert.equal(error.code, 'device_busy')
+  assert.equal(error.operation, 'factory_reset')
+  assert.equal(error.protocolStatus, 5)
+  assert.equal(error.retryable, false)
+})
+
 test('new core operations and errors retain stable public identities', () => {
   const cases = [
     ['UnsupportedCapability', 'Provision', 'unsupported_capability', 'provision'],

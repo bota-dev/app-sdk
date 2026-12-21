@@ -107,6 +107,7 @@ pub const fn error_code(code: ErrorCode) -> u32 {
         ErrorCode::UploadOwnershipUnknown => 19,
         ErrorCode::DownloadFailed => 20,
         ErrorCode::Internal => 21,
+        ErrorCode::DeviceBusy => 22,
         _ => 21,
     }
 }

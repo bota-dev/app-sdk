@@ -6,6 +6,9 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.module.annotations.ReactModule
+import dev.bota.sdk.BotaErrorCode
+import dev.bota.sdk.BotaOperation
+import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.DeviceReconnectHint
 import dev.bota.sdk.DeviceApiEnvironment
 import dev.bota.sdk.EncryptedUploadV2Recording
@@ -702,7 +705,13 @@ internal class BotaDeviceSDKModule(
             try {
                 promise.resolve(operation())
             } catch (error: Throwable) {
-                promise.reject(ERROR_CODE, error.message ?: "Bota Android SDK operation failed", error)
+                val message = error.message ?: "Bota Android SDK operation failed"
+                val info = (error as? BotaSDKError.Core)?.factoryResetRejectionInfo()
+                if (info != null) {
+                    promise.reject(ERROR_CODE, message, error, Arguments.makeNativeMap(info))
+                } else {
+                    promise.reject(ERROR_CODE, message, error)
+                }
             }
         }
     }
@@ -767,6 +776,22 @@ private fun String.hexBytes(): ByteArray {
         "public key must be lowercase or uppercase hexadecimal"
     }
     return chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+}
+
+internal fun BotaSDKError.Core.factoryResetRejectionInfo(): Map<String, Any>? {
+    if (operation != BotaOperation.FactoryReset) return null
+    val status = protocolStatus ?: return null
+    val errorCode = when (code) {
+        BotaErrorCode.DeviceBusy -> "device_busy"
+        BotaErrorCode.ProtocolRejected -> "protocol_rejected"
+        else -> return null
+    }
+    return mapOf(
+        "botaErrorCode" to errorCode,
+        "botaOperation" to "factory_reset",
+        "retryable" to retryable,
+        "protocolStatus" to status.toInt(),
+    )
 }
 
 private fun ReadableMap.toEncryptedUploadV2Recording(): EncryptedUploadV2Recording {

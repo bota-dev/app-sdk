@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:bota_app_sdk/src/bridge_mapper.dart';
+import 'package:bota_app_sdk/src/errors.dart';
 import 'package:bota_app_sdk/src/generated/bota_api.g.dart';
 import 'package:bota_app_sdk/src/models/device.dart';
+import 'package:bota_app_sdk/src/models/security.dart';
 import 'package:bota_app_sdk/src/models/wifi.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -26,6 +28,31 @@ void main() {
       BridgeMapper.deviceStatus(status).state,
       BotaDeviceState.unknown(10),
     );
+  });
+
+  test('device removal exposes busy on both typed results', () {
+    final rejection = BridgeMapper.deprovisionResult(
+      BotaDeprovisionResultMessage(
+        success: false,
+        error: BotaProvisioningFailureMessage(name: 'deviceBusy'),
+      ),
+    );
+    expect(rejection.success, isFalse);
+    expect(rejection.error, BotaProvisioningFailure.deviceBusy);
+
+    final failure = BridgeMapper.error(
+      BotaErrorMessage(
+        code: BotaErrorCodeMessage(name: 'deviceBusy'),
+        operation: BotaOperationMessage(name: 'factoryReset'),
+        protocolStatus: 5,
+        retryable: false,
+        detail: 'device busy',
+      ),
+    );
+    expect(failure.code, BotaErrorCode.deviceBusy);
+    expect(failure.operation, BotaOperation.factoryReset);
+    expect(failure.protocolStatus, 5);
+    expect(failure.retryable, isFalse);
   });
 
   test('WiFi password rejection is distinct from an invalid grant', () {

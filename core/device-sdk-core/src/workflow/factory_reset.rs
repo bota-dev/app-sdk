@@ -10,14 +10,14 @@ use crate::{
     generated::protocol::{
         CHAR_AUTH_NONCE, CHAR_DEVICE_COMMAND, CHAR_PROVISIONING_RESULT,
         DEVICE_CMD_BLE_FACTORY_RESET, DEVICE_CMD_BLE_FACTORY_RESET_RESULT_ACK,
-        FACTORY_RESET_GRANT_LENGTH, PROVISIONING_SUCCESS, SERVICE_BOTA_AUTH, SERVICE_BOTA_CONTROL,
+        FACTORY_RESET_GRANT_LENGTH, PROVISIONING_BUSY, SERVICE_BOTA_AUTH, SERVICE_BOTA_CONTROL,
         SERVICE_BOTA_PROVISIONING,
     },
     model::{
         DeviceSerialNumber, DurableFactoryResetResult, FactoryResetCommandId, FactoryResetResult,
         HostMaterialId, ProvisioningNonce,
     },
-    protocol::{encode_bounded_payload, parse_factory_reset_result},
+    protocol::{FactoryResetReply, encode_bounded_payload, parse_factory_reset_reply},
     workflow::{WorkflowContext, WorkflowReducer},
 };
 
@@ -298,12 +298,6 @@ impl FactoryResetWorkflow {
         self.grant.clear();
     }
 
-    fn protocol_failure(code: u8) -> DeviceSdkError {
-        DeviceSdkError::new(ErrorCode::ProtocolRejected, Operation::FactoryReset, false)
-            .with_protocol_status(u16::from(code))
-            .with_detail("device rejected authenticated factory reset")
-    }
-
     fn persistence_failure(platform_code: Option<i64>) -> DeviceSdkError {
         DeviceSdkError::new(ErrorCode::PersistenceFailed, Operation::FactoryReset, true)
             .with_detail(format!(
@@ -473,28 +467,24 @@ impl WorkflowReducer for FactoryResetWorkflow {
             ) if Some(request_id) == self.subscription_request_id
                 && characteristic_uuid == CHAR_PROVISIONING_RESULT =>
             {
-                if value.first().copied() != Some(PROVISIONING_SUCCESS) {
-                    let code = value.first().copied().unwrap_or(u8::MAX);
-                    return Ok(self.fail(Self::protocol_failure(code), context));
-                }
-                if value.len() != 3 {
-                    return Ok(self.fail(
-                        DeviceSdkError::new(
-                            ErrorCode::ProtocolRejected,
-                            Operation::FactoryReset,
-                            false,
-                        )
-                        .with_detail(format!(
-                            "factory-reset success must be exactly 3 bytes, received {}",
-                            value.len()
-                        )),
-                        context,
-                    ));
-                }
+                let result = match parse_factory_reset_reply(&value) {
+                    Ok(FactoryResetReply::Success(result)) => result,
+                    Ok(FactoryResetReply::Rejected(status)) => {
+                        let code = if status == PROVISIONING_BUSY {
+                            ErrorCode::DeviceBusy
+                        } else {
+                            ErrorCode::ProtocolRejected
+                        };
+                        let error = DeviceSdkError::new(code, Operation::FactoryReset, false)
+                            .with_protocol_status(u16::from(status))
+                            .with_detail("device rejected authenticated factory reset");
+                        return Ok(self.fail(error, context));
+                    }
+                    Err(error) => return Ok(self.fail(error, context)),
+                };
                 if phase == Phase::WritingOpcode {
                     self.settling_opcode_request_id = self.write_request_id.take();
                 }
-                let result = parse_factory_reset_result(&value)?;
                 match self.mode.clone() {
                     Mode::Start { command_id, .. } => Ok(self
                         .persist_result(DurableFactoryResetResult { command_id, result }, context)),

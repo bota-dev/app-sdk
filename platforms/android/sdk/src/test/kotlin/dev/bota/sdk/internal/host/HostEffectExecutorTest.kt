@@ -147,6 +147,7 @@ class HostEffectExecutorTest {
             BotaErrorCode.UploadOwnershipUnknown to 19uL,
             BotaErrorCode.DownloadFailed to 20uL,
             BotaErrorCode.Internal to 21uL,
+            BotaErrorCode.DeviceBusy to 22uL,
             BotaErrorCode.Unknown(99u) to 21uL,
         )
 

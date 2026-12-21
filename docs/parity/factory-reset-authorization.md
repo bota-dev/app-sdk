@@ -30,10 +30,58 @@ firmware fences the installed binding with its credential-transition nonce and
 requires the signed generation on dispatch. It does not infer a cloud generation
 from an application-supplied numeric field alone.
 
+A Goer reply with status `0x05` during deprovision or factory reset means the
+device was busy. Ordinary token provisioning preserves a nonzero first byte as
+a provisioning rejection. The [firmware contract](../../FIRMWARE_PROTOCOL.md#authenticated-factory-reset)
+describes the older timeout, reset-pending and reset-finalized status allocations.
+The raw reset decoder reads the status and little-endian count fields from the
+first three bytes. It accepts trailing bytes and reports truncation for shorter
+records, including one-byte refusals. Reading a raw count from a refusal does
+not establish that the device deleted any recordings.
+
+The reset workflow accepts exactly three bytes for success. Any nonzero first
+byte rejects the command regardless of the remaining length. The workflow
+reports a non-retryable refusal with the original protocol status and exits
+before application persistence or a device receipt. A malformed reply has no
+protocol status. Remove-only deprovision requires exactly one result byte.
+
+The retired [React Native client at 6cb2bed](https://github.com/bota-dev/react-native-sdk/blob/6cb2bedd58350cf7986b066c293d8a13dc6c0385/src/managers/DeviceManager.ts#L2135-L2143)
+sent a bare `06`. Its [receipt flow](https://github.com/bota-dev/react-native-sdk/blob/6cb2bedd58350cf7986b066c293d8a13dc6c0385/src/managers/DeviceManager.ts#L2208-L2226)
+wrote `0A` and waited for a separate `07` finalization notification. A device
+that omits this later notification cannot confirm finalization to that retired
+client. Goer's initial command replies do not establish whether it emits a
+later `07`. The unified SDK sends the binding generation with `06` and completes
+its local receipt step on a successful `0A` write.
+
 The durable wipe, application result persistence, receipt and exact backend ACK
 ordering remain separate from authorization. Existing receipt recovery never
 resends an authorization or destructive opcode. Cloud recordings and lifetime
 manufacturing identity remain outside the reset deletion boundary.
+
+## Provisioning refusal verification
+
+| Requirement | Implementation and verification |
+|---|---|
+| Remove-only result is exactly one byte | Core fixture and WebAssembly codec tests reject empty and oversized replies. JS, Web and native mappings distinguish busy (`05`) from invalid token (`01`). |
+| Reset refusal uses the first byte at every nonzero length | The Rust reducer and RN runtime tests verify the refusal category, original status, and absence of persistence or a receipt. |
+| Reset success requires `00` and the complete u16LE count | Workflow tests reject malformed success replies. The existing success and recovery cases exercise persistence before the device receipt. |
+| Raw reset records preserve their field-reader contract | JS, C ABI, Android and Apple codec tests read nonzero and extended records as fields. Short records retain the decode truncation error. |
+| Reserved and unconfirmed results stay distinguishable | Goer reserves `06` and `07` for these two command replies. Public Web deprovision codec tests retain their raw values. RN client tests preserve timeout identity. |
+
+The scoped native checks passed for Android SDK (24), React Native Android
+(10), Flutter Android (16), Dart (12), and Swift linked to Rust FFI (33).
+React Native Apple Swift type checking and the two Flutter Apple Pigeon
+mapping checks also passed. Full iOS simulator and Objective-C++ TurboModule
+verification require Xcode. The full Flutter Apple compile encountered an
+existing actor isolation error in the speech adapter. Android API checking
+still reports pre-existing differences for `Paused`, `Ota` and `wifiNoInternet`.
+
+The Demo ran all 28 offline cases against the built React Native `/runtime`
+package, including ordinary token provisioning refusals with statuses
+`05`, `06` and `07`. They covered padded refusals (`01 00 00` and
+`05 00 00`), reserved results, empty and malformed replies, and a successful
+`00 34 12` result with a deletion count of 4,660. Firmware scheduling and
+actual-device delivery require a separate integration run.
 
 ## Verification
 

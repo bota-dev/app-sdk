@@ -563,6 +563,7 @@ fn error_code(value: u64) -> Result<ErrorCode, DeviceSdkError> {
         19 => Ok(ErrorCode::UploadOwnershipUnknown),
         20 => Ok(ErrorCode::DownloadFailed),
         21 => Ok(ErrorCode::Internal),
+        22 => Ok(ErrorCode::DeviceBusy),
         _ => Err(invalid("error code is invalid")),
     }
 }

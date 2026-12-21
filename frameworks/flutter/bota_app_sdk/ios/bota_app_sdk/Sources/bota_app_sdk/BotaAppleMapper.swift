@@ -463,6 +463,7 @@ enum BotaAppleMapper {
     case .storageError: return .init(name: "storageError")
     case .chunkError: return .init(name: "chunkError")
     case .alreadyPaired: return .init(name: "alreadyPaired")
+    case .deviceBusy: return .init(name: "deviceBusy")
     case .unknown: return .init(name: "unknown", rawValue: 0)
     }
   }
@@ -530,6 +531,7 @@ enum BotaAppleMapper {
     case .uploadOwnershipUnknown: return .init(name: "uploadOwnershipUnknown")
     case .downloadFailed: return .init(name: "downloadFailed")
     case .internal: return .init(name: "internal")
+    case .deviceBusy: return .init(name: "deviceBusy")
     case .unknown(let raw): return .init(name: "unknown", rawValue: Int64(raw))
     }
   }

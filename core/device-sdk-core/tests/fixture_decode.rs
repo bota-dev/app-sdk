@@ -76,6 +76,9 @@ fn deprovision_results_preserve_released_meanings_and_unknown_status() {
         (2, false, Some(DeprovisionFailure::StorageError)),
         (3, false, Some(DeprovisionFailure::ChunkError)),
         (4, false, Some(DeprovisionFailure::AlreadyPaired)),
+        (5, false, Some(DeprovisionFailure::Busy)),
+        (6, false, Some(DeprovisionFailure::Unknown(6))),
+        (7, false, Some(DeprovisionFailure::Unknown(7))),
         (0xfe, false, Some(DeprovisionFailure::Unknown(0xfe))),
     ];
 
@@ -87,6 +90,7 @@ fn deprovision_results_preserve_released_meanings_and_unknown_status() {
 
     assert!(parse_deprovision_result(&[]).is_err());
     assert!(parse_deprovision_result(&[0, 0]).is_err());
+    assert!(parse_deprovision_result(&[5, 0]).is_err());
 }
 
 fn decode_fixture(fixture_case: &Value) -> Option<Result<Value, String>> {

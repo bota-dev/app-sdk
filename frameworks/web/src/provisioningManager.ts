@@ -876,6 +876,7 @@ function deprovisionResult(result: {
     || result.error === 'storage_error'
     || result.error === 'chunk_error'
     || result.error === 'already_paired'
+    || result.error === 'device_busy'
     ? result.error
     : 'unknown'
   return {

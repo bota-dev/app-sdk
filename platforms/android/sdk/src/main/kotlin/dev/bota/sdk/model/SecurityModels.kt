@@ -36,6 +36,7 @@ public enum class ProvisioningFailure(public val wireValue: String) {
     ChunkError("chunk_error"),
     AlreadyPaired("already_paired"),
     Unknown("unknown"),
+    DeviceBusy("device_busy"),
 }
 
 public data class DeprovisionResult(

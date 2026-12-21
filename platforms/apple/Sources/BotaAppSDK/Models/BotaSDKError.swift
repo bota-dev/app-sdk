@@ -18,6 +18,7 @@ public enum BotaSDKErrorCode: Equatable, Sendable {
     case timeout
     case cancelled
     case protocolRejected
+    case deviceBusy
     case integrityFailed
     case uploadOwnershipUnknown
     case downloadFailed
@@ -109,6 +110,7 @@ private extension BotaSDKErrorCode {
         case .uploadOwnershipUnknown: (19, "upload_ownership_unknown")
         case .downloadFailed: (20, "download_failed")
         case .internal: (21, "internal")
+        case .deviceBusy: (22, "device_busy")
         case .unknown(let raw): (raw, "unknown")
         }
     }

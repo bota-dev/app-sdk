@@ -1908,8 +1908,14 @@ test('generated provisioning waits for exact application material and subscribes
   await f.adapter.destroy();
 });
 
-for (const encrypted of [false, true]) {
-  test(`public RN runtime ${encrypted ? 'provisions encrypted' : 'rejects plaintext'} credentials through the client bridge`,
+for (const [scenario, encrypted, status] of [
+  ['provisions encrypted credentials', true, 0],
+  ['rejects plaintext credentials', false, 0],
+  ...[5, 6, 7].map(status => [
+    `preserves status 0${status} as an ordinary token provisioning refusal`, true, status,
+  ]),
+]) {
+  test(`public RN runtime ${scenario} through the client bridge`,
     { timeout: 5000 }, async () => {
       const f = fixture();
       f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
@@ -1928,7 +1934,7 @@ for (const encrypted of [false, true]) {
       f.ports.ble.write = async (address, bytes, response, context) => {
         await write(address, bytes, response, context);
         if (address.characteristicUuid === characteristic && bytes[0] + 1 === bytes[1]) {
-          notify(Uint8Array.of(0));
+          notify(Uint8Array.of(status));
         }
       };
       const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
@@ -1937,12 +1943,16 @@ for (const encrypted of [false, true]) {
         await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
         const manager = runtime.client.devices;
         const device = await manager.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
-        if (encrypted) await manager.provisionEnvelope(device, credential.toString('base64url'), 'development');
-        else {
+        if (!encrypted) {
           await assert.rejects(manager.provision(device, credential.toString('ascii'), 'development'), { code: 'INVALID_TOKEN' });
           assert.deepEqual(writesBeyondTimeSync(f), []);
           return;
         }
+        const attempt = manager.provisionEnvelope(device, credential.toString('base64url'), 'development');
+        if (status === 0) await attempt;
+        else await assert.rejects(attempt, {
+          code: 'protocol_rejected', operation: 'provision', protocolStatus: status, retryable: false,
+        });
         const writes = writesBeyondTimeSync(f);
         assert.deepEqual(writes.map(call => call[1].characteristicUuid), [f.metadata.CHAR_API_ENDPOINT, characteristic]);
         assert.deepEqual(writes[0][2], [0]);
@@ -2044,6 +2054,54 @@ test('profile nonce reads stay inside the captured exclusive lease and cancellat
   releaseDrain(); await cancelling; await rejection;
   assert.throws(() => f.adapter.context('v2-operation'), { code: 'stale_material_request' });
   assert.equal(writesBeyondTimeSync(f).length, 0);
+  await f.adapter.destroy();
+});
+
+test('runtime preserves the operation and status of factory-reset refusals without a wipe receipt', async () => {
+  for (const [bytes, code] of [[[5], 'device_busy'], [[5, 9, 8, 7], 'device_busy'], [[1, 9], 'protocol_rejected'],
+    [[1, 0, 0], 'protocol_rejected'], [[0x81, 1, 0], 'protocol_rejected']]) {
+    const f = fixture();
+    f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
+    let notify;
+    const writes = [];
+    f.ports.ble.subscribe = async (_address, callback) => { notify = callback; return { async remove() {} }; };
+    f.ports.ble.write = async (address, value) => {
+      if (address.characteristicUuid === f.metadata.CHAR_TIME_SYNC) return;
+      writes.push([...value]);
+      if (value.length === 5) notify(Uint8Array.from(bytes));
+    };
+    f.adapter.onFactoryResetGrantRequested(request => {
+      const grant = Buffer.alloc(179); grant.writeUInt32BE(request.bindingGeneration);
+      void f.adapter.resolveFactoryResetGrant(request.requestId, grant.toString('base64'));
+    });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+    await assert.rejects(f.adapter.factoryReset(device, 'reset-command', 7, true),
+      { code, operation: 'factory_reset', protocolStatus: bytes[0], retryable: false });
+    assert.deepEqual(writes.map(value => value.length), [179, 5]);
+    assert.equal(f.saved.has(`reset-owner/${device.serialNumber}`), false);
+    await f.adapter.destroy();
+  }
+});
+
+test('generated deprovision returns device_busy while keeping invalid_token distinct', async () => {
+  const f = fixture();
+  let notify;
+  let status = 0x05;
+  f.ports.ble.subscribe = async (_address, callback) => {
+    notify = callback;
+    return { async remove() {} };
+  };
+  f.ports.ble.write = async (address, value) => {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_COMMAND &&
+        value.length === 1 && value[0] === 0x05) notify(Uint8Array.of(status));
+  };
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+  const grant = Buffer.alloc(171).toString('base64');
+  assert.deepEqual(await f.adapter.deprovision(device, grant), { success: false, error: 'device_busy' });
+  status = 0x01;
+  assert.deepEqual(await f.adapter.deprovision(device, grant), { success: false, error: 'invalid_token' });
   await f.adapter.destroy();
 });
 

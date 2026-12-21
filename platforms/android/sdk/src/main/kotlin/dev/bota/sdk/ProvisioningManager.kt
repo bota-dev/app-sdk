@@ -133,7 +133,12 @@ public class ProvisioningManager internal constructor() {
             try {
                 configured.directWrite(device.id, SecureUUIDs.ControlService, SecureUUIDs.DeviceCommand, encoded)
                 return withTimeout(DeprovisionTimeoutMilliseconds) {
-                    deprovisionResult(notifications.first().firstOrNull()?.toUByte())
+                    val packet = notifications.first()
+                    val status = packet.singleOrNull() ?: throw BotaSDKError.Core(
+                        BotaErrorCode.InvalidInput, BotaOperation.Provision, false, null,
+                        "Deprovision result must contain exactly one status byte",
+                    )
+                    deprovisionResult(status.toUByte())
                 }
             } finally {
                 runCatching {
@@ -170,12 +175,13 @@ public class ProvisioningManager internal constructor() {
         const val DeprovisionCommand: UByte = 1u
         const val DeprovisionTimeoutMilliseconds: Long = 30_000
 
-        fun deprovisionResult(status: UByte?): DeprovisionResult = when (status?.toInt()) {
+        fun deprovisionResult(status: UByte): DeprovisionResult = when (status.toInt()) {
             0 -> DeprovisionResult(true)
             1 -> DeprovisionResult(false, ProvisioningFailure.InvalidToken)
             2 -> DeprovisionResult(false, ProvisioningFailure.StorageError)
             3 -> DeprovisionResult(false, ProvisioningFailure.ChunkError)
             4 -> DeprovisionResult(false, ProvisioningFailure.AlreadyPaired)
+            5 -> DeprovisionResult(false, ProvisioningFailure.DeviceBusy)
             else -> DeprovisionResult(false, ProvisioningFailure.Unknown)
         }
     }

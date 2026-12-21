@@ -813,6 +813,7 @@ fn deprovision_to_web(result: DeprovisionResult) -> WebResult {
         Some(DeprovisionFailure::StorageError) => failure_result("storage_error", None),
         Some(DeprovisionFailure::ChunkError) => failure_result("chunk_error", None),
         Some(DeprovisionFailure::AlreadyPaired) => failure_result("already_paired", None),
+        Some(DeprovisionFailure::Busy) => failure_result("device_busy", None),
         Some(DeprovisionFailure::Unknown(value)) => failure_result("unknown", Some(value)),
     }
 }

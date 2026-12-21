@@ -1261,6 +1261,7 @@ enum BotaProtocolConstants {
         switch name {
         case "PROVISIONING_SUCCESS": return 0x00
         case "PROVISIONING_ALREADY_PAIRED": return 0x04
+        case "PROVISIONING_BUSY": return 0x05
         case "DEVICE_CMD_BLE_DEPROVISION": return 0x05
         case "DEVICE_CMD_BLE_FACTORY_RESET": return 0x06
         case "DEVICE_CMD_BLE_FACTORY_RESET_RESULT_ACK": return 0x0A
@@ -1439,6 +1440,7 @@ extension BotaSDKError {
         case 19: return .uploadOwnershipUnknown
         case 20: return .downloadFailed
         case 21: return .internal
+        case 22: return .deviceBusy
         default: return .unknown(raw)
         }
     }

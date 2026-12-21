@@ -10,6 +10,7 @@ export type BotaSDKErrorCode =
   | 'connection_failed'
   | 'identity_mismatch'
   | 'device_disconnected'
+  | 'device_busy'
   | 'protocol_error'
   | 'cancelled'
   | 'internal_error'
@@ -32,6 +33,7 @@ export type BotaOperation =
   | 'read_snapshot'
   | 'provision'
   | 'deprovision'
+  | 'factory_reset'
   | 'settings'
   | 'wifi'
   | 'recording_control'
@@ -53,6 +55,7 @@ const MESSAGES: Record<BotaSDKErrorCode, string> = {
   identity_mismatch: 'The selected device does not match this device record.',
   device_disconnected: 'The device is disconnected.',
   protocol_error: 'The device returned invalid protocol data.',
+  device_busy: 'The device is busy.',
   cancelled: 'The operation was cancelled.',
   internal_error: 'The SDK could not complete the operation.',
   unsupported_capability: 'This browser or device does not support the operation.',
@@ -117,6 +120,7 @@ export type CoreBridgeErrorCode =
   | 'timeout'
   | 'cancelled'
   | 'protocol_rejected'
+  | 'device_busy'
   | 'integrity_failed'
   | 'upload_ownership_unknown'
   | 'download_failed'
@@ -176,6 +180,8 @@ const PRIVATE_CORE_CODES: Record<string, CoreBridgeErrorCode> = {
   timeout: 'timeout',
   Cancelled: 'cancelled',
   cancelled: 'cancelled',
+  DeviceBusy: 'device_busy',
+  device_busy: 'device_busy',
   ProtocolRejected: 'protocol_rejected',
   protocol_rejected: 'protocol_rejected',
   IntegrityFailed: 'integrity_failed',
@@ -270,6 +276,8 @@ const CORE_CODES: Record<string, BotaSDKErrorCode> = {
   truncated_packet: 'protocol_error',
   UnknownPacket: 'protocol_error',
   unknown_packet: 'protocol_error',
+  DeviceBusy: 'device_busy',
+  device_busy: 'device_busy',
   ProtocolRejected: 'protocol_error',
   protocol_rejected: 'protocol_error',
   PayloadTooLarge: 'protocol_error',
@@ -303,6 +311,8 @@ const CORE_OPERATIONS: Record<string, BotaOperation> = {
   update_firmware: 'update_firmware',
   ReadDeviceLogs: 'read_device_logs',
   read_device_logs: 'read_device_logs',
+  FactoryReset: 'factory_reset',
+  factory_reset: 'factory_reset',
   Decode: 'read_snapshot',
   decode: 'read_snapshot',
   Validate: 'unknown',

@@ -1,5 +1,6 @@
 package dev.bota.sdk
 
+import dev.bota.sdk.internal.core.CoreModelMapper
 import dev.bota.sdk.internal.host.PersistedFactoryResetResult
 import dev.bota.sdk.model.DeviceConnectionSettings
 import dev.bota.sdk.model.FactoryResetCompletion
@@ -15,6 +16,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FactoryResetManagerTest {
+    @Test
+    fun rawFactoryResetDecoderPreservesFieldsAndTruncationErrors() {
+        CoreModelMapper().use { mapper ->
+            for (status in listOf(0, 1, 5, 0x81)) {
+                val record = byteArrayOf(status.toByte(), 0x34, 0x12)
+                for (bytes in listOf(record, record + byteArrayOf(9))) {
+                    val fields = mapper.parseFactoryResetResult(bytes)
+                    assertEquals(status.toUByte(), fields.resultCode)
+                    assertEquals(0x1234u.toUShort(), fields.deletedRecordingCount)
+                }
+            }
+            for (bytes in listOf(byteArrayOf(), byteArrayOf(1), byteArrayOf(5, 0))) {
+                val failure = runCatching { mapper.parseFactoryResetResult(bytes) }.exceptionOrNull() as BotaSDKError.Core
+                assertEquals(BotaErrorCode.TruncatedPacket, failure.code)
+                assertEquals(BotaOperation.Decode, failure.operation)
+                assertNull(failure.protocolStatus)
+            }
+        }
+    }
+
     @Test
     fun resetProviderRejectsDeprovisionAndStaleGenerationGrants() = runTest {
         for (grant in listOf(ByteArray(171), byteArrayOf(0, 0, 0, 8) + ByteArray(175))) {

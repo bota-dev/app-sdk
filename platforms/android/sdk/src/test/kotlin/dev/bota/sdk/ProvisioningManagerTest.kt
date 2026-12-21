@@ -243,14 +243,19 @@ class ProvisioningManagerTest {
         val manager = ProvisioningManager()
         fixture.connect()
         manager.attach(fixture.runtime)
-        fixture.notifications[BotaSecureUUIDs.ProvisioningResult] = listOf(byteArrayOf(1))
-
-        val result = manager.deprovision(
-            fixture.device,
-            Base64.getEncoder().encodeToString(byteArrayOf(4, 5, 6)),
-        )
-
-        assertEquals(DeprovisionResult(false, ProvisioningFailure.InvalidToken), result)
+        val grant = Base64.getEncoder().encodeToString(byteArrayOf(4, 5, 6))
+        for ((status, failure) in listOf(
+            1 to ProvisioningFailure.InvalidToken, 5 to ProvisioningFailure.DeviceBusy,
+            6 to ProvisioningFailure.Unknown, 7 to ProvisioningFailure.Unknown,
+        )) {
+            fixture.notifications[BotaSecureUUIDs.ProvisioningResult] = listOf(byteArrayOf(status.toByte()))
+            assertEquals(DeprovisionResult(false, failure), manager.deprovision(fixture.device, grant))
+        }
+        for (packet in listOf(byteArrayOf(), byteArrayOf(0, 0), byteArrayOf(5, 0))) {
+            fixture.notifications[BotaSecureUUIDs.ProvisioningResult] = listOf(packet)
+            val failure = runCatching { manager.deprovision(fixture.device, grant) }.exceptionOrNull()
+            assertEquals(BotaErrorCode.InvalidInput, (failure as? BotaSDKError.Core)?.code)
+        }
         manager.detach()
     }
 

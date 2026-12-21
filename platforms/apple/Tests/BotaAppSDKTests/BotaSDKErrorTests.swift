@@ -22,12 +22,30 @@ final class BotaSDKErrorTests: XCTestCase {
     }
 
     func testAllCoreErrorCodesRetainTheirNumericIdentity() {
-        for raw: UInt32 in 1...21 {
+        for raw: UInt32 in 1...22 {
             let failure = BotaSDKError(
                 code: BotaSDKError.code(raw), operation: .connect, retryable: false,
                 detail: "connection failed"
             )
             XCTAssertEqual((failure as NSError).code, Int(raw))
+        }
+    }
+
+    func testRawFactoryResetDecoderPreservesFieldsAndTruncationErrors() throws {
+        let mapper = try CoreModelMapper()
+        for status: UInt8 in [0, 1, 5, 0x81] {
+            for bytes in [Data([status, 0x34, 0x12]), Data([status, 0x34, 0x12, 9])] {
+                let fields = try mapper.parseFactoryResetResult(bytes)
+                XCTAssertEqual(fields.resultCode, status)
+                XCTAssertEqual(fields.deletedRecordingCount, 0x1234)
+            }
+        }
+        for bytes in [Data(), Data([1]), Data([5, 0])] {
+            XCTAssertThrowsError(try mapper.parseFactoryResetResult(bytes)) { error in
+                XCTAssertEqual((error as? BotaSDKError)?.code, .truncatedPacket)
+                XCTAssertEqual((error as? BotaSDKError)?.operation, .decode)
+                XCTAssertNil((error as NSError).userInfo["protocolStatus"])
+            }
         }
     }
 

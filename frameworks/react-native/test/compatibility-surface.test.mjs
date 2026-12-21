@@ -87,9 +87,12 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['bindingGeneration', 'number | undefined'],
     ...['keyBase64', 'requestId', 'authNonce', 'serialNumber'].map(name => [name, 'string | undefined']),
   ].map(([name, type]) => ({ name, type, optional: true, readonly: false, declarationKinds: ['PropertySignature'] }));
-  // Preserve the frozen union and add the allocated pause and OTA modes.
+  // Enumerate the new firmware states and the allocated provisioning refusal.
   const expected = structuredClone(baseline.surface);
   expected.exports.find(entry => entry.name === 'DeviceState').declaredType += ' | "paused" | "ota"';
+  const provisioningError = expected.exports.find(entry => entry.name === 'ProvisioningResult')
+    .members.find(member => member.name === 'error');
+  provisioningError.type = provisioningError.type.replace('"unknown"', '"device_busy" | "unknown"');
   const wifiError = expected.exports.find(entry => entry.name === 'WiFiConfigResult')
     .members.find(member => member.name === 'error');
   wifiError.type = wifiError.type.replace(' | undefined', ' | "auth_failed" | undefined');
