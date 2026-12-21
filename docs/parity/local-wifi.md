@@ -88,10 +88,10 @@ is a source candidate. Keep these checks together for rollout.
   capability for marked entries. A missing capability keeps the recording
   eligible for BLE. Ordinary local transfers skip the extra read and marker
   wait. BLE keeps its original audio-first receive order.
-- API: enable both `LOCAL_WIFI_UPLOAD_ENABLED` and `LOCAL_WIFI_MARKERS_ENABLED`
-  for admission. The latter defaults off. Send `markers_required: true` only
-  for marked local destinations on create/recovery and require it echoed in
-  local session status. Reject an ordinary response before installation.
+- The API accepts marked transfers by default wherever local Wi-Fi uploads
+  are enabled. Send `markers_required: true` only when creating or recovering
+  a marked local session. Require the same field in local session status
+  before installing the authorization.
 - SDK and firmware: replay and persist the full marker set before hotspot
   activation. Missing pages, corrupt bytes, queue overflow or failed durable
   storage must block download and confirmation. Recheck owner identity on retry.
@@ -101,10 +101,11 @@ is a source candidate. Keep these checks together for rollout.
   terminal after CONFIRM before removing local evidence. A marked local owner interrupted after manifest acceptance can
   replay the batch before polling for publication. Skip the audio PUT and
   manifest on this retry. A pending result retains the recording.
-- Joint acceptance pending: confirm the characteristic allocation, install a
-  compatible firmware and SDK build, and enable the test backend. Verify BLE
-  and ordinary local transfers on old and new devices, then marked local
-  transfers with interruption before OPEN, during Range and after publication.
+- For joint acceptance, confirm the characteristic allocation and install
+  compatible firmware and SDK builds. Check that the test API and worker
+  support marked transfers. Verify BLE and ordinary local transfers on old and
+  new devices, then interrupt marked local transfers before OPEN, during Range
+  and after publication.
   Verify both the App timeline and device retention with either receipt missing,
   then verify cleanup only after paired validation and CONFIRM.
 
