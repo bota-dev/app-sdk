@@ -366,6 +366,7 @@ abstract final class BridgeMapper {
     'grantExpired' => BotaWifiConfigResult.grantExpired,
     'decryptionError' => BotaWifiConfigResult.decryptionError,
     'storageError' => BotaWifiConfigResult.storageError,
+    'authFailed' => BotaWifiConfigResult.authFailed,
     _ => BotaWifiConfigResult.unknown(_rawValue(result.name, result.rawValue)),
   };
 

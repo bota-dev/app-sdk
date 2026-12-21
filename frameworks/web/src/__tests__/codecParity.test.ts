@@ -264,6 +264,7 @@ test('WiFi codecs match committed fixture packets and reject malformed input', a
   const disconnect = await fixture('provisioning.json', 'wifi-disconnect-packet')
   const scan = await fixture('provisioning.json', 'wifi-scan-command')
   const config = await fixture('provisioning.json', 'wifi-config-expired')
+  const authFailed = await fixture('provisioning.json', 'wifi-config-auth-failed')
   const status = await fixture('provisioning.json', 'wifi-status-connected')
   const pending = await fixture('provisioning.json', 'wifi-scan-scanning')
   const done = await fixture('provisioning.json', 'wifi-scan-done')
@@ -292,6 +293,10 @@ test('WiFi codecs match committed fixture packets and reject malformed input', a
   assert.deepEqual(
     bridge.decodeWiFiConfigResult(hex(fixtureHex(config, 'inputHex'))),
     config.expected,
+  )
+  assert.deepEqual(
+    bridge.decodeWiFiConfigResult(hex(fixtureHex(authFailed, 'inputHex'))),
+    authFailed.expected,
   )
   assertCoreBridgeError(
     () => bridge.decodeWiFiConfigResult(new Uint8Array()),

@@ -28,6 +28,7 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   // Keep the historical source inventory immutable; enumerate the current
   // facade's supported additions separately.
   const additions = structuredClone(maintenance.additions);
+  additions.exports.push(...JSON.parse(readFileSync(resolve(packageRoot, 'test/fixtures/saved-wifi-api.json'), 'utf8')));
   const faultReasons = additions.exports.find(entry => entry.name === 'DeviceDiagnosticReasonCode');
   for (const reason of [
     'storage_read_failed', 'storage_write_failed', 'radio_init_failed',
@@ -42,6 +43,9 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['onAutoReconnectStateChanged', '(listener: (serialNumber: string, state: AutoReconnectState) => void) => { remove: () => void; }'],
     ['readWiFiProvisioningVersion', '(deviceId: string) => Promise<2 | 3>'],
     ['configureSecureWiFi', '(deviceId: string, credentials: WiFiCredentials, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],
+    ['readSavedWiFiCapabilities', '(deviceId: string) => Promise<SavedWiFiCapabilities>'],
+    ['listSavedWiFi', '(deviceId: string, grant: SavedWiFiGrant) => Promise<SavedWiFiResult>'],
+    ['forgetWiFi', '(deviceId: string, target: SavedWiFiTarget, grant: SavedWiFiGrant) => Promise<SavedWiFiResult>'],
     ['connectSavedWiFi', '(deviceId: string, ssid: string, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],
     ['provisionEnvelope', '(device: ConnectedDevice, credentialEnvelope: string, environment?: Environment, options?: ProvisionOptions) => Promise<void>'],
     ['relayCloudCommand', '(device: ConnectedDevice, fetchEnvelope: (nonce: string, signal: AbortSignal) => Promise<CloudCommandEnvelope>, signal?: AbortSignal) => Promise<void>'],
@@ -89,6 +93,9 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
   const provisioningError = expected.exports.find(entry => entry.name === 'ProvisioningResult')
     .members.find(member => member.name === 'error');
   provisioningError.type = provisioningError.type.replace('"unknown"', '"device_busy" | "unknown"');
+  const wifiError = expected.exports.find(entry => entry.name === 'WiFiConfigResult')
+    .members.find(member => member.name === 'error');
+  wifiError.type = wifiError.type.replace(' | undefined', ' | "auth_failed" | undefined');
   assert.deepEqual(validateCompatibleReactNativeSurface({
     frozen: expected,
     surface: extractReactNativeApi(packageRoot),

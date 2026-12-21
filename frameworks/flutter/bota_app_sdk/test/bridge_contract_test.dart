@@ -5,6 +5,7 @@ import 'package:bota_app_sdk/src/errors.dart';
 import 'package:bota_app_sdk/src/generated/bota_api.g.dart';
 import 'package:bota_app_sdk/src/models/device.dart';
 import 'package:bota_app_sdk/src/models/security.dart';
+import 'package:bota_app_sdk/src/models/wifi.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/in_memory_bota_host_api.dart';
@@ -52,6 +53,21 @@ void main() {
     expect(failure.operation, BotaOperation.factoryReset);
     expect(failure.protocolStatus, 5);
     expect(failure.retryable, isFalse);
+  });
+
+  test('WiFi password rejection is distinct from an invalid grant', () {
+    expect(
+      BridgeMapper.wifiConfigResult(
+        BotaWifiConfigResultMessage(name: 'authFailed'),
+      ),
+      BotaWifiConfigResult.authFailed,
+    );
+    expect(
+      BridgeMapper.wifiConfigResult(
+        BotaWifiConfigResultMessage(name: 'invalidGrant'),
+      ),
+      BotaWifiConfigResult.invalidGrant,
+    );
   });
 
   test('every public operation has one asynchronous host route', () {

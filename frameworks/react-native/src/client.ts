@@ -69,6 +69,7 @@ import type {
   ReconnectOptions,
   ScanOptions,
   LteStatus,
+  SavedWiFiCapabilities, SavedWiFiTarget, SavedWiFiResult, SavedWiFiGrant,
   WiFiConfigGrant,
   WiFiConfigResult,
   WiFiCredentials,
@@ -368,6 +369,9 @@ export type BotaDeviceSDKLogClient = {
 
 export type BotaDeviceSDKWiFiClient = {
   readProvisioningVersion(device: ConnectedDevice): Promise<2 | 3>;
+  readSavedWiFiCapabilities(device: ConnectedDevice): Promise<SavedWiFiCapabilities>;
+  listSavedWiFi(device: ConnectedDevice, grant: SavedWiFiGrant): Promise<SavedWiFiResult>;
+  forgetWiFi(device: ConnectedDevice, target: SavedWiFiTarget, grant: SavedWiFiGrant): Promise<SavedWiFiResult>;
   connectSaved(device: ConnectedDevice, ssid: string, grant: WiFiConfigGrant): Promise<WiFiConfigResult>;
   configure(
     device: ConnectedDevice,
@@ -800,6 +804,7 @@ const mapWiFiConfigResult = (
     case 'grant_expired':
     case 'decryption_error':
     case 'storage_error':
+    case 'auth_failed':
       return { success: false, error: result.error };
     default:
       return { success: false, error: 'unknown' };
@@ -1691,6 +1696,15 @@ export const createBotaDeviceSDK = (
       );
     },
 
+    async readSavedWiFiCapabilities(device) {
+      return requireNativeModule('readSavedWiFiCapabilities').readSavedWiFiCapabilities(toNativeConnectedDevice(device));
+    },
+    async listSavedWiFi(device, grant) {
+      return requireNativeModule('listSavedWiFi').listSavedWiFi(toNativeConnectedDevice(device), JSON.stringify(grant));
+    },
+    async forgetWiFi(device, target, grant) {
+      return requireNativeModule('forgetWiFi').forgetWiFi(toNativeConnectedDevice(device), { ...target }, JSON.stringify(grant));
+    },
     async connectSaved(device, ssid, grant) {
       return mapWiFiConfigResult(await requireNativeModule('connectSavedWiFi').connectSavedWiFi(
         toNativeConnectedDevice(device), ssid, JSON.stringify(grant)

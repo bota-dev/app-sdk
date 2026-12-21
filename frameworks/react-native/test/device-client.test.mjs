@@ -1376,6 +1376,18 @@ test('secure-only adapter receives complete authority and supports authorized di
   assert.deepEqual(fixture.calls[1].slice(1,3),['','']);
 });
 
+test('WiFi joins and saved reconnects distinguish password rejection from grant failures', async () => {
+  const fixture = nativeFixture();
+  const grant = { grantBlob: 'sealed', expiresAt: new Date('2099-01-01T00:00:00Z') };
+  const client = createBotaDeviceSDK(fixture.module);
+  for (const error of ['auth_failed', 'invalid_grant', 'grant_expired', 'decryption_error', 'storage_error', 'future']) {
+    const result = { success: false, error: error === 'future' ? 'unknown' : error };
+    fixture.module.configureSecureWiFi = fixture.module.connectSavedWiFi = async () => ({ success: false, error });
+    assert.deepEqual(await client.wifi.configure(connected, { ssid: 'Bota', password: 'test-only' }, grant), result);
+    assert.deepEqual(await client.wifi.connectSaved(connected, 'Bota', grant), result);
+  }
+});
+
 test('WiFi status and scan preserve unknown fallback and own status teardown', async () => {
   const fixture = nativeFixture();
   const client = createBotaDeviceSDK(fixture.module);

@@ -206,6 +206,7 @@ enum BotaAppleMapper {
     case .grantExpired: return .init(name: "grantExpired")
     case .decryptionError: return .init(name: "decryptionError")
     case .storageError: return .init(name: "storageError")
+    case .authFailed: return .init(name: "authFailed")
     case .unknown(let raw): return .init(name: "unknown", rawValue: Int64(raw))
     }
   }

@@ -272,6 +272,23 @@ delivery format; v2 retains its signed token-envelope prerequisite.
 The shared legacy plaintext credential encoder is disabled. Disconnect also
 requires fresh signed authority; there is no plaintext fallback. Success
 acknowledges encrypted persistence and connection scheduling, not DHCP.
+
+The authenticated set and disconnect results contain one encrypted status byte.
+Both a new join and a switch to a saved network can report a rejected password.
+
+| Byte | Constant | Meaning |
+| --- | --- | --- |
+| `0x00` | `WIFI_CONFIG_SUCCESS` | Request accepted |
+| `0x01` | `WIFI_CONFIG_INVALID_GRANT` | Invalid grant or other connection failure |
+| `0x02` | `WIFI_CONFIG_GRANT_EXPIRED` | Grant expired |
+| `0x03` | `WIFI_CONFIG_DECRYPTION_ERROR` | Credential decryption failed |
+| `0x04` | `WIFI_CONFIG_STORAGE_ERROR` | Storage error or unavailable saved profile |
+| `0x05` | `WIFI_CONFIG_AUTH_FAILED` | Incorrect WiFi password (`auth_failed`) |
+
+Use `0x05` as the single result for a rejected password. The SDK closes the
+request after the first authenticated result. A later error cannot replace an
+earlier success. A retry with a new password requires a fresh `set` grant.
+
 Scan starts with `01` on `0006/0004`. Ordinary connection status values remain
 0 idle, 1 connecting, 2 connected, 3 failed and 4 disconnected.
 
@@ -338,6 +355,23 @@ Run these acceptance checks with matching firmware, SDK and App builds.
   failure and explicit credential entry. Check that a new secured network, an
   open network and a device with the saved bit clear still follow their usual
   join flows.
+
+### Saved profile management (proposed)
+
+The [wire contract and test cases](protocol/wifi-config-v2.md#saved-profile-management-proposal-v1)
+extend the existing service without changing the v2/v3 capability bytes.
+Serialize the `02 01` probe with scans on `0006/0004`. A `04 01 03` response
+advertises signed actions `0x04 list_saved` and `0x03 forget`. Return a
+complete authenticated list, including offline networks. Delete only the
+confirmed personal entry from the latest snapshot. All other profiles survive.
+Management errors `0x06`, `0x07` and `0x08` respectively indicate a stale
+selection, a protected profile and a busy device.
+
+- [ ] Check old-peer scanning and read-only listing with no delete command.
+- [ ] Test fragmented and empty lists, duplicate names and expired references.
+- [ ] Forget an offline profile and verify that the active connection survives.
+- [ ] Forget the active profile, verify the separate radio status and reboot
+  to verify durable removal. Drop the receipt and check that no delete repeats.
 
 ## Device Status
 

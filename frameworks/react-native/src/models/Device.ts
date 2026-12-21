@@ -500,7 +500,7 @@ export interface WiFiConfigResult {
   /** Whether configuration was successful */
   success: boolean;
   /** Error code if failed */
-  error?: 'invalid_grant' | 'grant_expired' | 'decryption_error' | 'storage_error' | 'unknown';
+  error?: 'invalid_grant' | 'grant_expired' | 'decryption_error' | 'storage_error' | 'auth_failed' | 'unknown';
 }
 
 /**
@@ -546,3 +546,16 @@ export interface DeviceWiFiScanResult {
   /** SSID of the currently connected network, if any */
   currentSsid: string | null;
 }
+
+/** Personal WiFi management is opt-in for each physical BLE connection. */
+export type SavedWiFiCapabilities = { list: boolean; forget: boolean; maxForgetSsidBytes: number };
+export type SavedWiFiGrant = Omit<WiFiConfigGrant, 'action'> & { action: 'list_saved' | 'forget' };
+export type SavedWiFiTarget = { snapshotId: string; ref: number; ssid: string };
+export type SavedWiFiResult = {
+  success: boolean;
+  error?: WiFiConfigResult['error'] | 'stale_profile' | 'not_allowed' | 'busy';
+  list?: {
+    snapshotId: string;
+    networks: Array<{ ref: number; ssid: string; source: 'personal' | 'managed'; isCurrent: boolean; canForget: boolean }>;
+  };
+};

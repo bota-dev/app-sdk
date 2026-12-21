@@ -26,6 +26,7 @@ pub enum WiFiConfigResult {
     GrantExpired,
     DecryptionError,
     StorageError,
+    AuthFailed,
     Unknown(u8),
 }
 
@@ -101,6 +102,7 @@ impl WiFiConfigResult {
             Self::GrantExpired => protocol::WIFI_CONFIG_GRANT_EXPIRED,
             Self::DecryptionError => protocol::WIFI_CONFIG_DECRYPTION_ERROR,
             Self::StorageError => protocol::WIFI_CONFIG_STORAGE_ERROR,
+            Self::AuthFailed => protocol::WIFI_CONFIG_AUTH_FAILED,
             Self::Unknown(value) => value,
         }
     }
@@ -133,6 +135,7 @@ pub fn parse_wifi_config_result(bytes: &[u8]) -> Result<WiFiConfigResult, Device
         protocol::WIFI_CONFIG_GRANT_EXPIRED => WiFiConfigResult::GrantExpired,
         protocol::WIFI_CONFIG_DECRYPTION_ERROR => WiFiConfigResult::DecryptionError,
         protocol::WIFI_CONFIG_STORAGE_ERROR => WiFiConfigResult::StorageError,
+        protocol::WIFI_CONFIG_AUTH_FAILED => WiFiConfigResult::AuthFailed,
         value => WiFiConfigResult::Unknown(value),
     })
 }

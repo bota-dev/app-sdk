@@ -71,9 +71,10 @@ proxy. The backend locks the current EndUser and device, checks project,
 binding generation, reset state and enrolled device public key. Partner
 requests require a secret/restricted key with `devices:write` and explicit
 `end_user_id`. Dashboard requests additionally require organization membership
-and `config.manage`. Request fields are `action` (`set` or `disconnect`),
+and `config.manage`. Request fields are `action` (`set`, `disconnect`, or a negotiated
+[saved profile action](#saved-profile-management-proposal-v1)),
 `auth_nonce` (32 lowercase hex digits) and positive `binding_generation`.
-SSID and password never enter this API.
+SSID, password, profile references and snapshots never enter this API.
 
 The no-store response is `format: bota-wifi-config-v2`, `envelope_base64`,
 `key_base64` (random 32-byte operation key), decimal-u64 `request_id`, echoed
@@ -98,7 +99,7 @@ the backend signer and validates the installed device identity.
 | 0 | ASCII `BOTAWFP2` (8 bytes) |
 | 8 | Big-endian u16 suite IDs `0010 0001 0003` |
 | 14 | Environment: 0 dev, 1 production, 2 gamma |
-| 15 | Action: 1 set/replace, 2 disconnect |
+| 15 | Action byte. 1 set/replace, 2 disconnect, 3 forget, 4 list_saved. The last two require the extension. |
 | 16 | First 4 bytes of SHA256(raw 64-byte signer public key) |
 | 20 | SHA256(raw 64-byte enrolled device public key) |
 
@@ -147,22 +148,29 @@ Lengths are UTF-8 byte lengths, maximum 32/64, no NUL. Set requires a nonempty
 SSID; disconnect requires both lengths zero. Frames are 30..126 bytes and must
 fit one ATT write. For v2 and v3, use the smaller of the negotiated MTU minus 3
 and the 512-byte GATT attribute limit. Each grant fragment includes its six-byte
-header within that limit. The grant alone is fragmented. Insufficient
+header within that limit. Among writes, only the grant is fragmented. Insufficient
 MTU fails before any write. Plaintext legacy packets and the old single-byte
 disconnect command are rejected.
 
-Subscribe before grant writes. A result is exactly 29 bytes, with one encrypted
-status byte: 0 success, 1 invalid grant, 2 expired, 3 decrypt error, 4 storage
-error. Authentication failures may instead produce an ATT error or timeout;
-they never produce an unauthenticated success. Ordinary WiFi status packets
+Subscribe before grant writes. A set or disconnect result is exactly 29 bytes, with one encrypted
+[configuration status byte](../FIRMWARE_PROTOCOL.md#provisioning-wifi-and-device-settings).
+Both v2 and v3 use 0 for success, 1 for an invalid grant or other connection
+failure, 2 for expiry, 3 for decryption failure, 4 for storage failure and 5
+for an incorrect WiFi password (`auth_failed`). This applies to supplied
+credentials and saved profiles whose password has changed. Older firmware
+may return 1 in either case. Only an authenticated 5 identifies a bad password.
+
+A failed integrity check, ATT error or timeout does not identify a password
+problem. The secure decoder rejects unsupported status bytes and consumes
+each session once. Send a single result per request. Ordinary WiFi status packets
 (including SSID-bearing status) are not configuration receipts. A result from
 another request/action, a reflected credential or a duplicate fails validation.
 
 When supplying new credentials, set success means encrypted A/B journal commit
 and readback verification, then radio connection scheduling. DHCP/association
 success is reported separately.
-Disconnect stops the connection and preserves encrypted profiles; this profile
-does not implement forget/delete. Firmware enables protected personal storage
+Disconnect stops the connection and preserves encrypted profiles.
+Only the separately negotiated forget operation removes a profile. Firmware enables protected personal storage
 independently of enterprise managed WiFi. It disables vendor plaintext saves,
 raw PMK caching and credential logs. Legacy profile migration deletes a source
 only after encrypted commit; failure prevents using that source. Factory reset
@@ -184,9 +192,83 @@ eligible profiles and use the saved security mode and credentials. If the SSID
 matches no eligible profile or matches several, return the authenticated storage
 error (4) before scheduling a connection.
 Preserve the credential store on both success and failure. Never try an open
-connection as a fallback. Return success only after scheduling the connection,
-then report its outcome on the ordinary status characteristic. The device never
+connection as a fallback. If the access point rejects the saved password,
+return `0x05` and let the user provide replacement credentials under a fresh
+grant. A successful request still requires a separate connected status for
+the selected SSID before the App can confirm the switch. The device never
 returns a password to the SDK. The backend receives the existing grant request.
+
+## Saved profile management (proposal v1)
+
+Pending target firmware review. Reuse the v2/v3 grant and AEAD rules above.
+Preserve the exact eight-byte provisioning capabilities on `0006/0001`.
+On the encrypted link subscribe to `0006/0004` and serialize the probe with
+scans. Write `02 01` and look for `04 01 flags` on the same characteristic.
+Bit 0 allows listing and bit 1 allows forgetting a listed profile. A full
+response is `04 01 03`. Absence, unknown versions or missing bit 0 disable
+management. A scan's saved flag conveys no deletion permission. Probe again
+on each new connection. The probe never returns profile data.
+
+Use a fresh nonce and grant for each list, forget and refresh. Subscribe to
+`0006/0003` before grant writes. Send each encrypted kind-1 request on
+`0006/0002` in one write. Match the kind-2 reply to the request ID and signed
+action. The limit per GATT value is `min(ATT_MTU - 3, 512)` bytes. The
+following layouts show plaintext before authenticated encryption. Integers
+are one byte unless explicitly sized.
+
+| Action | Request | Successful result |
+| --- | --- | --- |
+| `04 list_saved` | `01 00` | `00 01 snapshot_id:u64LE count entry[count]` |
+| `03 forget` | `01 snapshot_id:u64LE ref ssid_len ssid` | `00` |
+
+A list includes hidden and out-of-range personal profiles for this binding.
+A snapshot is nonzero, unique within a connection, and bound to that link,
+binding generation and profile revision. A new list, profile change, reboot,
+rebind or disconnect invalidates it. The SDK represents the ID as a decimal
+string. Count is 0..64. Return storage error on overflow without truncation.
+
+Each entry is `ref source flags ssid_len ssid`. References are unique and
+nonzero within the snapshot. Source 1 is personal. Return source 2 (managed)
+only if policy allows read-only display. Bit 0 identifies the single profile
+in use, if any. Bit 1 permits forgetting a personal profile. Clear all other
+bits. Preserve the exact 1..32 UTF-8 bytes of each SSID, including spaces.
+Reject NUL. Keep duplicate names distinct. Never return credentials or hashes.
+
+A list request is 30 bytes on the wire. Seal the **entire** list result once
+(39..2343 bytes including header and tag). Send it directly if it fits.
+Otherwise split that sealed frame into notifications of the following form.
+
+```text
+B2 03 04 00 | request_id:u64LE | offset:u16LE | total:u16LE | chunk
+```
+
+Each nonempty chunk starts at the next byte offset from zero. Include the
+16-byte fragment header in the GATT limit. Check request, total and bounds
+before buffering. Authenticate and parse only the complete result. Drop the
+whole response on gaps, duplicate fragments, timeout or validation failure.
+Never show a failed read as an empty list.
+
+Validate the forget frame size (39 + SSID byte length) before requesting
+authority. A 32-byte name requires ATT MTU 74. Require explicit confirmation,
+including disconnection for the active profile. Under the storage lock verify
+snapshot, ref, exact SSID, revision, current selection and permissions again.
+Reject changed selections, protected entries, wildcards and bulk requests.
+Refuse busy targets before changing storage. Block new reconnects, atomically
+commit and read back the protected deletion, then clear that profile's cached
+credentials and queued reconnects. Schedule disconnection only for the actual
+active target. Preserve other connections and managed profiles.
+
+The forget result and all management failures carry one encrypted status byte
+(29 bytes on the wire). Retain errors 1..4. Reserve 5 for joins. Management
+adds 6 `stale_profile`, 7 `not_allowed` and 8 `busy`. Success requires a
+durable deletion and acceptance of any necessary disconnect request. Observe
+actual connection state separately. After a lost receipt, re-list with a new
+grant and require another selection and confirmation before any further delete.
+
+The [synthetic v2/v3 cases](wifi-saved.vector.json) include a signer public
+key and reference a test recipient for each version. They list connected Home
+and offline Office, forget only Office, then return Home on a fresh snapshot.
+Use the fixture clock and test keys only in isolated tests.
 
 ## Verification and rollout
 

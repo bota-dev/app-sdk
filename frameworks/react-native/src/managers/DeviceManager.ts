@@ -38,6 +38,7 @@ import type {
   DiscoveredDevice,
   ReconnectOptions,
   ScanOptions,
+  SavedWiFiCapabilities, SavedWiFiTarget, SavedWiFiResult, SavedWiFiGrant,
   WiFiConfigGrant,
   WiFiConfigResult,
   WiFiCredentials,
@@ -803,6 +804,18 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   ): Promise<void> {
     this.requireConnected(device.id);
     await this.client.provisioning.writeConnectionSettings(device, settings);
+  }
+
+  async readSavedWiFiCapabilities(deviceId: string): Promise<SavedWiFiCapabilities> {
+    return this.client.wifi.readSavedWiFiCapabilities(this.requireConnected(deviceId));
+  }
+
+  async listSavedWiFi(deviceId: string, grant: SavedWiFiGrant): Promise<SavedWiFiResult> {
+    return this.client.wifi.listSavedWiFi(this.requireConnected(deviceId), grant);
+  }
+
+  async forgetWiFi(deviceId: string, target: SavedWiFiTarget, grant: SavedWiFiGrant): Promise<SavedWiFiResult> {
+    return this.client.wifi.forgetWiFi(this.requireConnected(deviceId), target, grant);
   }
 
   async readWiFiProvisioningVersion(deviceId: string): Promise<2 | 3> {

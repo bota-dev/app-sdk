@@ -178,6 +178,7 @@ export type WiFiConfigResult =
         | 'grant_expired'
         | 'decryption_error'
         | 'storage_error'
+        | 'auth_failed'
         | 'unknown'
       errorRaw?: number
     }

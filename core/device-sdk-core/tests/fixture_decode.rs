@@ -44,7 +44,7 @@ fn decode_fixtures_match_react_native_compatibility_values() {
             }
         }
     }
-    assert_eq!(matched, 41);
+    assert_eq!(matched, 42);
 }
 
 #[test]
@@ -387,6 +387,23 @@ fn settings_json(parsed: ParsedConnectionSettings) -> Value {
     Value::Object(value)
 }
 
+#[test]
+fn wifi_config_results_preserve_wire_codes() {
+    for (code, expected) in [
+        (0, WiFiConfigResult::Success),
+        (1, WiFiConfigResult::InvalidGrant),
+        (2, WiFiConfigResult::GrantExpired),
+        (3, WiFiConfigResult::DecryptionError),
+        (4, WiFiConfigResult::StorageError),
+        (5, WiFiConfigResult::AuthFailed),
+        (6, WiFiConfigResult::Unknown(6)),
+        (255, WiFiConfigResult::Unknown(255)),
+    ] {
+        assert_eq!(parse_wifi_config_result(&[code]).unwrap(), expected);
+        assert_eq!(expected.to_wire(), code);
+    }
+}
+
 fn wifi_config_json(result: WiFiConfigResult) -> Value {
     match result {
         WiFiConfigResult::Success => json!({ "success": true }),
@@ -396,6 +413,7 @@ fn wifi_config_json(result: WiFiConfigResult) -> Value {
             json!({ "success": false, "error": "decryption_error" })
         }
         WiFiConfigResult::StorageError => json!({ "success": false, "error": "storage_error" }),
+        WiFiConfigResult::AuthFailed => json!({ "success": false, "error": "auth_failed" }),
         WiFiConfigResult::Unknown(_) => json!({ "success": false, "error": "unknown" }),
     }
 }

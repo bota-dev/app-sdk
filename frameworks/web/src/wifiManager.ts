@@ -604,6 +604,7 @@ function publicConfigResult(result: CoreOperationResult): WiFiConfigResult {
     || result.error === 'grant_expired'
     || result.error === 'decryption_error'
     || result.error === 'storage_error'
+    || result.error === 'auth_failed'
     ? result.error
     : 'unknown'
   return {
