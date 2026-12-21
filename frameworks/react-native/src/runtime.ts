@@ -60,7 +60,7 @@ export type { BotaJsHostPorts, JsBlePort, JsFilePort, JsHostContext, JsPersisten
   JsNetworkPort, JsLifecyclePort, OpaqueHostHandle } from './jsHost/contracts';
 
 export { BOTA_RUNTIME_API_VERSION, BotaRuntimeCompatibilityError } from './runtimeAdapter';
-export { MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
+export { LOCAL_WIFI_MARKERS_VERSION, MANAGED_CAPTURE_RECOVERY_VERSION } from './encryptedUploadV2Backend';
 export type { EncryptedUploadV2RecoveryState, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 export type { BotaDeviceAdapter, BotaNativeOperation, BotaUploadBackendAdapter } from './runtimeAdapter';
 export type { BotaReconnectPolicy } from './reconnectPolicy';
@@ -113,7 +113,7 @@ export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
   /** Check recovery and hotspot profiles before BLE. Does not request OS permissions or a grant. */
-  supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal): Promise<boolean>;
+  supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal, markersRequired?: boolean): Promise<boolean>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readEncryptedUploadV2AuthNonce(operationId: string): Promise<string>;
   registerEncryptedUploadV2Material(operationId: string, material: JsEncryptedUploadV2Material): string;

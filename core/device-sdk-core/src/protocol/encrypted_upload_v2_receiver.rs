@@ -255,6 +255,127 @@ impl MarkerSlot {
     }
 }
 
+/// Complete opaque document handed to the file sink. No progress is durable until saved.
+#[derive(Serialize)]
+pub struct PendingMarkerDocument {
+    pub document_index: u32,
+    pub document_count: u32,
+    pub document_sha256: [u8; 32],
+    pub document: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct MarkerBatchReceiver {
+    marker_count: Option<u32>,
+    marker_documents_persisted: u32,
+    marker_slot: Option<MarkerSlot>,
+    marker_documents_hash: Sha256,
+    marker_context_digest: Option<[u8; 32]>,
+}
+
+impl MarkerBatchReceiver {
+    pub(crate) fn for_authorization(context_digest: [u8; 32]) -> Self {
+        Self {
+            marker_context_digest: Some(context_digest),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        session: u64,
+        value: MarkerChunkV2<'_>,
+    ) -> Result<Option<PendingMarkerDocument>, DeviceSdkError> {
+        if value.common.transport_session_id != session
+            || self
+                .marker_slot
+                .as_ref()
+                .and_then(MarkerSlot::document)
+                .is_some()
+            || !(2..=4097).contains(&value.document_count)
+            || value.document_index != self.marker_documents_persisted
+            || value.document_index >= value.document_count
+            || self
+                .marker_count
+                .is_some_and(|count| count != value.document_count)
+            || !(200..=MAXIMUM_MARKER_DOCUMENT_BYTES as u16).contains(&value.document_length)
+            || value.chunk.is_empty()
+            || usize::from(value.chunk_offset) + value.chunk.len()
+                > usize::from(value.document_length)
+        {
+            return Err(failure(
+                ErrorCode::ProtocolRejected,
+                "v2 marker document bounds, order or phase mismatch",
+            ));
+        }
+        self.marker_count = Some(value.document_count);
+        let slot = self.marker_slot.get_or_insert_with(|| MarkerSlot {
+            index: value.document_index,
+            length: value.document_length,
+            sha256: value.document_sha256,
+            header: Vec::new(),
+            assembler: None,
+        });
+        if slot.length != value.document_length || !equal_hash(&slot.sha256, &value.document_sha256)
+        {
+            return Err(failure(
+                ErrorCode::IntegrityFailed,
+                "conflicting v2 marker document metadata",
+            ));
+        }
+        if !slot.push(session, &value)? {
+            return Ok(None);
+        }
+        let document = slot
+            .document()
+            .expect("shared marker assembler proved completion");
+        if !equal_hash(&Sha256::digest(document).into(), &value.document_sha256) {
+            return Err(failure(
+                ErrorCode::IntegrityFailed,
+                "v2 marker document hash mismatch",
+            ));
+        }
+        let context_offset = protocol::RECORDING_MARKER_HEADER_CONTEXT_DIGEST_OFFSET;
+        let context_digest: [u8; 32] = document[context_offset..context_offset + 32]
+            .try_into()
+            .expect("shared marker assembler proved header");
+        if self
+            .marker_context_digest
+            .is_some_and(|context| !equal_hash(&context, &context_digest))
+        {
+            return Err(failure(
+                ErrorCode::IdentityMismatch,
+                "mixed v2 marker contexts",
+            ));
+        }
+        self.marker_context_digest = Some(context_digest);
+        let document = document.to_vec();
+        Ok(Some(PendingMarkerDocument {
+            document_index: value.document_index,
+            document_count: value.document_count,
+            document_sha256: value.document_sha256,
+            document,
+        }))
+    }
+
+    pub(crate) fn saved(&mut self, index: u32) -> Result<(), DeviceSdkError> {
+        let document = self
+            .marker_slot
+            .as_ref()
+            .filter(|s| s.index == index)
+            .and_then(MarkerSlot::document)
+            .ok_or_else(|| failure(ErrorCode::ProtocolRejected, "no matching complete marker"))?;
+        self.marker_documents_hash.update(document);
+        self.marker_slot = None;
+        self.marker_documents_persisted += 1;
+        Ok(())
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.marker_count == Some(self.marker_documents_persisted) && self.marker_slot.is_none()
+    }
+}
+
 #[derive(Debug)]
 pub struct EncryptedUploadV2Receiver {
     config: EncryptedUploadV2ReceiverConfig,
@@ -269,11 +390,7 @@ pub struct EncryptedUploadV2Receiver {
     manifest: Vec<u8>,
     manifest_present: Vec<bool>,
     manifest_sha256: Option<[u8; 32]>,
-    marker_count: Option<u32>,
-    marker_documents_persisted: u32,
-    marker_slot: Option<MarkerSlot>,
-    marker_documents_hash: Sha256,
-    marker_context_digest: Option<[u8; 32]>,
+    markers: MarkerBatchReceiver,
     io: Option<PendingIo>,
     next_request_id: u64,
     started: bool,
@@ -337,11 +454,7 @@ impl EncryptedUploadV2Receiver {
             manifest: vec![0; length],
             manifest_present: vec![false; length],
             manifest_sha256: None,
-            marker_count: None,
-            marker_documents_persisted: 0,
-            marker_slot: None,
-            marker_documents_hash: Sha256::new(),
-            marker_context_digest: None,
+            markers: MarkerBatchReceiver::default(),
             io: None,
             next_request_id: 1,
             started: false,
@@ -384,7 +497,7 @@ impl EncryptedUploadV2Receiver {
         self.packets.clear();
         self.buffered_bytes = 0;
         self.pending_window = None;
-        self.marker_slot = None;
+        self.markers.marker_slot = None;
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -690,71 +803,22 @@ impl EncryptedUploadV2Receiver {
             || self.checkpoint.next_ciphertext_offset != self.config.expected_ciphertext_length
             || self.manifest_present.iter().any(|present| !present)
             || self.manifest_sha256 != Some(Sha256::digest(&self.manifest).into())
-            || !(2..=4097).contains(&value.document_count)
-            || value.document_index != self.marker_documents_persisted
-            || value.document_index >= value.document_count
-            || self
-                .marker_count
-                .is_some_and(|count| count != value.document_count)
-            || !(200..=MAXIMUM_MARKER_DOCUMENT_BYTES as u16).contains(&value.document_length)
-            || value.chunk.is_empty()
-            || usize::from(value.chunk_offset) + value.chunk.len()
-                > usize::from(value.document_length)
         {
             return Err(failure(
                 ErrorCode::ProtocolRejected,
-                "v2 marker document bounds, order or phase mismatch",
+                "BLE marker before durable audio and manifest",
             ));
         }
-        self.marker_count = Some(value.document_count);
-        let slot = self.marker_slot.get_or_insert_with(|| MarkerSlot {
-            index: value.document_index,
-            length: value.document_length,
-            sha256: value.document_sha256,
-            header: Vec::new(),
-            assembler: None,
-        });
-        if slot.length != value.document_length || !equal_hash(&slot.sha256, &value.document_sha256)
-        {
-            return Err(failure(
-                ErrorCode::IntegrityFailed,
-                "conflicting v2 marker document metadata",
-            ));
-        }
-        if !slot.push(self.config.transport_session_id, &value)? {
+        let Some(doc) = self.markers.push(self.config.transport_session_id, value)? else {
             return Ok(EncryptedUploadV2ReceiverAction::None);
-        }
-        let document = slot
-            .document()
-            .expect("shared marker assembler proved completion");
-        if !equal_hash(&Sha256::digest(document).into(), &value.document_sha256) {
-            return Err(failure(
-                ErrorCode::IntegrityFailed,
-                "v2 marker document hash mismatch",
-            ));
-        }
-        let context_offset = protocol::RECORDING_MARKER_HEADER_CONTEXT_DIGEST_OFFSET;
-        let context_digest: [u8; 32] = document[context_offset..context_offset + 32]
-            .try_into()
-            .expect("shared marker assembler proved header");
-        if self
-            .marker_context_digest
-            .is_some_and(|context| !equal_hash(&context, &context_digest))
-        {
-            return Err(failure(
-                ErrorCode::IdentityMismatch,
-                "mixed v2 marker contexts",
-            ));
-        }
-        self.marker_context_digest = Some(context_digest);
-        let document = document.to_vec();
+        };
         let request_id = self.request(IoPurpose::MarkerPersist)?;
         Ok(EncryptedUploadV2ReceiverAction::AppendMarkerDocument {
             request_id,
-            document_index: value.document_index,
-            document_count: value.document_count,
-            document_sha256: value.document_sha256,
-            document,
+            document_index: doc.document_index,
+            document_count: doc.document_count,
+            document_sha256: doc.document_sha256,
+            document: doc.document,
         })
     }
 
@@ -764,9 +828,7 @@ impl EncryptedUploadV2Receiver {
     ) -> Result<EncryptedUploadV2ReceiverAction, DeviceSdkError> {
         if self.pending_window.is_some()
             || !self.packets.is_empty()
-            || (self.config.markers_required
-                && (self.marker_count != Some(self.marker_documents_persisted)
-                    || self.marker_slot.is_some()))
+            || (self.config.markers_required && !self.markers.complete())
             || self.highest_sequence.unwrap_or(0) != value.final_sequence
             || value.block_count == 0
             || self.checkpoint.next_ciphertext_offset != self.config.expected_ciphertext_length
@@ -857,13 +919,8 @@ impl EncryptedUploadV2Receiver {
                 self.window_persisted()
             }
             (IoPurpose::MarkerPersist, EncryptedUploadV2ReceiverEvent::Applied { .. }) => {
-                let slot = self
-                    .marker_slot
-                    .take()
-                    .expect("marker persistence owns complete slot");
-                self.marker_documents_hash
-                    .update(slot.document().expect("proved complete document"));
-                self.marker_documents_persisted += 1;
+                self.markers
+                    .saved(self.markers.marker_documents_persisted)?;
                 Ok(EncryptedUploadV2ReceiverAction::None)
             }
             (
@@ -894,8 +951,13 @@ impl EncryptedUploadV2Receiver {
                     },
                     marker_evidence: self.config.markers_required.then(|| {
                         EncryptedUploadV2ReceiverMarkerEvidence {
-                            document_count: self.marker_documents_persisted,
-                            documents_sha256: self.marker_documents_hash.clone().finalize().into(),
+                            document_count: self.markers.marker_documents_persisted,
+                            documents_sha256: self
+                                .markers
+                                .marker_documents_hash
+                                .clone()
+                                .finalize()
+                                .into(),
                         }
                     }),
                 })

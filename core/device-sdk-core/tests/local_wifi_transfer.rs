@@ -34,7 +34,9 @@ fn evidence(kind: u8) -> Vec<u8> {
     b
 }
 fn ready() -> LocalWifiTransferReceiver {
-    let mut r = LocalWifiTransferReceiver::new(config()).unwrap();
+    with_manifest(LocalWifiTransferReceiver::new(config()).unwrap())
+}
+fn with_manifest(mut r: LocalWifiTransferReceiver) -> LocalWifiTransferReceiver {
     r.prepared(&evidence(p::LOCAL_WIFI_PREPARED)).unwrap();
     for (i, chunk) in [6; 580].chunks(130).enumerate() {
         let frame = encode_encrypted_upload_v2_transfer(&EncryptedUploadV2Transfer::ManifestChunk(
@@ -363,4 +365,105 @@ fn ble_prefix_moves_only_to_the_authorized_wifi_successor_and_requires_real_byte
         assert_eq!(plan.offset, length as u64);
         assert_eq!(plan.download, length != 330);
     }
+}
+
+fn marker_frames(index: u32, count: u32, context: u8) -> Vec<Vec<u8>> {
+    let (kind, length) = if index == 0 {
+        (p::RECORDING_MARKER_SEAL, p::RECORDING_MARKER_SEAL_LENGTH)
+    } else {
+        (p::RECORDING_MARKER_PAGE, 402)
+    };
+    let mut document = vec![7; length];
+    document[..8].copy_from_slice(p::RECORDING_MARKER_MAGIC);
+    document[8..10].copy_from_slice(&1u16.to_le_bytes());
+    document[10..12].copy_from_slice(&kind.to_le_bytes());
+    document[12..16].copy_from_slice(&(length as u32).to_le_bytes());
+    document[16..20].copy_from_slice(&(index + 1).to_le_bytes());
+    document[32..64].fill(context);
+    document
+        .chunks(122)
+        .enumerate()
+        .map(|(i, chunk)| {
+            encode_encrypted_upload_v2_transfer(&EncryptedUploadV2Transfer::MarkerChunk(
+                MarkerChunkV2 {
+                    common: CommonHeaderV2 {
+                        message_type: p::ENCRYPTED_UPLOAD_V2_MARKER_CHUNK,
+                        flags: 0,
+                        transport_session_id: 7,
+                    },
+                    document_index: index,
+                    document_count: count,
+                    chunk_offset: (122 * i) as u16,
+                    document_length: length as u16,
+                    document_sha256: digest(&document),
+                    chunk,
+                },
+            ))
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn marked_wifi_requires_every_saved_document_before_even_a_complete_audio_resume() {
+    let mut raw = LocalWifiTransferReceiver::new_marked(config(), [7; 32]).unwrap();
+    let seal = marker_frames(0, 2, 7);
+    assert!(raw.marker(&seal[0]).is_err());
+    assert!(ready().marker(&seal[0]).is_err());
+    let mut r = with_manifest(raw);
+    for i in 0..2 {
+        assert!(r.resume_prefix(None).is_err());
+        for frame in marker_frames(i, 2, 7) {
+            if let Some(doc) = r.marker(&frame).unwrap() {
+                assert_eq!(doc.document_index, i);
+                assert_eq!(doc.document_sha256, digest(&doc.document));
+                assert!(r.marker_saved(i + 1).is_err());
+                assert!(r.marker(&frame).is_err());
+            }
+        }
+        assert!(r.finish().is_err());
+        assert_eq!(r.marker_saved(i).unwrap(), i == 1);
+    }
+    assert_eq!(r.resume_prefix(None).unwrap(), 0);
+    assert!(r.marker(&seal[0]).is_err());
+}
+
+#[test]
+fn local_marker_stream_fences_identity_order_and_cancellation() {
+    let mut old = with_manifest(LocalWifiTransferReceiver::new_marked(config(), [9; 32]).unwrap());
+    let mut stale_seal = marker_frames(0, 2, 7);
+    let last = stale_seal.pop().unwrap();
+    for frame in stale_seal {
+        assert!(old.marker(&frame).unwrap().is_none());
+    }
+    assert!(old.marker(&last).is_err());
+    assert!(old.marker_saved(0).is_err());
+    assert!(old.resume_prefix(None).is_err());
+    let mut r = with_manifest(LocalWifiTransferReceiver::new_marked(config(), [7; 32]).unwrap());
+    let mut seal = marker_frames(0, 2, 7);
+    let mut stale = seal[0].clone();
+    stale[4] ^= 1;
+    assert!(r.marker(&stale).is_err());
+    assert!(r.marker(&marker_frames(1, 2, 7)[0]).is_err());
+    assert!(r.marker_saved(0).is_err());
+    assert!(r.marker(&seal[0]).unwrap().is_none());
+    assert!(r.marker(&seal[0]).unwrap().is_none());
+    assert!(r.marker(&seal[1]).unwrap().is_some());
+    assert!(!r.marker_saved(0).unwrap());
+    assert!(r.marker(&marker_frames(1, 3, 7)[0]).is_err());
+    let mut pages = marker_frames(1, 2, 8);
+    let last = pages.pop().unwrap();
+    for page in pages {
+        assert!(r.marker(&page).unwrap().is_none());
+    }
+    assert!(r.marker(&last).is_err());
+    assert!(r.resume_prefix(None).is_err());
+    let mut r = with_manifest(LocalWifiTransferReceiver::new_marked(config(), [7; 32]).unwrap());
+    seal[1][62] ^= 1;
+    assert!(r.marker(&seal[0]).unwrap().is_none());
+    assert!(r.marker(&seal[1]).is_err());
+    assert!(r.marker_saved(0).is_err());
+    r.cancel();
+    assert!(r.marker_saved(0).is_err());
+    assert!(r.resume_prefix(None).is_err());
 }

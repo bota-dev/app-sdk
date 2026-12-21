@@ -372,7 +372,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         recoveryNonceBase64: journal!.recoveryNonceBase64, recoveryRoute: journal!.recoveryRoute });
       return restore(slot, parent);
     }
-    const replay = same && !proof.published && !proof.processing;
+    // Only the authenticated prepare response can establish that the old
+    // BLE owner is still current. A lost response with a child must replay.
+    const rejectedSwitch = proof.activeMarkedBleParent === true && journal?.recoveryRoute?.channel === 'local_wifi';
+    const replay = same && !proof.published && !proof.processing && !rejectedSwitch;
     await save(slot, entry, 'ready', { transport: proof.channel, authorizationNonceSha256: proof.nonceSha256,
       recoveryNonceBase64: replay ? journal?.recoveryNonceBase64 : undefined,
       recoveryRoute: replay ? journal?.recoveryRoute : undefined });
@@ -726,10 +729,21 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           await createRecording(slot, { path: plan.path, bodyJSON: plan.bodyJSON });
         }
         response = await createSession(slot);
-        restoring = false;
+        // V1 create only returns a session pointer. Check the server's persisted
+        // requirement before handing any marked local authorization to a device.
+        restoring = !!slot.input.recording.markersRequired && !!object(slot.input.capability).localWifiRawValueHex;
+        if (restoring) response = await statusOf(slot, slot.entry!);
       }
       check(slot);
-      if (dashboard && slot.processing) response = await awaitPublished(slot);
+      // After the audio manifest, publication can be waiting for our marker batch.
+      // Replay it under the same local owner without another audio PUT or manifest.
+      if (dashboard && slot.processing) {
+        if (slot.input.recording.markersRequired === true && slot.journal?.transport === 'local_wifi') {
+          if (!object(slot.input.capability).localWifiRawValueHex) throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
+        } else {
+          response = await awaitPublished(slot);
+        }
+      }
       const selected = reduce(slot.input, { type: 'Session', entry: slot.entry, responseJson: response, restore: restoring });
       slot.session = selected.session; slot.uploadCiphertext = selected.uploadCiphertext; slot.needsManifest = selected.needsManifest;
       if (slot.session!.state === 'published') {

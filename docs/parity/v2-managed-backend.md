@@ -426,15 +426,18 @@ interruption it can replay that parent request and verify the returned child,
 including the higher revision, grant nonce and destination, before accepting
 lineage. An unrelated owner cannot authorize reuse of a local checkpoint.
 Direct Wi-Fi and cellular owners stay on their device-managed path and report
-`BOTA_UPLOAD_DIRECT_OWNER` to a relay caller. Marker-bearing transfers retain
-their existing supported route.
+`BOTA_UPLOAD_DIRECT_OWNER` to a relay caller. Marked captures can switch between BLE and
+[negotiated local Wi-Fi](local-wifi.md#highlight-integration-checklist) only
+before manifest acceptance. After a failed switch, the SDK may abandon the
+local route on a BLE retry only when a fresh authenticated prepare returns
+the same active BLE parent. A changed owner still requires proof of succession.
 
 | Transfer | What can resume |
 | --- | --- |
 | Same channel | Use the existing validated resume protocol and the verified owner or replacement. |
 | BLE to local Wi-Fi | Recheck the durable prefix and the new manifest before requesting the remaining range. Save and read back the new checkpoint before retiring the old one. |
 | Local Wi-Fi to BLE | Validate the previous owner and checkpoint. Start the BLE transfer from zero because a Wi-Fi offset cannot establish a peer BLE acknowledgment. |
-| Ready or processing | Poll the exact accepted session within the existing budget. Preserve it on timeout. |
+| Ready or processing | Poll the accepted session within the existing budget. For a marked local owner replay its marker batch on the original route before polling. A BLE retry asks the caller to resume Wi-Fi. |
 | Published | Use the original owner and receipt for confirmation. Skip cloud ciphertext, manifest and marker submission. |
 
 If the managed journal disappears while an old checkpoint remains, a higher

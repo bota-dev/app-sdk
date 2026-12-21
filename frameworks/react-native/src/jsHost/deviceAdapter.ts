@@ -14,6 +14,7 @@ import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, J
 import { BotaJsHostExecutor, BotaJsHostError } from './executor';
 import { BleMonitor, type BleDiagnostics, type QueueTicket } from './bleDiagnostics';
 import { JsDeviceControls } from './deviceControls';
+import { checkLocalWifiMarkers } from './localWifiMarkers';
 import { readUploadCapabilities } from './capabilityReader';
 import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceControls';
 import { JsFileEffects } from './fileEffects';
@@ -51,7 +52,7 @@ export type JsDeviceAdapter = BotaDeviceAdapter & {
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
-  supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal): Promise<boolean>;
+  supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal, markersRequired?: boolean): Promise<boolean>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
@@ -333,6 +334,18 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     if (!(value instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
     core.codec('localWifiTransfer', { op: 'Capabilities', bytes: Array.from(value), att_mtu: device.mtu });
     return value;
+  };
+  const readLocalWifiMarkers = async (device: NativeConnectedDevice, context: JsHostContext) => {
+    const endpoint = address(device, 'SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_MARKERS');
+    let value: unknown;
+    try {
+      value = await executor.gatt(context, () => ports.ble.read(endpoint, context));
+    } catch (error) {
+      const failure = error as Partial<GattAddress> & { code?: string };
+      if (failure?.code !== 'characteristic_not_found' || failure.peripheralId !== endpoint.peripheralId ||
+          failure.characteristicUuid !== endpoint.characteristicUuid) throw error;
+    }
+    return checkLocalWifiMarkers(core, value, context);
   };
   const closeControls = async (context: JsHostContext) => {
     await deviceControls.close(context);
@@ -634,7 +647,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         return model==='bota_note' ? model : 'bota_unknown';
       }, signal) as string;
     },
-    async supportsLocalWifiHandoff(target, signal) {
+    async supportsLocalWifiHandoff(target, signal, markersRequired = false) {
       const device = captured();
       if (device.id !== target.id || device.serialNumber !== target.serialNumber) {
         throw new BotaJsHostError('identity_mismatch', 'TransferRecording');
@@ -648,6 +661,13 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         const recoveryMask = 0x37f;
         if (typeof flags !== 'number' || (flags & recoveryMask) !== recoveryMask) return false;
         await readLocalWifiCapability(device, context);
+        if (markersRequired) {
+          try { await readLocalWifiMarkers(device, context); }
+          catch (error) {
+            if (error instanceof BotaJsHostError && error.code === 'BOTA_UPLOAD_WIFI_MARKERS_UNSUPPORTED') return false;
+            throw error;
+          }
+        }
         return true;
       }, signal) as boolean;
     },
@@ -1028,14 +1048,16 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               const saved = await readTransferCheckpoint(core, ports.persistence, capture, context);
               checkLease(lease, context.operation);
               let localCapability: Uint8Array | undefined;
+              let localWifiMarkersVersion: number | undefined;
               const readWifi = async () => {
-                if (!ports.localWifi || recording.markersRequired || device.mtu < 185) {
+                if (!ports.localWifi || device.mtu < 185) {
                   throw new BotaJsHostError('unsupported_capability', context.operation);
                 }
                 await ports.localWifi.preflight(device.id, context,
                   !checkpointCoversRecording(saved, recording.ciphertextLength));
                 checkLease(lease, context.operation);
                 localCapability = await readLocalWifiCapability(device, context);
+                if (recording.markersRequired) localWifiMarkersVersion = await readLocalWifiMarkers(device, context);
                 checkLease(lease, context.operation);
                 nativeCapability.localWifiRawValueHex = Array.from(localCapability, value => value.toString(16).padStart(2, '0')).join('');
               };
@@ -1054,6 +1076,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 decision: decision as unknown as JsValue, transportSessionId: (++registration).toString(),
                 sinkId: text(localIdentity.sinkId), maximumWriteBytes: device.mtu - 3, checkpoint,
                 ...(useWifi ? { localWifi: true, localWifiCapabilityBytes: Array.from(localCapability!) } : {}),
+                ...(useWifi && localWifiMarkersVersion !== undefined ? { localWifiMarkersVersion } : {}),
               });
               const sink = await ports.files!.open(text(object(request).sink_id), 'file', context);
               checkLease(lease, context.operation);

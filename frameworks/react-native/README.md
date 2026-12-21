@@ -790,6 +790,13 @@ available. The check reads the current device's signed recovery capabilities
 and local WiFi profile without requesting phone permissions, joining a
 network or preparing an upload.
 
+For marked encrypted recordings, check `LOCAL_WIFI_MARKERS_VERSION === 1`
+and pass `true` as the third argument to `supportsLocalWifiHandoff`. Only
+this probe reads the extra marker characteristic. The SDK rechecks it at
+admission. The [marked transfer checklist](../../docs/parity/local-wifi.md#highlight-integration-checklist)
+covers firmware and backend requirements, pairing of receipts, and retry rules.
+Keep Bluetooth available until the device reports completion.
+
 The same transfer progress callback reports new local WiFi bytes after
 checkpoint readback. A full byte count still requires cloud and device
 confirmation. After a confirmed hotspot failure, wait for cleanup before

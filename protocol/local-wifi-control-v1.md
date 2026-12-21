@@ -3,7 +3,7 @@
 **Version:** 1.0 (unreleased candidate)
 **Updated:** 2026-10-29
 **Requirements:** UP-17 / BRD51-12 / SD51-12
-**Scope:** Ordinary encrypted-v2 local WiFi only. Implementation and qualification
+**Scope:** Encrypted-v2 local WiFi control. Implementation and qualification
 remain tracked in [the single checklist](../docs/parity/local-wifi.md).
 
 ## 1. Decision and Existing Authorities
@@ -46,13 +46,27 @@ sequenceDiagram
   A->>D: AEAD LINK_QUERY, App counter 0
   D-->>A: AEAD LINK_STATE idle, device counter 0
   Note over A,D: Both sides proved possession; no hotspot secrets sent earlier
-  A->>D: AEAD PREPARE / LINK_OPEN
-  D-->>A: AEAD evidence / READY (password, TLS pin, download token)
+  A->>D: AEAD PREPARE
+  D-->>A: PREPARED and storage manifest
+  opt Negotiated marked BATCH only
+    D-->>A: BLE marker seal and all pages
+    A->>A: Verify, flush and read back all documents
+  end
+  A->>D: AEAD LINK_OPEN
+  D-->>A: AEAD READY (password, TLS pin, download token)
   A->>D: Existing pinned TLS 1.3 GET / Range
   A->>D: AEAD FINISH / LINK_CLOSE
+  D-->>A: OFF after CLOSE
   A->>B: Existing ciphertext/manifest publication
-  A->>D: Original signed receipt / CONFIRM
+  opt Negotiated marked BATCH only
+    A->>B: Existing marker batch
+  end
+  A->>D: Signed receipt bundle (paired for marked) / CONFIRM
 ```
+
+For a [marked local recording](../FIRMWARE_PROTOCOL.md#optional-highlight-relay-for-local-wifi),
+the original marked bundle (kind 5) replaces ordinary upload authorization.
+The control grant, control framing and timers are identical in both cases.
 
 Upload authorization is installed **before** reading the control nonce, otherwise
 consuming the control nonce could invalidate a previously issued upload grant.
