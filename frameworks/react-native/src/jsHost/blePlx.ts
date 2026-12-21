@@ -149,6 +149,12 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
     }
   };
   return {
+    ...(platform === 'ios' && manager.connectedDevices ? {
+      async isSystemConnected(peripheralId: string) {
+        const devices = await manager.connectedDevices!([policy.SERVICE_BOTA_CONTROL]);
+        return devices.some(device => device.id === peripheralId);
+      },
+    } : {}),
     advertisementMetadata(peripheralId) {
       const metadata = advertisementMetadata.get(peripheralId);
       return metadata?.deviceType ? { deviceType: metadata.deviceType,
@@ -255,7 +261,7 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
         }));
         await startup;
         check(context);
-        if (manager.connectedDevices) {
+        if (manager.connectedDevices && !context.systemLookupAttempted) {
           // iOS may retain a system link after the previous app owner retires.
           // Retrieve candidates only; normal connect and Rust serial verification
           // must still acquire and identify this port's own connection.

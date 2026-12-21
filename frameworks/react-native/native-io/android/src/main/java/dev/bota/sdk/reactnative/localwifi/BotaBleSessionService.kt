@@ -9,7 +9,18 @@ import android.os.IBinder
 
 /** Keeps the host process eligible for BLE callbacks; PLX remains the only GATT client. */
 class BotaBleSessionService : Service() {
-    internal companion object { var onPromotion: ((RuntimeException?) -> Unit)? = null }
+    internal companion object {
+        var onPromotion: ((RuntimeException?) -> Unit)? = null
+        var promoted = false
+            private set
+        var onLoss: (() -> Unit)? = null
+    }
+
+    override fun onDestroy() {
+        promoted = false
+        onLoss?.invoke()
+        super.onDestroy()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -27,6 +38,7 @@ class BotaBleSessionService : Service() {
         onPromotion = null
         try {
             startForeground(62712, notification)
+            promoted = true
             confirm?.invoke(null)
         } catch (failure: RuntimeException) {
             confirm?.invoke(failure)

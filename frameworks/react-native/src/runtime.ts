@@ -88,6 +88,8 @@ export interface BotaReactNativeJsRuntimeOptions {
     waitToRetry?(delayMs: number, signal?: AbortSignal): Promise<void>;
     isAvailable?(): boolean;
     canRecover?(): boolean;
+    /** Android system GATT check for one previously verified peripheral. */
+    isGattConnected?(peripheralId: string): Promise<boolean>;
     /** Whether normal discovery can run when bound system recovery is unavailable. */
     canScan?(): boolean;
   };
@@ -140,6 +142,7 @@ export function createBotaReactNativeJsRuntime(
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
       bleDiagnostics: options.bleDiagnostics,
       earlyReconnectProbe: options.earlyReconnectProbe,
+      isGattConnected: options.backgroundBle?.isGattConnected?.bind(options.backgroundBle),
       backgroundReconnect: () => options.backgroundBle?.isAvailable?.() ?? !!options.backgroundBle,
       onStatusInterrupted(id, error) {
         if (runtime) for (const notify of statusInterruptions.get(runtime.sdk) ?? []) notify(id, error);

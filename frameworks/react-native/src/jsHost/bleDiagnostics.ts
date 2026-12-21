@@ -325,6 +325,7 @@ export class BleMonitor {
     // Forward through the original receiver, including optional class methods.
     return {
       advertisementMetadata: port.advertisementMetadata?.bind(port),
+      isSystemConnected: port.isSystemConnected?.bind(port),
       readBluetoothState: port.readBluetoothState?.bind(port),
       observeBluetoothState: port.observeBluetoothState?.bind(port),
       scan: (duplicates, value, context, error) => {

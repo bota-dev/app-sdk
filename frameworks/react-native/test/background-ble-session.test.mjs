@@ -64,3 +64,17 @@ for (const failure of ['throw', 'missing-promise']) {
     await tick();
   });
 }
+
+test('Android checks the retained target before foreground service activation and supports older bridges', async () => {
+  const native = {
+    async setActive() { assert.fail('lookup cannot own a service'); },
+    async waitToRetryFor() {}, async cancelRetry() {},
+    async isGattConnected(id) { assert.equal(this, native); return id === 'stored'; },
+  };
+  const create = platform => createBackgroundBleSession(platform, native, () => true, assert.fail).backgroundBle;
+  assert.equal(await create('android').isGattConnected('stored'), true);
+  assert.equal(await create('android').isGattConnected('other'), false);
+  assert.equal(create('ios').isGattConnected, undefined);
+  delete native.isGattConnected;
+  assert.equal(create('android').isGattConnected, undefined);
+});
