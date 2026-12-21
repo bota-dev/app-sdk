@@ -87,6 +87,8 @@ services:
     characteristics:
       - { name: CHAR_DEVICE_LOG_CONTROL, uuid: B07A0007-0001-1000-8000-00805F9B34FB }
       - { name: CHAR_DEVICE_LOG_DATA, uuid: B07A0007-0002-1000-8000-00805F9B34FB }
+      - { name: CHAR_LOG_ARCHIVE_CONTROL, uuid: B07A0007-0005-1000-8000-00805F9B34FB }
+      - { name: CHAR_LOG_ARCHIVE_DATA, uuid: B07A0007-0006-1000-8000-00805F9B34FB }
 
   # Web Bluetooth blocks the standard 2A25 unique identifier. This read-only
   # alias uses the same manufacturing serial; native clients keep 180A/2A25.
@@ -372,6 +374,17 @@ constantGroups:
     DEVICE_LOG_CMD_START: 1
     DEVICE_LOG_FLAG_BACKLOG: 1
     DEVICE_LOG_FLAG_DROPPED: 2
+  log_archive:
+    LOG_ARCHIVE_MAGIC: 167
+    LOG_ARCHIVE_START: 1
+    LOG_ARCHIVE_BLOCK: 2
+    LOG_ARCHIVE_END: 3
+    LOG_ARCHIVE_NACK: 4
+    LOG_ARCHIVE_REQUEST: 17
+    LOG_ARCHIVE_END_ACK: 18
+    LOG_ARCHIVE_NO_LOGS: 1
+    LOG_ARCHIVE_PACK_FAILED: 2
+    LOG_ARCHIVE_SESSION_MISMATCH: 3
   ota:
     FIRMWARE_UPLOAD_START: 8
     FIRMWARE_UPLOAD_VERIFY: 9
@@ -965,6 +978,57 @@ layouts:
       - { name: status, offset: 0, width: 1, encoding: enum_u8 }
       - { name: network_count, offset: 1, width: 1, encoding: u8, optional: true }
       - { name: networks, offset: 2, width: 0, encoding: wifi_scan_entries, optional: true }
+  LOG_ARCHIVE_START:
+    minimumLength: 20
+    fixedLength: 20
+    fields:
+      - { name: magic, offset: 0, width: 1, encoding: u8 }
+      - { name: opcode, offset: 1, width: 1, encoding: u8 }
+      - { name: session_id, offset: 2, width: 4, encoding: u32_le }
+      - { name: size, offset: 6, width: 4, encoding: u32_le }
+      - { name: block_size, offset: 10, width: 2, encoding: u16_le }
+      - { name: block_count, offset: 12, width: 4, encoding: u32_le }
+      - { name: crc32, offset: 16, width: 4, encoding: u32_le }
+  LOG_ARCHIVE_BLOCK:
+    minimumLength: 12
+    fields:
+      - { name: magic, offset: 0, width: 1, encoding: u8 }
+      - { name: opcode, offset: 1, width: 1, encoding: u8 }
+      - { name: session_id, offset: 2, width: 4, encoding: u32_le }
+      - { name: sequence, offset: 6, width: 4, encoding: u32_le }
+      - { name: length, offset: 10, width: 2, encoding: u16_le }
+      - { name: data, offset: 12, width: 0, encoding: bytes_tail }
+  LOG_ARCHIVE_END:
+    minimumLength: 10
+    fixedLength: 10
+    fields:
+      - { name: magic, offset: 0, width: 1, encoding: u8 }
+      - { name: opcode, offset: 1, width: 1, encoding: u8 }
+      - { name: session_id, offset: 2, width: 4, encoding: u32_le }
+      - { name: block_count, offset: 6, width: 4, encoding: u32_le }
+  LOG_ARCHIVE_NACK:
+    minimumLength: 3
+    fixedLength: 3
+    fields:
+      - { name: magic, offset: 0, width: 1, encoding: u8 }
+      - { name: opcode, offset: 1, width: 1, encoding: u8 }
+      - { name: reason, offset: 2, width: 1, encoding: u8 }
+  LOG_ARCHIVE_REQUEST:
+    minimumLength: 10
+    fixedLength: 10
+    fields:
+      - { name: magic, offset: 0, width: 1, encoding: u8 }
+      - { name: opcode, offset: 1, width: 1, encoding: u8 }
+      - { name: session_id, offset: 2, width: 4, encoding: u32_le }
+      - { name: sequence, offset: 6, width: 4, encoding: u32_le }
+  LOG_ARCHIVE_END_ACK:
+    minimumLength: 7
+    fixedLength: 7
+    fields:
+      - { name: magic, offset: 0, width: 1, encoding: u8 }
+      - { name: opcode, offset: 1, width: 1, encoding: u8 }
+      - { name: session_id, offset: 2, width: 4, encoding: u32_le }
+      - { name: status, offset: 6, width: 1, encoding: u8 }
   DEVICE_LOG_PACKET:
     minimumLength: 3
     fields:
@@ -1447,6 +1511,11 @@ layouts:
       - { name: reserved, offset: 22, width: 2, encoding: zero }
 
 limits:
+  LOG_ARCHIVE_MAX_BYTES: 4194304
+  LOG_ARCHIVE_MAX_PACKET: 484
+  LOG_ARCHIVE_WINDOW: 16
+  LOG_ARCHIVE_RETRIES: 3
+  LOG_ARCHIVE_TIMEOUT_MS: 10000
   WIFI_SAVED_MAX_ENTRIES: 64
   WIFI_SAVED_MAX_FRAME_BYTES: 2343
   WIFI_SAVED_PROBE_TIMEOUT_MS: 1500

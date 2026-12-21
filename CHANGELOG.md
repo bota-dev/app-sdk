@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add optional Highlight support to React Native local Wi-Fi transfers on compatible firmware. Verify BLE marker documents before opening the hotspot and retain evidence until the paired receipts and matching device completion are confirmed. Ordinary transfers keep their existing order.
+- Add optional React Native firmware log ZIP export with a 4 MiB limit,
+  bounded writes, retry and resume, cancellation and disk verification.
 
 ## 2.0.0-beta.26 (candidate)
 

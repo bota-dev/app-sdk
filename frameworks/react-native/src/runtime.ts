@@ -1,3 +1,5 @@
+export type { FirmwareLogFile } from './jsHost/logArchive';
+export const FIRMWARE_LOG_EXPORT_VERSION = 1;
 export type { ActiveDiagnosticSession, DiagnosticAccess, DiagnosticProfile, DiagnosticSnapshot, DiagnosticTest, DiagnosticPrompt } from './activeDiagnostics';
 import { BotaJsHostError } from './jsHost/executor';
 export type { CloudCommandEnvelope } from './cloudCommandEnvelope';
@@ -107,6 +109,7 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  exportFirmwareLogs: ReturnType<typeof createJsDeviceAdapter>['exportFirmwareLogs'];
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
   /** Check recovery and hotspot profiles before BLE. Does not request OS permissions or a grant. */
@@ -221,6 +224,7 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      exportFirmwareLogs: device.exportFirmwareLogs,
       openActiveDiagnostics: device.openActiveDiagnostics,
       readDiagnosticModel: device.readDiagnosticModel,
       supportsLocalWifiHandoff: device.supportsLocalWifiHandoff,

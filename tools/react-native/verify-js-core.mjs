@@ -36,6 +36,21 @@ runBoundModelConformance(codec, (response, label) => {
 (actual, expected, message) => assert.deepEqual(actual, expected, message));
 call({ version: 1, action: 'status' });
 codec('protocolMetadata', {});
+{
+  const fixture = JSON.parse(readFileSync(resolve(root, 'protocol/vectors/firmware-logs-v1.json'), 'utf8'));
+  const frames = fixture.frames.map(hex => Array.from(Buffer.from(hex, 'hex')));
+  const archive = input => codec('logArchive', input).result;
+  assert.deepEqual(archive({ action: 'start', mtu: fixture.mtu, bytes: frames[0] }).write, frames[1]);
+  const prefix = [];
+  for (const i of [...Array.from({ length: 16 }, (_, n) => n + 2), 19, 20]) {
+    const result = archive({ action: 'push', bytes: frames[i] });
+    if (result.data) prefix.push(...result.data);
+    if (i === 17) assert.deepEqual(result.write, frames[18]);
+  }
+  assert.equal(Buffer.from(prefix).toString('hex'), fixture.zip);
+  assert.deepEqual(archive({ action: 'finish', length: fixture.size, crc32: fixture.crc32 }).write, frames[21]);
+}
+
 const probe = { serial: device, model: 'bota_note', name: 'Bota Note XWHI',
   suffix: 'XWHI', storedName: 'Bota Note', address: '12:34:56:78:9A:BC' };
 assert.equal(codec('planForegroundProbe', probe).result.observationMs, 400);

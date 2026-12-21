@@ -20,7 +20,7 @@ export interface BleDiagnostics {
 }
 
 const operations = new Set(['Discover', 'Connect', 'Reconnect', 'Disconnect', 'Provision', 'Deprovision',
-  'FactoryReset', 'TransferRecording', 'UpdateFirmware', 'ListRecordings', 'ConfirmRecording', 'Upload',
+  'FactoryReset', 'TransferRecording', 'UpdateFirmware', 'FirmwareLogs', 'ListRecordings', 'ConfirmRecording', 'Upload',
   'RecordingControl', 'readStatus', 'readAuthNonce', 'readRecordingActivity', 'readRecordingState',
   'configureSecureWiFi', 'scanWiFiNetworks', 'readWiFiStatus', 'readConnectionSettings', 'writeConnectionSettings']);
 const trace = /^rec-[a-z0-9]{1,16}-[a-z0-9]{1,12}-[a-z0-9]{1,12}$/;
@@ -73,6 +73,7 @@ export type QueueTicket = {
 };
 const transfer = (owner: Owner, alias?: string) =>
   owner.id.operation === 'UpdateFirmware' || owner.id.operation === 'TransferRecording' ||
+  owner.id.operation === 'FirmwareLogs' ||
   !!alias && /^CHAR_(AUDIO_DATA|DEVICE_LOG_DATA|RECORDING_TRANSFER|TRANSFER_|RECORDING_LIST)/.test(alias);
 
 // No device addresses, protocol bytes, raw operation names or native messages cross this boundary.

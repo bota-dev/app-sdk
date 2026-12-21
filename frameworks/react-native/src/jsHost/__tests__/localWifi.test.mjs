@@ -53,7 +53,12 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
       callbacks.set(address.characteristicUuid,value=>{if(!context.signal.aborted)accept(value);});
       return {async remove(){calls.push('unsubscribe');callbacks.delete(address.characteristicUuid);}};
     },
-    async write(address,bytes){if(address.characteristicUuid===metadata.CHAR_LOCAL_WIFI_CONTROL)bytes=peer.open(bytes);calls.push(`write:${bytes[0]}`);
+    async write(address,bytes){
+      if (address.characteristicUuid !== undefined) {
+        if (address.characteristicUuid !== metadata.CHAR_LOCAL_WIFI_CONTROL) return;
+        bytes = peer.open(bytes);
+      }
+      calls.push(`write:${bytes[0]}`);
       if(bytes[0]===0x11){const frame=common(0x90,16);frame[15]=0x11;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x30){
         request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();
@@ -511,6 +516,13 @@ test('Rust workflow marked local WiFi uses the same scoped marker file sink as B
 
 test('public SDK marked local WiFi handoff reuses BLE audio but never an old marker export', native,
   () => exerciseUpload('ble-handoff', undefined, 'success'));
+
+test('marked WiFi ignores a time sync whose low byte matches LINK_QUERY', native, async t => {
+  const now = Date.UTC(2026, 11, 21, 11, 57, 5);
+  assert.equal((now / 1000) & 0xff, 0x11);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  await exerciseUpload(true, undefined, 'success');
+});
 
 for (const scenario of ['success', 'retry', 'unsupported', 'lost capability', 'bad replay',
   'bad readback', 'audio receipt only', 'receipt rejected', 'stale documents', 'stale receipt',
