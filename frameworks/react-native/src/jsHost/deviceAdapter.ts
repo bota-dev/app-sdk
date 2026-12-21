@@ -1,3 +1,4 @@
+import { receiveFirmwareLogs, type FirmwareLogFile, type LogCheckpoint } from './logArchive';
 import { ActiveDiagnosticSession, type DiagnosticAccess } from '../activeDiagnostics';
 import { DiagnosticChannel, diagnosticError } from './activeDiagnosticChannel';
 import type { RecordingActivity, RecordingActivitySubscription } from '../recordingActivity';
@@ -45,6 +46,7 @@ export interface JsDeviceAdapterOptions {
   drainMaterial?(operationId: string, context: JsHostContext): Promise<void>;
 }
 export type JsDeviceAdapter = BotaDeviceAdapter & {
+  exportFirmwareLogs(target: {id:string; serialNumber:string}, file: FirmwareLogFile, signal: AbortSignal): Promise<void>;
   openActiveDiagnostics(device: {id:string; serialNumber:string}, access:DiagnosticAccess, signal:AbortSignal): Promise<ActiveDiagnosticSession>;
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
@@ -129,6 +131,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   const executor = new BotaJsHostExecutor(core, ports, diagnostics);
   let connection: JsControlConnection | null = null;
   let connectionGeneration = 0n;
+  let exportingLogs = false;
   let diagnosticOwner: AbortController | undefined;
   let diagnosticTx = 0;
   let configured = false;
@@ -482,10 +485,51 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     return work;
   };
   const adapter: JsDeviceAdapter = {
+    async exportFirmwareLogs({ id, serialNumber }, file, signal) {
+      if (exportingLogs || diagnosticOwner) throw diagnosticError('operation_in_progress');
+      exportingLogs = true;
+      const namespace = ports.persistence.namespace;
+      let checkpoint: LogCheckpoint | undefined;
+      let reconnects = 0;
+      const scope = () => {
+        ready();
+        if (signal.aborted || ports.signal?.aborted || namespace !== ports.persistence.namespace)
+          throw diagnosticError('interrupted');
+      };
+      try {
+        while (true) {
+          scope();
+          const link = connection;
+          if (!link || link.device.id !== id || link.device.serialNumber !== serialNumber || !link.device.isProvisioned)
+            throw diagnosticError('not_connected');
+          try {
+            await queueControl('FirmwareLogs', [], ctx => receiveFirmwareLogs({
+              id, mtu: link.device.mtu ?? 23, file, checkpoint, ble: ports.ble,
+              codec: core.codec.bind(core), metadata,
+              gatt: work => executor.gatt(ctx, work),
+              check() { scope(); executor.check(ctx); },
+              cancel() { void executor.cancel(ctx.operationId).catch(error => executor.markCleanupFailed(error)); },
+              cleanupFailed: error => executor.markCleanupFailed(error),
+            }, ctx, value => { checkpoint = value; }), signal);
+            return;
+          } catch (error) {
+            scope();
+            if (link.generation !== lostLinkGeneration || ++reconnects > 3) throw error;
+            // Let the existing connection manager reconnect outside the control queue.
+            const deadline = Date.now() + 30000;
+            while (!presenceSession) {
+              scope();
+              if (Date.now() >= deadline) throw diagnosticError('not_connected');
+              await new Promise<void>(resolve => setTimeout(resolve, 200));
+            }
+          }
+        }
+      } finally { exportingLogs = false; }
+    },
     async openActiveDiagnostics(target, access, signal) {
       ready();
       if (signal.aborted) throw diagnosticError('interrupted');
-      if (diagnosticOwner) throw diagnosticError('operation_in_progress');
+      if (diagnosticOwner || exportingLogs) throw diagnosticError('operation_in_progress');
       const link = connection;
       if (!link || link.device.id !== target.id || link.device.serialNumber !== target.serialNumber) throw diagnosticError('not_connected');
       const controller = new AbortController();
