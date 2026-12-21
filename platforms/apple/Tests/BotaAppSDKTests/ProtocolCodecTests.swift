@@ -22,7 +22,7 @@ final class ProtocolCodecTests: XCTestCase {
                 XCTAssertTrue(expectsError, "\(fixtureCase["name"] ?? operation): \(error)")
             }
         }
-        XCTAssertEqual(matched, 24)
+        XCTAssertEqual(matched, 25)
     }
 
     func testEveryDecodeFixtureUsesSharedCodec() throws {
