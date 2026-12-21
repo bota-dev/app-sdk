@@ -793,6 +793,49 @@ covers framing, report generation and App rollout. The
 [firmware completion checklist](https://github.com/bota-dev/firmware/blob/main/docs/device-active-diagnostics.md)
 tracks GATT registration, DSNP mapping, self-test adapters and Note/Pin validation.
 
+### Firmware log ZIP export (v1)
+
+Firmware log export adds two optional characteristics under
+`B07A0007-0000-1000-8000-00805F9B34FB`.
+Use `0005` in the second group for Write With Response and `0006` for Notify.
+Keep existing streaming logs and diagnostic events independent. After a user
+request on the secured, bound connection, enabling notifications triggers
+START or NACK. Install the receiver first. Unsubscribe to cancel.
+
+Each frame starts with `0xA7`, then a one-byte opcode. All integers are
+unsigned little-endian. The device chooses the session ID (`sid`).
+
+| Frame | Opcode | Bytes | Fields after opcode |
+| --- | --- | --- | --- |
+| START | `01` | 20 | sid u32, zip_size u32, block_size u16, block_count u32, crc32 u32 |
+| BLOCK | `02` | 12 + len | sid u32, seq u32, len u16, data[len] |
+| END | `03` | 10 | sid u32, block_count u32 |
+| NACK | `04` | 3 | reason u8 (1 no logs, 2 packing failed, 3 session mismatch) |
+| REQUEST | `11` | 10 | sid u32, seq u32 |
+| END-ACK | `12` | 7 | sid u32, status u8 (1 verified, 0 verification failed) |
+
+- Freeze one complete ZIP for all requests. Prefer the newest logs within
+  1 MiB by default. The receiver admits 1 to 4,194,304 bytes inclusive and
+  checks free space before requesting data. Never truncate the ZIP.
+- Use `block_size = min(ATT_MTU - 3, 484) - 12` and
+  `block_count = ceil(zip_size / block_size)`. Sequence numbers start at 0.
+  Only the last block may be short. Respond with at most 16 blocks from the
+  requested sequence. Send END after the last block even on a full window.
+- Commit only a contiguous prefix before requesting another window. At a gap
+  on a window tail or END, request the first missing block. After 10 seconds
+  without progress retry that position up to three times. Replay the last
+  block if only END is missing. Ignore duplicates and foreign sessions.
+- Within one export, resume on a fresh START only for the same binding and
+  device, with matching size, block size and CRC. Reuse only the written
+  prefix and adopt the new sid. Otherwise restart at zero.
+- Check END count, disk length and CRC-32/ISO-HDLC over the complete file
+  before END-ACK(1). On checksum mismatch send END-ACK(0) and discard the
+  file. Only success releases the device's temporary ZIP. Original logs and
+  diagnostic event acknowledgements are unaffected.
+
+The [MTU 23 vector](protocol/vectors/firmware-logs-v1.json) contains the
+133-byte ZIP, 17 blocks, both requests and the final acknowledgement.
+
 ## Firmware Upload
 
 BLE firmware upload uses legacy STORAGE control `0004/0004`, transfer

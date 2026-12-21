@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add optional React Native firmware log ZIP export with a 4 MiB limit,
+  bounded writes, retry and resume, cancellation and disk verification.
+
 ## 2.0.0-beta.26 (candidate)
 
 - In React Native, recover retired Android links, shorten discovery for a unique foreground reconnect candidate and retain identity checks. Distinguish a missing Stop receipt, bound slow catalog reads, and preserve resumable transfers. Includes device-reported low battery and storage-full recording errors.

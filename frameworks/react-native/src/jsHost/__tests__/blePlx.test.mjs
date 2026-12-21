@@ -955,3 +955,43 @@ test('iOS cold lookup requires the exact stored ID and control service, with no 
   assert.deepEqual(queries, [[service], [service]]);
   assert.equal(createPlatformBlePlxPort(manager, 'android').isSystemConnected, undefined);
 });
+
+test('firmware logs require a response write and Notify, active diagnostics still require Indicate', async () => {
+  const device = {
+    id: 'note',
+    mtu: 247,
+    async discoverAllServicesAndCharacteristics() {
+      return this;
+    },
+  };
+  const write = { uuid: 'control', isWritableWithResponse: true };
+  const data = { uuid: 'data', isNotifiable: true, isIndicatable: false };
+  const port = createBlePlxPort({
+    async connectToDevice() {
+      return device;
+    },
+    async cancelDeviceConnection() {
+      return device;
+    },
+    async servicesForDevice() {
+      return [{ uuid: 'service' }];
+    },
+    async characteristicsForDevice() {
+      return [write, data];
+    },
+  });
+  const ctx = context();
+  await port.connect('note', ctx);
+  await port.discoverServices('note', ctx);
+  const args = ['note', 'service', 'control', 'data', ctx];
+  assert.equal(await port.hasDiagnosticPair(...args, 'notification'), true);
+  assert.equal(await port.hasDiagnosticPair(...args), false);
+  write.isWritableWithResponse = false;
+  assert.equal(await port.hasDiagnosticPair(...args, 'notification'), false);
+  write.isWritableWithResponse = true;
+  data.isNotifiable = false;
+  data.isIndicatable = true;
+  assert.equal(await port.hasDiagnosticPair(...args, 'notification'), false);
+  assert.equal(await port.hasDiagnosticPair(...args), true);
+  await port.disconnect('note', ctx);
+});

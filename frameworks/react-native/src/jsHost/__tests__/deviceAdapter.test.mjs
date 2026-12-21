@@ -3920,3 +3920,302 @@ for (const platform of ['android', 'ios']) {
     });
   }
 }
+
+const archiveFixture = JSON.parse(
+  readFileSync(new URL('../../../../../protocol/vectors/firmware-logs-v1.json', import.meta.url), 'utf8')
+);
+async function archiveHost(t, mtu = 23, bleDiagnostics) {
+  const f = controlFixture();
+  const frames = archiveFixture.frames.map((hex) => Buffer.from(hex, 'hex'));
+  const state = {
+    frames,
+    writes: [],
+    offsets: [],
+    data: Buffer.alloc(0),
+    removed: 0,
+    secured: 0,
+    supported: true,
+    start: frames[0],
+  };
+  const file = {
+    prepare(size, offset) {
+      if (!offset) state.data = Buffer.alloc(0);
+      assert.equal(offset, state.data.length);
+      state.offsets.push(offset);
+    },
+    append(offset, chunk) {
+      assert.equal(offset, state.data.length);
+      state.data = Buffer.concat([state.data, chunk]);
+    },
+    size: () => state.data.length,
+    read: (offset, length) => state.data.subarray(offset, offset + length),
+  };
+  Object.assign(f.ports.ble, {
+    async getMtu() {
+      return mtu;
+    },
+    async observeDisconnect(id, handler) {
+      state.disconnect = handler;
+      return { async remove() {} };
+    },
+    async ensureSecure() {
+      state.secured++;
+    },
+    async hasDiagnosticPair(id, service, control, data, context, mode) {
+      assert.equal(id, 'selected');
+      assert.equal(service, f.metadata.SERVICE_BOTA_DIAGNOSTICS);
+      assert.match(control, /^B07A0007-0005/i);
+      assert.match(data, /^B07A0007-0006/i);
+      assert.equal(mode, 'notification');
+      return state.supported;
+    },
+    async subscribe(address, notify) {
+      if (address.characteristicUuid !== f.metadata.CHAR_LOG_ARCHIVE_DATA) return { async remove() {} };
+      state.notify = notify;
+      if (state.start) notify(state.start);
+      return {
+        async remove() {
+          state.removed++;
+        },
+      };
+    },
+    async write(address, value, response, context) {
+      assert.equal(address.characteristicUuid, f.metadata.CHAR_LOG_ARCHIVE_CONTROL);
+      assert.equal(response, true);
+      const packet = Buffer.from(value);
+      state.writes.push(packet);
+      if (state.onWrite) return state.onWrite(packet, context);
+      if (packet[1] === 17) state.send(packet.readUInt32LE(6));
+    },
+  });
+  state.send = (seq) => {
+    if (seq === 16) assert.equal(state.data.length, 128);
+    for (const part of seq === 0 ? frames.slice(2, 18) : frames.slice(19, 21)) state.notify(part);
+  };
+  const runtime = loadSource('../runtime.ts').createBotaReactNativeJsRuntime(f.ports, { bleDiagnostics });
+  t.after(async () => {
+    await runtime.client.destroy();
+    await f.adapter.destroy();
+    f.core.dispose();
+  });
+  await runtime.client.configure({ logLevel: 'NONE' });
+  state.connect = () =>
+    runtime.client.devices.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
+  const device = await state.connect();
+  return Object.assign(state, {
+    file,
+    run: (signal = new AbortController().signal) => runtime.exportFirmwareLogs(device, file, signal),
+  });
+}
+test('firmware ZIP accepts early START, writes each window before request and ACKs verified disk bytes', async (t) => {
+  const host = await archiveHost(t);
+  await host.run();
+  assert.deepEqual(host.writes, [host.frames[1], host.frames[18], host.frames[21]]);
+  assert.equal(host.data.toString('hex'), archiveFixture.zip);
+  assert.equal(host.removed, 1);
+  assert.equal(host.secured, 1);
+});
+test('firmware ZIP rejects unsupported devices, oversize, NACK and corrupt disk contents', async (t) => {
+  const host = await archiveHost(t);
+  host.supported = false;
+  await assert.rejects(host.run(), { code: 'unsupported_firmware' });
+  assert.equal(host.removed, 0);
+  host.supported = true;
+  host.start = Buffer.from(host.frames[0]);
+  host.start.writeUInt32LE(4194305, 6);
+  await assert.rejects(host.run(), { code: 'too_large' });
+  host.start = Buffer.from([167, 4, 1]);
+  await assert.rejects(host.run(), { code: 'no_logs' });
+  assert.deepEqual(host.offsets, []);
+  assert.deepEqual(host.writes, []);
+  host.start = host.frames[0];
+  host.file.read = (_, length) => new Uint8Array(length);
+  await assert.rejects(host.run(), { code: 'checksum_failed' });
+  assert.equal(host.writes.at(-1).toString('hex'), 'a7120403020100');
+  assert.equal(host.removed, 3);
+});
+test('firmware ZIP excludes concurrent exports and drops callbacks after cancellation', async (t) => {
+  const host = await archiveHost(t);
+  const cancel = new AbortController();
+  host.start = null;
+  const running = host.run(cancel.signal);
+  await assert.rejects(host.run(), { code: 'operation_in_progress' });
+  await new Promise((resolve) => setImmediate(resolve));
+  cancel.abort();
+  await assert.rejects(running);
+  host.notify(host.frames[0]);
+  assert.equal(host.removed, 1);
+  assert.deepEqual(host.writes, []);
+});
+
+test('firmware ZIP retries the missing sequence without appending later frames out of order', async (t) => {
+  const host = await archiveHost(t);
+  host.send = (seq) => {
+    assert.ok(seq === 0 || seq === 5);
+    if (seq === 5) assert.equal(host.data.length, 40);
+    const parts =
+      seq === 0
+        ? host.frames.slice(2, 18).filter((_, i) => i !== 5)
+        : [...host.frames.slice(7, 18), ...host.frames.slice(19, 21)];
+    for (const part of parts) host.notify(part);
+  };
+  await host.run();
+  assert.deepEqual(
+    host.writes.map((packet) => packet.toString('hex')),
+    ['a7110403020100000000', 'a7110403020105000000', 'a7120403020101']
+  );
+  assert.equal(host.data.toString('hex'), archiveFixture.zip);
+});
+
+test(
+  'firmware ZIP reconnects only the same transfer and uses the new START session ID',
+  { timeout: 5000 },
+  async (t) => {
+    const host = await archiveHost(t);
+    const send = host.send;
+    let reconnect;
+    host.send = (seq) => {
+      if (seq === 0) return send(0);
+      assert.equal(seq, 16);
+      if (!reconnect) {
+        host.disconnect('link lost');
+        host.start = Buffer.from(host.frames[0]);
+        host.start[2] = 99;
+        reconnect = new Promise((resolve) => setTimeout(resolve, 25)).then(host.connect);
+        return;
+      }
+      for (const bytes of host.frames.slice(19, 21)) {
+        const next = Buffer.from(bytes);
+        next[2] = 99;
+        host.notify(next);
+      }
+    };
+    await host.run();
+    await reconnect;
+    assert.deepEqual(host.offsets, [0, 128]);
+    assert.equal(host.writes.at(-2).toString('hex'), 'a7116303020110000000');
+    assert.equal(host.writes.at(-1).toString('hex'), 'a7126303020101');
+    assert.equal(host.data.toString('hex'), archiveFixture.zip);
+    assert.equal(host.removed, 2);
+  }
+);
+
+test('firmware ZIP retries stalled notifications three times, then unsubscribes', async (t) => {
+  const host = await archiveHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  host.send = () => {};
+  const done = assert.rejects(host.run(), { code: 'timeout' });
+  for (let i = 0; i < 4; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(host.writes.length, i + 1);
+    t.mock.timers.tick(10000);
+  }
+  await done;
+  assert.ok(host.writes.every((packet) => packet.equals(host.frames[1])));
+  assert.equal(host.removed, 1);
+});
+
+test('firmware ZIP cancels a stalled response write before releasing the subscription', async (t) => {
+  const host = await archiveHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let cancelled = false;
+  host.onWrite = (_, context) =>
+    new Promise((resolve, reject) => {
+      context.signal.addEventListener(
+        'abort',
+        () => {
+          cancelled = true;
+          reject(new Error('Native write cancelled'));
+        },
+        { once: true }
+      );
+    });
+  const done = assert.rejects(host.run(), { code: 'timeout' });
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(10000);
+  await done;
+  assert.ok(cancelled);
+  assert.equal(host.removed, 1);
+});
+
+test(
+  'firmware ZIP does not reuse a corrupt prefix after a lost negative ACK',
+  { timeout: 5000 },
+  async (t) => {
+    const host = await archiveHost(t);
+    const read = host.file.read;
+    host.file.read = (_, length) => new Uint8Array(length);
+    let reconnect;
+    host.onWrite = (packet) => {
+      if (packet[1] === 17) return host.send(packet.readUInt32LE(6));
+      if (packet[6] === 0) {
+        host.disconnect('link lost');
+        host.file.read = read;
+        reconnect = new Promise((resolve) => setTimeout(resolve, 25)).then(host.connect);
+        throw new Error('Lost ACK');
+      }
+    };
+    await host.run();
+    await reconnect;
+    assert.deepEqual(host.offsets, [0, 0]);
+    assert.equal(host.removed, 2);
+  }
+);
+
+test('firmware ZIP admits 4 MiB at MTU 517 with one write per window and bounded readback', async (t) => {
+  const events = [];
+  const host = await archiveHost(t, 517, { level: () => 'debug', onEvent: event => events.push(event) });
+  events.length = 0;
+  const size = 4 * 1024 * 1024,
+    block = 472,
+    count = Math.ceil(size / block);
+  let crc = 0,
+    written = 0,
+    read = 0;
+  const zeros = Buffer.alloc(16384);
+  for (let offset = 0; offset < size; offset += zeros.length) crc = crc32(zeros, crc);
+  const start = Buffer.from(host.frames[0]);
+  start.writeUInt32LE(size, 6);
+  start.writeUInt16LE(block, 10);
+  start.writeUInt32LE(count, 12);
+  start.writeUInt32LE(crc, 16);
+  host.start = start;
+  host.send = (from) => {
+    assert.equal(written, from * block);
+    for (let seq = from; seq < Math.min(from + 16, count); seq++) {
+      const length = Math.min(size - seq * block, block);
+      const packet = Buffer.alloc(12 + length);
+      start.copy(packet, 0, 0, 6);
+      packet[1] = 2;
+      packet.writeUInt32LE(seq, 6);
+      packet.writeUInt16LE(length, 10);
+      host.notify(packet);
+    }
+    if (from + 16 >= count) {
+      const end = Buffer.from(start.subarray(0, 10));
+      end[1] = 3;
+      end.writeUInt32LE(count, 6);
+      host.notify(end);
+    }
+  };
+  Object.assign(host.file, {
+    append(offset, bytes) {
+      assert.equal(offset, written);
+      assert.equal(bytes.length, Math.min(size - written, 7552));
+      written += bytes.length;
+    },
+    size: () => written,
+    read(offset, length) {
+      assert.equal(offset, read);
+      assert.ok(length <= zeros.length);
+      read += length;
+      return zeros.subarray(0, length);
+    },
+  });
+  await host.run();
+  assert.equal(read, size);
+  assert.equal(host.writes.length, Math.ceil(count / 16) + 1);
+  assert.ok(events.length < 20, `Expected aggregated BLE events, received ${events.length}`);
+  assert.equal(events.filter(e => e.stage === 'writes').reduce((n, e) => n + e.count, 0), host.writes.length);
+  assert.deepEqual(host.writes.at(-1), host.frames[21]);
+});

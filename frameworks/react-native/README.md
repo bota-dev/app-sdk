@@ -188,6 +188,24 @@ overlap and must not be summed. A successful wait may still yield a rejection,
 which appears on `receipt`. Check the command result for session validation
 and use firmware timestamps to isolate processing on the device.
 
+### Firmware log export
+
+The generated JS `/runtime` entry exposes `FIRMWARE_LOG_EXPORT_VERSION = 1`
+and `exportFirmwareLogs(device, file, signal)`. Call it for a user-selected,
+provisioned connection after checking the active binding. Hardware must expose
+the [optional notification pair](../../FIRMWARE_PROTOCOL.md#firmware-log-zip-export-v1).
+Streaming logs can stay off.
+
+Implement `FirmwareLogFile` using a private temporary file. On `prepare(size, offset)`
+check space and truncate at offset zero, or verify the existing prefix at a
+nonzero offset. Append each window synchronously (up to 7,552 bytes), return
+the actual disk length from `size()`, and support bounded `read(offset, length)`
+for CRC verification. The SDK allows one export and keeps no persistent
+checkpoint. It waits up to 30 seconds for the existing connection manager
+after a link loss, up to three times per export.
+Cancel on binding or account changes. Close the file before sharing its URI
+only after the promise resolves. Remove it after sharing, cancellation or error.
+
 ### Optional Bluetooth diagnostics
 
 The `/runtime` entry exposes `BLE_DIAGNOSTICS_VERSION = 1`, `BleDiagnostics`
