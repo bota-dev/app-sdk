@@ -1,5 +1,6 @@
 //! One-use personal WiFi encryption. The backend delivers the same random key
 //! over authenticated HTTPS and in a signed, device-targeted HPKE envelope.
+use super::wifi_saved::{SavedWifiFragments, SavedWifiList, SavedWifiTarget};
 use crate::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol as p,
@@ -12,12 +13,18 @@ use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-fn invalid() -> DeviceSdkError {
+pub(super) fn invalid() -> DeviceSdkError {
     DeviceSdkError::new(ErrorCode::IntegrityFailed, Operation::Provision, false)
         .with_detail("secure WiFi configuration authentication failed")
 }
 
+pub enum WifiProvisioningReply {
+    Status(u8),
+    Saved(SavedWifiList),
+}
+
 pub struct WifiProvisioning {
+    fragments: SavedWifiFragments,
     tx: [u8; 44],
     rx: [u8; 44],
     request: u64,
@@ -41,7 +48,13 @@ impl WifiProvisioning {
         let result = (|| {
             if key == [0; 32]
                 || request == 0
-                || ![1, 2].contains(&action)
+                || ![
+                    p::WIFI_ACTION_SET,
+                    p::WIFI_ACTION_DISCONNECT,
+                    p::WIFI_ACTION_FORGET,
+                    p::WIFI_ACTION_LIST_SAVED,
+                ]
+                .contains(&action)
                 || wifi_provisioning_version(grant).is_err()
                 || grant[8..14] != [0, 16, 0, 1, 0, 3]
                 || grant[14] > 2
@@ -52,6 +65,7 @@ impl WifiProvisioning {
             }
             let hkdf = Hkdf::<Sha256>::new(Some(&Sha256::digest(grant)), &key);
             let mut result = Self {
+                fragments: Default::default(),
                 tx: [0; 44],
                 rx: [0; 44],
                 request,
@@ -93,7 +107,8 @@ impl WifiProvisioning {
         self.sent = true;
         let use_saved = password.is_none();
         let password = password.unwrap_or_default();
-        if ssid.len() > 32
+        if !matches!(self.action, p::WIFI_ACTION_SET | p::WIFI_ACTION_DISCONNECT)
+            || ssid.len() > 32
             || password.len() > 64
             || ssid.contains('\0')
             || password.contains('\0')
@@ -112,6 +127,30 @@ impl WifiProvisioning {
         plaintext.extend_from_slice(&[ssid.len() as u8, password_length]);
         plaintext.extend_from_slice(ssid.as_bytes());
         plaintext.extend_from_slice(password.as_bytes());
+        self.encrypt(&plaintext)
+    }
+    pub fn seal_management(
+        &mut self,
+        target: Option<&SavedWifiTarget>,
+    ) -> Result<Vec<u8>, DeviceSdkError> {
+        if self.sent || self.finished {
+            return Err(invalid());
+        }
+        self.sent = true;
+        let payload = match (self.action, target) {
+            (p::WIFI_ACTION_FORGET, Some(target)) => target.encode(),
+            (p::WIFI_ACTION_LIST_SAVED, None) => Ok(vec![p::WIFI_SAVED_VERSION, 0]),
+            _ => Err(invalid()),
+        };
+        match payload {
+            Ok(bytes) => self.encrypt(&Zeroizing::new(bytes)),
+            Err(error) => {
+                self.finished = true;
+                Err(error)
+            }
+        }
+    }
+    fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
         let header = self.header(1);
         let aad = [p::WIFI_PROVISIONING_AAD, &header].concat();
         let cipher = ChaCha20Poly1305::new_from_slice(&self.tx[..32]).map_err(|_| invalid())?;
@@ -120,7 +159,7 @@ impl WifiProvisioning {
             .encrypt(
                 (&nonce).into(),
                 Payload {
-                    msg: &plaintext,
+                    msg: plaintext,
                     aad: &aad,
                 },
             )
@@ -135,10 +174,39 @@ impl WifiProvisioning {
         }
     }
     pub fn open_result(&mut self, wire: &[u8]) -> Result<u8, DeviceSdkError> {
-        let valid = self.sent && !self.finished;
+        match self.accept_result(wire)? {
+            Some(WifiProvisioningReply::Status(code)) => Ok(code),
+            _ => Err(invalid()),
+        }
+    }
+    pub fn accept_result(
+        &mut self,
+        wire: &[u8],
+    ) -> Result<Option<WifiProvisioningReply>, DeviceSdkError> {
+        if !self.sent || self.finished {
+            self.finished = true;
+            return Err(invalid());
+        }
+        let list = self.action == p::WIFI_ACTION_LIST_SAVED;
         self.finished = true;
+        let result_header = self.header(2);
+        let fragment_header = self.header(p::WIFI_SAVED_FRAGMENT_KIND);
+        let wire = if list {
+            match self.fragments.collect(wire, fragment_header)? {
+                Some(frame) => frame,
+                None => {
+                    self.finished = false;
+                    return Ok(None);
+                }
+            }
+        } else {
+            wire
+        };
         let result = (|| {
-            if !valid || wire.len() != 29 || wire[..12] != self.header(2) {
+            if !(29..=p::WIFI_SAVED_MAX_FRAME_BYTES).contains(&wire.len())
+                || wire[..12] != result_header
+                || (!list && wire.len() != 29)
+            {
                 return Err(invalid());
             }
             let aad = [p::WIFI_PROVISIONING_AAD, &wire[..12]].concat();
@@ -155,10 +223,25 @@ impl WifiProvisioning {
                     )
                     .map_err(|_| invalid())?,
             );
-            if plain.len() != 1 || plain[0] > 4 {
+            if list && plain[0] == 0 {
+                return Ok(Some(WifiProvisioningReply::Saved(SavedWifiList::decode(
+                    &plain,
+                )?)));
+            }
+            let code = plain[0];
+            let valid = if list || self.action == p::WIFI_ACTION_FORGET {
+                code <= p::WIFI_CONFIG_STORAGE_ERROR
+                    || matches!(
+                        code,
+                        p::WIFI_SAVED_STALE | p::WIFI_SAVED_NOT_ALLOWED | p::WIFI_SAVED_BUSY
+                    )
+            } else {
+                code <= p::WIFI_CONFIG_AUTH_FAILED
+            };
+            if plain.len() != 1 || !valid {
                 return Err(invalid());
             }
-            Ok(plain[0])
+            Ok(Some(WifiProvisioningReply::Status(code)))
         })();
         self.rx.zeroize();
         result

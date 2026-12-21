@@ -238,6 +238,10 @@ internal fun WiFiConfigResult.toWritableMap(): WritableMap = Arguments.createMap
             putBoolean("success", false)
             putString("error", "storage_error")
         }
+        WiFiConfigResult.AuthFailed -> {
+            putBoolean("success", false)
+            putString("error", "auth_failed")
+        }
         is WiFiConfigResult.Unknown -> {
             putBoolean("success", false)
             putString("error", "unknown")

@@ -17,6 +17,9 @@ export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & RecordingActivityAd
   writeDeviceCertificateWithReceipt(device: NativeConnectedDevice, certPem: string, privkeyPem: string): Promise<void>;
   deliverCloudCommandEnvelope: (device: Parameters<Spec['readAuthNonce']>[0], delivery: CloudCommandEnvelope) => Promise<void>;
   configureSecureWiFi: Spec['configureWiFi'];
+  readSavedWiFiCapabilities(device: NativeConnectedDevice): Promise<import('./models/Device').SavedWiFiCapabilities>;
+  listSavedWiFi(device: NativeConnectedDevice, grant: string): Promise<import('./models/Device').SavedWiFiResult>;
+  forgetWiFi(device: NativeConnectedDevice, target: import('./models/Device').SavedWiFiTarget, grant: string): Promise<import('./models/Device').SavedWiFiResult>;
   connectSavedWiFi: (device: NativeConnectedDevice, ssid: string, grant: string) => ReturnType<Spec['configureWiFi']>;
   readWiFiProvisioningVersion: (device: Parameters<Spec['readWiFiStatus']>[0]) => Promise<number>;
   syncEncryptedRecordingV2LocalWifi: Spec['syncEncryptedRecordingV2'];

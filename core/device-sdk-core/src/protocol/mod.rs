@@ -62,3 +62,6 @@ pub use regulatory::*;
 
 #[cfg(any(feature = "local-mode", test))]
 pub mod local_mode;
+
+mod wifi_saved;
+pub use wifi_saved::*;

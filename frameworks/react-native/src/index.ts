@@ -104,6 +104,7 @@ export type {
   ReconnectOptions,
   ScanOptions,
   StorageInfo,
+  SavedWiFiCapabilities, SavedWiFiTarget, SavedWiFiResult, SavedWiFiGrant,
   WiFiConfigGrant,
   WiFiConfigResult,
   WiFiCredentials,

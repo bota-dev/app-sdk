@@ -1,3 +1,4 @@
+import type { SavedWiFiCapabilities, SavedWiFiResult, SavedWiFiTarget } from '../models/Device';
 import type { RecordingActivity, RecordingActivityListener } from '../recordingActivity';
 import { timed, type RecordingTiming } from '../managers/recordingTiming';
 import type { NativeConnectedDevice } from '../specs/NativeBotaDeviceSDK';
@@ -82,6 +83,10 @@ export class JsDeviceControls {
   private lastActivity?: { generation: string; value: RecordingActivity };
   private pauseCapability?: { generation: string; supported: boolean };
   private recordingFormat?: { generation: string; value: 'legacy' | 'selected' | 'uncertain' };
+  private savedCapabilities?: { generation: string; value: SavedWiFiCapabilities };
+  private savedSnapshot?: {
+    generation: string; binding: number; snapshotId: string; allowed: Map<number, string>;
+  };
   private uncertainRecordingReceipt?: string;
   private readonly metadata: Record<string, JsValue>;
   private readonly observers = new Map<string, Observer>();
@@ -155,6 +160,8 @@ export class JsDeviceControls {
   close(context?: JsHostContext): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this.savedSnapshot = undefined;
+    this.savedCapabilities = undefined;
     this.scopeSignal?.removeEventListener('abort', this.invalidateScope);
     const observers = [...this.observers];
     // Preserve the captured owners until the current close lease can issue STOP.
@@ -321,6 +328,12 @@ export class JsDeviceControls {
         return this.configureWiFi(json(args[1]), '', json(args[2]), connection, context, true);
       case 'disconnectWiFi':
         return this.configureWiFi('', '', undefined, connection, context);
+      case 'readSavedWiFiCapabilities':
+        return this.probeSavedWiFi(connection, context);
+      case 'listSavedWiFi':
+        return this.configureWiFi('', '', json(args[1]), connection, context, false, 'list_saved');
+      case 'forgetWiFi':
+        return this.configureWiFi('', '', json(args[2]), connection, context, false, 'forget', args[1] as SavedWiFiTarget);
       case 'readWiFiProvisioningVersion':
         return this.readWiFiProvisioningVersion(connection, context);
       case 'readWiFiStatus':
@@ -628,8 +641,32 @@ export class JsDeviceControls {
     return this.codec('wifiProvisioning', { Capability: { bytes: publicBytes(capability) } });
   }
 
+  private async probeSavedWiFi(connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
+    if (this.savedCapabilities?.generation === connection.generation) return { ...this.savedCapabilities.value };
+    this.savedSnapshot = undefined;
+    this.savedCapabilities = undefined;
+    const probe = record(this.codec('wifiProvisioning', 'SavedProbe'));
+    const capacity = Math.min(this.capacity(connection), 512);
+    let reply: JsValue;
+    try {
+      reply = await this.withResult('SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_SCAN', connection, context,
+        value => this.codec('wifiProvisioning', { SavedCapability: { bytes: publicBytes(value), capacity } }),
+        begin => {
+          begin();
+          return this.writeBytes(bytes(probe.command!), 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_SCAN', connection, context);
+        }, Number(probe.timeoutMs));
+    } catch (error) {
+      if ((error as { code?: string })?.code !== 'timeout') throw error;
+      return { list: false, forget: false, maxForgetSsidBytes: 0 };
+    }
+    this.requireOwner(connection, context);
+    this.savedCapabilities = { generation: connection.generation, value: { ...record(reply) } as SavedWiFiCapabilities };
+    return reply;
+  }
+
   private async configureWiFi(ssid: JsValue, password: JsValue, grant: unknown,
-    connection: JsControlConnection, context: JsHostContext, useSaved = false): Promise<JsValue> {
+    connection: JsControlConnection, context: JsHostContext, useSaved = false,
+    management?: 'list_saved' | 'forget', target?: SavedWiFiTarget): Promise<JsValue> {
     let authority: Record<string, JsValue>;
     try { authority = record(typeof grant === 'string' ? JSON.parse(grant) : json(grant)); }
     catch { throw controlError('invalid_input', context.operation); }
@@ -637,6 +674,23 @@ export class JsDeviceControls {
     if (!['bota-wifi-config-v2', 'bota-wifi-config-v3'].includes(String(authority.format)) || !Number.isFinite(expiry) || expiry <= Date.now()) {
       throw controlError('invalid_input', context.operation);
     }
+    if (management) {
+      if (authority.action !== management || this.savedCapabilities?.generation !== connection.generation ||
+          !this.savedCapabilities.value.list) throw controlError('unsupported_capability', context.operation);
+      if (management === 'forget') {
+        const snapshot = this.savedSnapshot;
+        if (!this.savedCapabilities.value.forget || !target || !snapshot ||
+            snapshot.generation !== connection.generation || snapshot.binding !== authority.bindingGeneration ||
+            snapshot.snapshotId !== target.snapshotId || !snapshot.allowed.has(target.ref) ||
+            snapshot.allowed.get(target.ref) !== target.ssid) {
+          throw controlError('invalid_input', context.operation);
+        }
+      }
+    } else if (authority.action !== 'set' && authority.action !== 'disconnect') {
+      throw controlError('invalid_input', context.operation);
+    }
+    // Mutations and replacement queries both retire all previous deletion references.
+    this.savedSnapshot = undefined;
     const version = await this.readWiFiProvisioningVersion(connection, context);
     if (authority.format !== `bota-wifi-config-v${version}`) {
       throw controlError('unsupported_capability', context.operation);
@@ -647,23 +701,39 @@ export class JsDeviceControls {
     const prepared = record(this.codec('wifiProvisioning', { Create: {
       grant: authority, ssid, password, nonce, serial: connection.device.serialNumber, capacity,
       ...(useSaved ? { useSaved: true } : {}),
+      ...(target ? { target: json(target) } : {}),
     } }));
     const id = prepared.id!;
     const credentials = bytes(prepared.credentials);
     const chunks = array(prepared.chunks).map(value => bytes(value));
     try {
-      return await this.withResult('SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_STATUS', connection, context,
+      const response = await this.withResult('SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_STATUS', connection, context,
         value => {
           const wire = publicBytes(value);
           // Ordinary connection-state events are not configuration receipts.
           if (wire[0] !== 0xb2) return null;
+          if (wire.length > capacity) throw controlError('protocol_error', context.operation);
           return this.codec('wifiProvisioning', { Result: { id, bytes: wire } });
         }, async beginResults => {
-          beginResults();
           for (const chunk of chunks) await this.writeBytes(chunk, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_GRANT', connection, context);
-          if (Date.now() >= expiry) throw controlError('invalid_input', context.operation);
-          await this.writeBytes(credentials, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_CREDENTIAL', connection, context);
+          await this.writeBytes(credentials, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_CREDENTIAL', connection, context, () => {
+            if (Date.now() >= expiry) throw controlError('invalid_input', context.operation);
+            beginResults();
+          });
         });
+      this.requireOwner(connection, context);
+      if (management === 'list_saved') {
+        const { list } = response as SavedWiFiResult;
+        if (list) {
+          const allowed = new Map<number, string>();
+          for (const item of list.networks) {
+            if (item.canForget && item.source === 'personal') allowed.set(item.ref, item.ssid);
+          }
+          this.savedSnapshot = { generation: connection.generation, binding: Number(authority.bindingGeneration),
+            snapshotId: list.snapshotId, allowed };
+        }
+      }
+      return response;
     } finally {
       credentials.fill(0); for (const chunk of chunks) chunk.fill(0);
       this.codec('wifiProvisioning', { Free: { id } });

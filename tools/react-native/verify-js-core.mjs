@@ -101,6 +101,16 @@ for (const [action, opcode] of [['pause', 0x12], ['resume', 0x13]]) {
 }
 assert.equal(matchedActivity([0, 0, 0, 0, 0, 0]).result, null);
 
+for (const [status, error] of [[1, 'invalid_grant'], [5, 'auth_failed']]) {
+  const result = codec('decodeWiFiConfigResult', { bytes: [status] });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.success, false);
+  assert.equal(result.result.error, error);
+}
+assert.deepEqual(codec('wifiProvisioning', 'SavedProbe').result.command, [2, 1]);
+assert.deepEqual(codec('wifiProvisioning', { SavedCapability: { bytes: [4,1,3], capacity: 182 } }).result,
+  {list: true, forget: true, maxForgetSsidBytes: 32});
+assert.equal(codec('decodeWiFiStatusEvent', { bytes: [0xb2,3,4,0,...Array(20).fill(0)] }).result, null);
 const wifiStatus = codec('decodeWiFiStatusEvent', { bytes: [2, 80, 4, 66, 111, 116, 97] });
 assert.equal(wifiStatus.ok, true);
 assert.equal(wifiStatus.result.status, 'connected');

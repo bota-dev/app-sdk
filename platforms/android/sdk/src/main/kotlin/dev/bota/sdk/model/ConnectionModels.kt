@@ -49,6 +49,7 @@ public sealed interface WiFiConfigResult {
     public data object GrantExpired : WiFiConfigResult
     public data object DecryptionError : WiFiConfigResult
     public data object StorageError : WiFiConfigResult
+    public data object AuthFailed : WiFiConfigResult
     public data class Unknown(public val rawValue: UByte) : WiFiConfigResult
 }
 

@@ -81,6 +81,7 @@ public enum WiFiConfigResult: Equatable, Sendable {
     case grantExpired
     case decryptionError
     case storageError
+    case authFailed
     case unknown(UInt8)
 }
 

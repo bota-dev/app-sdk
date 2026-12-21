@@ -183,6 +183,7 @@ internal object BotaAndroidMapper {
         WiFiConfigResult.GrantExpired -> BotaWifiConfigResultMessage("grantExpired")
         WiFiConfigResult.DecryptionError -> BotaWifiConfigResultMessage("decryptionError")
         WiFiConfigResult.StorageError -> BotaWifiConfigResultMessage("storageError")
+        WiFiConfigResult.AuthFailed -> BotaWifiConfigResultMessage("authFailed")
         is WiFiConfigResult.Unknown -> BotaWifiConfigResultMessage("unknown", value.rawValue.toLong())
     }
 

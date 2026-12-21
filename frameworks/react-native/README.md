@@ -51,8 +51,33 @@ Request a fresh personal WiFi `set` grant, then call
 `devices.connectSavedWiFi(device.id, network.ssid, grant)`. Preserve the exact
 SSID. A successful receipt means the device scheduled the request. Show the
 network as connected after the device reports a connected status for that SSID.
-When `isSaved` is false or absent, use the regular join form. See the
+When `isSaved` is false or absent, use the regular join form.
+
+Both `configureSecureWiFi` and `connectSavedWiFi` return
+`{ success: false, error: 'auth_failed' }` for an authenticated incorrect-password
+result (`0x05`). Prompt for the current password, then submit it through
+`configureSecureWiFi` with a fresh grant after confirmation. Keep
+`invalid_grant` (`0x01`) separate because it also covers other connection
+failures. Never infer a wrong password from an exception or status update. See the
 [firmware contract](../../FIRMWARE_PROTOCOL.md#device-saved-wifi-networks-unreleased).
+
+### Listing and forgetting profiles (unreleased)
+
+The generated Android and iOS runtime supports a separate
+[management capability](../../protocol/wifi-config-v2.md#saved-profile-management-proposal-v1).
+Use `devices.readSavedWiFiCapabilities(device.id)` on each connection. Hide
+management without `list`. Call `devices.listSavedWiFi(device.id, grant)`
+with a fresh `list_saved` grant to include out-of-range networks. Use the
+authenticated `result.list.networks` and retain `result.list.snapshotId` as
+a string. Keep failures distinct from an empty list.
+
+Enable removal only with `forget` capability, a personal `canForget` row and
+an SSID within `maxForgetSsidBytes` in UTF-8. Confirm the selection and warn
+about disconnection for `isCurrent`. Request a new `forget` grant and call
+`devices.forgetWiFi(device.id, { snapshotId, ref, ssid }, grant)`. Preserve
+the exact returned values locally. Keep these fields out of grant requests,
+logs and persistence. Refresh with a fresh list grant and observe radio status
+separately. Never replay a deletion after a lost result or stale selection.
 
 ## Device firmware update status
 
