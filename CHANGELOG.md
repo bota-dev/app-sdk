@@ -27,7 +27,7 @@ tracked separately.
 
 ## Unreleased
 
-- Deprovision and authenticated factory reset expose firmware result `0x05` as
+- Deprovision and authenticated factory reset expose Goer firmware result `0x05` as
   `device_busy`. Factory reset retains the original status and operation on
   rejection and accepts a deletion count only in an exact three-byte success.
 

@@ -215,8 +215,9 @@ constantGroups:
     PROVISIONING_STORAGE_ERROR: 2
     PROVISIONING_CHUNK_ERROR: 3
     PROVISIONING_ALREADY_PAIRED: 4
+    # Goer deprovision (command 0x05) and factory-reset (0x06) replies only.
+    # Goer reserves 0x06/0x07 in these replies. Other phases share this characteristic.
     PROVISIONING_BUSY: 5
-    # 6 and 7 are reserved.
   wifi_config_results:
     WIFI_CONFIG_SUCCESS: 0
     WIFI_CONFIG_INVALID_GRANT: 1

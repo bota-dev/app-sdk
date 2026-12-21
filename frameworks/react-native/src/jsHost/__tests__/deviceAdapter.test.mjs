@@ -1901,8 +1901,14 @@ test('generated provisioning waits for exact application material and subscribes
   await f.adapter.destroy();
 });
 
-for (const encrypted of [false, true]) {
-  test(`public RN runtime ${encrypted ? 'provisions encrypted' : 'rejects plaintext'} credentials through the client bridge`,
+for (const [scenario, encrypted, status] of [
+  ['provisions encrypted credentials', true, 0],
+  ['rejects plaintext credentials', false, 0],
+  ...[5, 6, 7].map(status => [
+    `preserves status 0${status} as an ordinary token provisioning refusal`, true, status,
+  ]),
+]) {
+  test(`public RN runtime ${scenario} through the client bridge`,
     { timeout: 5000 }, async () => {
       const f = fixture();
       f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
@@ -1921,7 +1927,7 @@ for (const encrypted of [false, true]) {
       f.ports.ble.write = async (address, bytes, response, context) => {
         await write(address, bytes, response, context);
         if (address.characteristicUuid === characteristic && bytes[0] + 1 === bytes[1]) {
-          notify(Uint8Array.of(0));
+          notify(Uint8Array.of(status));
         }
       };
       const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
@@ -1930,12 +1936,16 @@ for (const encrypted of [false, true]) {
         await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
         const manager = runtime.client.devices;
         const device = await manager.connect({ id: 'selected', rssi: -50, discoveredAt: new Date(0) });
-        if (encrypted) await manager.provisionEnvelope(device, credential.toString('base64url'), 'development');
-        else {
+        if (!encrypted) {
           await assert.rejects(manager.provision(device, credential.toString('ascii'), 'development'), { code: 'INVALID_TOKEN' });
           assert.deepEqual(writesBeyondTimeSync(f), []);
           return;
         }
+        const attempt = manager.provisionEnvelope(device, credential.toString('base64url'), 'development');
+        if (status === 0) await attempt;
+        else await assert.rejects(attempt, {
+          code: 'protocol_rejected', operation: 'provision', protocolStatus: status, retryable: false,
+        });
         const writes = writesBeyondTimeSync(f);
         assert.deepEqual(writes.map(call => call[1].characteristicUuid), [f.metadata.CHAR_API_ENDPOINT, characteristic]);
         assert.deepEqual(writes[0][2], [0]);
