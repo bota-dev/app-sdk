@@ -115,6 +115,7 @@ services:
       - { name: CHAR_LOCAL_WIFI_CAPABILITIES, uuid: B07A000B-0001-1000-8000-00805F9B34FB }
       - { name: CHAR_LOCAL_WIFI_CONTROL, uuid: B07A000B-0002-1000-8000-00805F9B34FB }
       - { name: CHAR_LOCAL_WIFI_EVENT, uuid: B07A000B-0003-1000-8000-00805F9B34FB }
+      - { name: CHAR_LOCAL_WIFI_MARKERS, uuid: B07A000B-0004-1000-8000-00805F9B34FB }
 
   # Retired country-v1 allocation. Kept reserved; public installers reject it.
   - name: SERVICE_BOTA_REGULATORY

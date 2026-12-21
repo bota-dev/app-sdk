@@ -61,6 +61,7 @@ test('real client provider redaction retains only recognized managed prepare dia
     Object.assign(new Error('private-body'), { code: 'BOTA_UPLOAD_HTTP_403' }),
     Object.assign(new Error('private-body'), { code: 'BOTA_UPLOAD_RECORDING_DELETED' }),
     Object.assign(new Error('private-body'), { code: 'BOTA_UPLOAD_RECORDING_UNAVAILABLE' }),
+    Object.assign(new Error('private-body'), { code: 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED' }),
   ]) {
     const f = fixture(); f.failure = failure;
     await assert.rejects(f.create().sync(device, recording, target), error => {

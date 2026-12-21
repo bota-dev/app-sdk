@@ -178,6 +178,8 @@ pub struct ManagedUploadSession {
     pub expires_at: String,
     pub state: Option<String>,
     pub channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markers_required: Option<bool>,
     pub ciphertext_length: Option<u64>,
     pub ciphertext_sha256: Option<String>,
     pub plaintext_length: Option<u64>,
@@ -562,6 +564,9 @@ impl ManagedUploadInput {
         });
         if let Some(local) = &self.capability.local_wifi_raw_value_hex {
             body["local_wifi_capabilities_base64"] = json!(base64(&unhex(local)?));
+            if self.recording.markers_required == Some(true) {
+                body["markers_required"] = json!(true);
+            }
         }
         Ok(body)
     }
@@ -599,7 +604,7 @@ impl ManagedUploadInput {
             return Err(ManagedUploadError::InvalidInput);
         }
         if let Some(local) = &self.capability.local_wifi_raw_value_hex {
-            if !hex(local, 16) || r.markers_required == Some(true) || self.checkpoint.is_some() {
+            if !hex(local, 16) || self.checkpoint.is_some() {
                 return Err(ManagedUploadError::InvalidInput);
             }
             crate::protocol::decode_local_wifi_capabilities(&unhex(local)?, 185)
@@ -829,6 +834,9 @@ impl ManagedUploadSession {
         if Some(&self.session_id) != entry.session_id.as_ref()
             || Some(self.owner_revision) != entry.owner_revision
             || (!input.dashboard() && self.channel.as_deref() != Some(input.channel()))
+            || (self.channel.as_deref() == Some("local_wifi")
+                && self.markers_required.unwrap_or(false)
+                    != input.recording.markers_required.unwrap_or(false))
             || self.ciphertext_length != Some(decimal(&input.recording.ciphertext_length, SAFE)?)
             || self.ciphertext_sha256.as_ref() != Some(&input.recording.ciphertext_sha256)
         {
@@ -1233,6 +1241,20 @@ impl ManagedUploadRequest {
                         proof["expectedSuccessor"] = json!(entry);
                     }
                     proof["entry"] = json!(entry);
+                    // A fresh Dashboard lookup returning the original active BLE owner
+                    // proves that a rejected marked handoff has no accepted successor.
+                    if *status == 200
+                        && input.recording.markers_required == Some(true)
+                        && input.channel() == "ble"
+                        && session.channel.as_deref() == Some("ble")
+                        && matches!(
+                            session.state.as_deref(),
+                            Some("created" | "staging" | "staged")
+                        )
+                        && previous.as_ref().is_some_and(|old| old == &entry)
+                    {
+                        proof["activeMarkedBleParent"] = json!(true);
+                    }
                     proof["created"] = json!(*status == 201);
                     proof
                 }
@@ -1438,6 +1460,15 @@ impl ManagedUploadRequest {
                     }
                 } else if !expired {
                     body["reason"] = json!("nonce_changed");
+                }
+                // Replay the recorded destination even if the user has since switched back.
+                let destination = route
+                    .as_ref()
+                    .map(|r| r.channel.as_str())
+                    .or(source_channel.as_deref())
+                    .unwrap_or(input.channel());
+                if destination == "local_wifi" && input.recording.markers_required == Some(true) {
+                    body["markers_required"] = json!(true);
                 }
                 let mut value = plan(format!("{}/recover", input.session_path(entry)?), body)?;
                 value["recoveryRoute"] = json!(route);

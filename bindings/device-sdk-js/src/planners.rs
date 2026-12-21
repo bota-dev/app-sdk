@@ -118,6 +118,8 @@ struct Receipt {
 #[serde(rename_all = "camelCase")]
 struct AdmittedDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
+    marker_context_digest: Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     extended_manifest_length: Option<usize>,
     blob_kind: u8,
     markers_required: bool,
@@ -696,7 +698,6 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
             } else {
                 auth.channels & 1 != 0
             }
-            && (!request.local_wifi || !markers_required)
             && auth.flags & !wire::ENCRYPTED_UPLOAD_V2_AUTH_KNOWN_MASK == 0
             && (auth.flags & wire::ENCRYPTED_UPLOAD_V2_AUTH_GENERIC_TARGET == 0
                 || (request.capabilities.flags & wire::ENCRYPTED_UPLOAD_V2_CAP_GENERIC_TARGET
@@ -711,6 +712,7 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
             && auth.ciphertext_sha256 == request.ciphertext_sha256,
         "authorization does not match the selected encrypted recording",
     )?;
+    let mut marker_context_digest = None;
     if markers_required {
         let marker =
             &input.bytes[input.bytes.len() - wire::RECORDING_MARKER_AUTHORIZATION_LENGTH..];
@@ -722,8 +724,12 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
             header.kind == wire::RECORDING_MARKER_AUTHORIZATION,
             "marked admission has no marker authorization",
         )?;
+        if request.local_wifi {
+            marker_context_digest = Some(header.context_digest);
+        }
     }
     Ok(AdmittedDocument {
+        marker_context_digest,
         extended_manifest_length: recipient.extended().then_some(recipient.manifest_length),
         blob_kind,
         markers_required,
@@ -731,9 +737,6 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
     })
 }
 fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
-    if input.request.local_wifi && input.markers_required {
-        return Err(invalid("local WiFi does not admit marked receipts"));
-    }
     let request = &input.request;
     v2::validate_request(request)?;
     let blob_kind = if input.markers_required {
@@ -759,15 +762,17 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
     {
         return Err(invalid("completion receipt shape is invalid"));
     }
+    let mut expected_context = None;
     let generic = if input.authorization.is_empty() {
         false
     } else {
-        admit_authorization(Authorization {
+        expected_context = admit_authorization(Authorization {
             request: request.clone(),
             bytes: input.authorization.clone(),
             checkpoint: None,
             markers_required: Some(input.markers_required),
-        })?;
+        })?
+        .marker_context_digest;
         !input.markers_required
             && decode_encrypted_upload_v2_authorization_identity(&input.authorization)?.flags
                 & wire::ENCRYPTED_UPLOAD_V2_AUTH_GENERIC_TARGET
@@ -822,8 +827,15 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
             header.kind == wire::RECORDING_MARKER_COMPLETION,
             "marked receipt has no logical completion document",
         )?;
+        if request.local_wifi {
+            identity(
+                expected_context == Some(header.context_digest),
+                "marker receipt does not match the local authorization",
+            )?;
+        }
     }
     Ok(AdmittedDocument {
+        marker_context_digest: None,
         extended_manifest_length: None,
         blob_kind,
         markers_required: input.markers_required,
@@ -1268,7 +1280,7 @@ mod tests {
         bytes
     }
     #[test]
-    fn local_authorization_has_exact_channel_and_cannot_open_ble_or_accept_markers() {
+    fn local_authorization_has_exact_channel_and_matches_marked_profile() {
         let mut authorization = vector("authorization-development");
         let auth = decode_encrypted_upload_v2_authorization_identity(&authorization).unwrap();
         let mut request = request();
@@ -1309,13 +1321,13 @@ mod tests {
             ),
         ]
         .concat();
-        assert!(
-            call(
+        for expected in [true, false] {
+            let result = call(
                 "validateEncryptedUploadV2Authorization",
-                object!({"request":value(&request),"bytes":marked})
-            )
-            .is_err()
-        );
+                object!({"request":value(&request),"bytes":marked,"markersRequired":expected}),
+            );
+            assert_eq!(result.is_ok(), expected);
+        }
         assert!(
             call(
                 "planEncryptedUploadV2Opening",

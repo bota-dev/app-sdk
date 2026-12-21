@@ -566,15 +566,32 @@ test('the exact generated workflow owner cancellation aborts submitted HTTP and 
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
-test('marked admission and completion relay both signed documents while marker upload uses scoped file handles', async () => {
+for (const scenario of ['ble', 'local_wifi', 'ready', 'processing']) test('marked relay sends both signed documents and retries a missing batch after manifest acceptance: ' + scenario, async () => {
+  const local = scenario !== 'ble';
+  const retry = ['ready', 'processing'].includes(scenario);
   const contextDocument = Buffer.alloc(176, 2), markerAuthorization = Buffer.alloc(280, 3), markerReceipt = Buffer.alloc(296, 4);
   const seal = Buffer.alloc(200, 1), page = Buffer.alloc(216, 2);
+  const channel = local ? { channel: 'local_wifi', markers_required: true } : {};
+  let admitted = false, submitted = false;
   const f = fixture((url, request) => {
+    if (retry && url.endsWith(preparePath)) {
+      admitted = true;
+      return response(url, 200, prepared({ ...channel, state: scenario }));
+    }
+    if (url.endsWith('/sessions')) {
+      assert.equal(JSON.parse(request.body).markers_required, local ? true : undefined);
+      return response(url, 201, session());
+    }
+    if (local && url.endsWith(SESSION) && !admitted) {
+      admitted = true;
+      return response(url, 200, session(channel));
+    }
     if (url.includes('/markers/authorization?')) return response(url, 200, { profile: 'recording-markers/1',
       context_base64: contextDocument.toString('base64'), authorization_base64: markerAuthorization.toString('base64'),
       authorization_sha256: hex(markerAuthorization) });
-    if (url.endsWith('/markers/batch')) return response(url, 200, {});
-    if (url.endsWith(SESSION)) return response(url, 200, session({ state: 'published', plaintext_length: 608,
+    if (url.endsWith('/markers/batch')) { submitted = true; return response(url, 202, {}); }
+    if (retry && !submitted) return response(url, 409, conflict);
+    if (url.endsWith(SESSION)) return response(url, 200, session({ ...channel, state: 'published', plaintext_length: 608,
       completion_receipt_base64: receipt.toString('base64'), completion_receipt_sha256: hex(receipt),
       marker_completion_receipt_base64: markerReceipt.toString('base64'), marker_completion_receipt_sha256: hex(markerReceipt) }));
     return baseHandler(url, request);
@@ -584,10 +601,19 @@ test('marked admission and completion relay both signed documents while marker u
   f.options.files.metadata = async handle => ({ durableUnits: String(handle.id === 'marker-0' ? seal.length : page.length) });
   f.options.files.read = async handle => Uint8Array.from(handle.id === 'marker-0' ? seal : page);
   try {
-    const request = input(); request.recording.markersRequired = true;
+    const request = retry ? dashboardInput('upload-1') : input();
+    request.recording.markersRequired = true;
+    if (local) request.capability.localWifiRawValueHex = wifiCaps;
     await f.backend.prepare(JSON.stringify(request));
     const material = f.materials.get('upload-1');
     assert.equal((await material.authorization(f.context())).length, 864);
+    if (retry) {
+      assert.deepEqual(material.transfer, { transport: 'local_wifi', published: false });
+      assert.equal(await material.reconcileStaging(manifest, evidence, f.context()), false);
+      await material.submitManifest(manifest, evidence, f.context());
+      assert.equal(f.nonceState.reads, 0);
+      assert.equal(f.uploads.length, 0);
+    }
     await material.submitMarkers(documents, evidence, f.context());
     const body = JSON.parse(f.calls.find(call => call.url.endsWith('/markers/batch')).request.body);
     assert.equal(body.seal_base64, seal.toString('base64')); assert.deepEqual(body.pages_base64, [page.toString('base64')]);
@@ -849,22 +875,34 @@ test('an exact tombstone persists without a pointer and stops later attempts', a
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
 
-for (const target of ['ble', 'local_wifi']) test('signed handoff and restart retain the exact prior owner when switching to ' + target, async () => {
+for (const [target, marked] of [['ble', false], ['local_wifi', false], ['local_wifi', true]]) {
+test('signed handoff and restart retain the exact prior owner when switching to ' + target + (marked ? ' marked' : ''), async () => {
   const source = target === 'ble' ? 'local_wifi' : 'ble';
+  const request = (id, entry) => {
+    const input = JSON.parse(requestFor(id, target, entry));
+    if (marked) input.recording.markersRequired = true;
+    return JSON.stringify(input);
+  };
   const old = prepared({ channel: source });
-  const child = prepared({ channel: target, session_id: SUCCESSOR, owner_revision: 3 });
+  const next = { channel: target, session_id: SUCCESSOR, owner_revision: 3, ...(marked ? { markers_required: true } : {}) };
+  const child = prepared(next);
   let moved = false, wrongNonce = true;
   const f = fixture((url, req) => {
     if (url.endsWith(preparePath)) return response(url, 200, moved ? child : old);
     if (url.endsWith(SESSION)) return response(url, 200, { ...old, state: 'expired' });
     if (url.endsWith('/recover')) { moved = true; return response(url, 200, child); }
     if (url.endsWith(SUCCESSOR)) return response(url, 200, wrongNonce ?
-      prepared({ channel: target, session_id: SUCCESSOR, owner_revision: 3 }, 3) : child);
+      prepared(next, 3) : child);
+    if (marked && url.endsWith(SUCCESSOR + '/markers/authorization?owner_revision=3')) {
+      const marker = Buffer.alloc(280, 3);
+      return response(url, 200, { profile: 'recording-markers/1', context_base64: Buffer.alloc(176, 2).toString('base64'),
+        authorization_base64: marker.toString('base64'), authorization_sha256: hex(marker) });
+    }
     throw new Error('unexpected request');
   });
   try {
     f.nonceState.value = '07'.repeat(16);
-    await assert.rejects(f.backend.prepare(requestFor('lost', target)), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    await assert.rejects(f.backend.prepare(request('lost')), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
     assert.deepEqual(owner(f).entry, original);
     assert.equal(owner(f).recoveryRoute.channel, target);
     assert.equal(owner(f).localRecoveryParents, undefined);
@@ -873,7 +911,7 @@ for (const target of ['ble', 'local_wifi']) test('signed handoff and restart ret
     f.backend = createJsEncryptedUploadV2Backend(f.options);
     const imported = { priorAuthorizationNonceSha256: hex(Buffer.alloc(16, 7)), priorRecoveryNonceBase64: Buffer.alloc(16, 9).toString('base64') };
     for (const id of ['retry', 'restart']) {
-      const result = JSON.parse(await f.backend.prepareWithRecovery(requestFor(id, target, original), undefined, undefined, imported));
+      const result = JSON.parse(await f.backend.prepareWithRecovery(request(id, original), undefined, undefined, imported));
       assert.equal(result.uploadSessionId, SUCCESSOR);
       assert.deepEqual(f.materials.get(id).transfer, { transport: target, published: false, previousOwner: { sessionId: SESSION, ownerRevision: 2 } });
       await f.backend.cancel(id);
@@ -889,9 +927,12 @@ for (const target of ['ble', 'local_wifi']) test('signed handoff and restart ret
     assert.equal(owner(f).recoveryNonceBase64, undefined);
     assert.equal(owner(f).recoveryRoute, undefined);
     assert.deepEqual(owner(f).localRecoveryParents, [original]);
-    assert.deepEqual(await inspect(f), { transport: target });
+    const { scope, recording } = JSON.parse(request('inspect'));
+    assert.deepEqual(await f.backend.inspectManagedRecovery(JSON.stringify({ scope, recording }), new AbortController().signal),
+      { transport: target });
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+}
 
 for (const source of ['ble', 'local_wifi']) test('published ' + source + ' uses the original confirmation route and receipt, no cloud replay', async () => {
   let corrupt = true;
@@ -1066,3 +1107,123 @@ for (const scenario of ['valid', 'replaced', 'short', 'malformed', 'grew', 'canc
     } finally { await f.backend.dispose(); f.core.dispose?.(); }
   });
 }
+
+for (const echoed of [true, false, undefined]) test('Dashboard marked local WiFi admission checks the persisted requirement: ' + echoed, async () => {
+  const marker = Buffer.alloc(280, 3);
+  const f = fixture((url, req) => {
+    if (url.endsWith(preparePath)) {
+      const body = JSON.parse(req.body);
+      assert.equal(body.channel, 'local_wifi');
+      assert.equal(body.markers_required, true);
+      assert.equal(body.local_wifi_capabilities_base64, Buffer.from(wifiCaps, 'hex').toString('base64'));
+      if (!body.auth_nonce_base64) return response(url, 200, challenge);
+      return response(url, 201, prepared({ channel: 'local_wifi', markers_required: echoed }));
+    }
+    if (url.includes('/markers/authorization?')) return response(url, 200, { profile: 'recording-markers/1',
+      context_base64: Buffer.alloc(176, 2).toString('base64'), authorization_base64: marker.toString('base64'),
+      authorization_sha256: hex(marker) });
+    throw new Error('unexpected request');
+  });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const input = JSON.parse(requestFor('marked-wifi', 'local_wifi'));
+    input.recording.markersRequired = true;
+    const task = f.backend.prepare(JSON.stringify(input));
+    if (echoed) {
+      await task;
+      const material = f.materials.get('marked-wifi');
+      assert.equal((await material.authorization(f.context('marked-wifi'))).length, 864);
+    } else {
+      await assert.rejects(task, { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+      assert.equal(f.materials.size, 0);
+      assert.equal(f.calls.some(c => c.url.includes('/markers/')), false);
+    }
+  } finally { await f.backend.dispose(); f.core.dispose?.(); }
+});
+
+for (const target of ['local_wifi', 'ble']) test('marked channel change retains the marker requirement when switching to ' + target, async () => {
+  const source = target === 'ble' ? 'local_wifi' : 'ble';
+  const channel = name => ({ channel: name, ...(name === 'local_wifi' ? { markers_required: true } : {}) });
+  const child = prepared({ ...channel(target), session_id: SUCCESSOR, owner_revision: 3 });
+  const marker = Buffer.alloc(280, 3);
+  const f = fixture((url, req) => {
+    if (url.endsWith(preparePath)) return response(url, 200, prepared(channel(source)));
+    if (url.endsWith('/recover')) return response(url, 200, child);
+    if (url.endsWith(SUCCESSOR)) return response(url, 200, child);
+    if (url.endsWith(SUCCESSOR + '/markers/authorization?owner_revision=3')) return response(url, 200, {
+      profile: 'recording-markers/1', context_base64: Buffer.alloc(176, 2).toString('base64'),
+      authorization_base64: marker.toString('base64'), authorization_sha256: hex(marker) });
+    throw new Error('unexpected request ' + req.method);
+  });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    const request = JSON.parse(requestFor('switch', target));
+    request.recording.markersRequired = true;
+    await f.backend.prepare(JSON.stringify(request));
+    const writes = f.calls.filter(call => call.url.endsWith('/recover'));
+    assert.equal(writes.length, 1);
+    const body = JSON.parse(writes[0].request.body);
+    assert.equal(body.reason, 'channel_changed');
+    assert.equal(body.channel, target);
+    assert.equal(body.markers_required, target === 'local_wifi' ? true : undefined);
+    assert.deepEqual(owner(f).localRecoveryParents, [original]);
+    const m = f.materials.get('switch');
+    assert.equal((await m.authorization(f.context('switch'))).length, 864);
+    assert.equal(m.transfer.transport, target);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('marked BLE resumes on its verified parent after a denied local switch', async () => {
+  const marker = Buffer.alloc(280, 3);
+  let rejected = 0;
+  const f = fixture((url, req) => {
+    if (url.endsWith(preparePath)) return response(url, 200, prepared());
+    if (url.endsWith('/recover')) {
+      const body = JSON.parse(req.body);
+      assert.equal(body.channel, 'local_wifi');
+      assert.equal(body.markers_required, true);
+      rejected++;
+      return response(url, 503, { error: { code: 'encrypted_upload_v2_unavailable' } });
+    }
+    if (url.endsWith(SESSION + '/markers/authorization?owner_revision=2')) return response(url, 200, {
+      profile: 'recording-markers/1', context_base64: Buffer.alloc(176, 2).toString('base64'),
+      authorization_base64: marker.toString('base64'), authorization_sha256: hex(marker) });
+    throw new Error('Unexpected request');
+  });
+  const marked = (id, target) => {
+    const request = JSON.parse(requestFor(id, target));
+    request.recording.markersRequired = true;
+    return JSON.stringify(request);
+  };
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    await f.backend.prepare(marked('before', 'ble'));
+    await f.backend.cancel('before');
+    await assert.rejects(f.backend.prepare(marked('disabled', 'local_wifi')), { status: 503 });
+    assert.equal(owner(f).recoveryRoute.channel, 'local_wifi');
+    const failedAttempts = rejected;
+    assert.ok(failedAttempts > 0);
+    await f.backend.dispose();
+    f.backend = createJsEncryptedUploadV2Backend(f.options);
+    const result = await f.backend.prepare(marked('after', 'ble'));
+    assert.equal(JSON.parse(result).uploadSessionId, SESSION);
+    assert.equal(rejected, failedAttempts);
+    assert.equal(owner(f).recoveryRoute, undefined);
+    assert.equal(owner(f).recoveryNonceBase64, undefined);
+    assert.equal(f.materials.get('after').transfer.transport, 'ble');
+    assert.equal((await f.materials.get('after').authorization(f.context('after'))).length, 864);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('marked BLE retry cannot wait forever for a local batch missing after manifest acceptance', async () => {
+  const f = fixture(url => response(url, 200, prepared({ channel: 'local_wifi', markers_required: true, state: 'ready' })));
+  try {
+    const request = dashboardInput('resume');
+    request.recording.markersRequired = true;
+    await assert.rejects(f.backend.prepare(JSON.stringify(request)), { code: 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED' });
+    assert.equal(f.calls.length, 1);
+    assert.equal(owner(f).transport, 'local_wifi');
+    assert.equal(f.nonceState.reads, 0);
+    assert.equal(f.materials.size, 0);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});

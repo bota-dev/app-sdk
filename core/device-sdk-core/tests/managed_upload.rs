@@ -578,12 +578,28 @@ fn local_wifi_reuses_identity_but_requires_same_channel_and_original_documents()
     );
     let mut same = session();
     same["channel"] = json!("local_wifi");
-    assert!(run(&local, restore(same)).is_ok());
+    assert!(run(&local, restore(same.clone())).is_ok());
     local["recording"]["markersRequired"] = json!(true);
-    assert_eq!(
-        run(&local, json!({"type":"Identity"})).unwrap_err(),
-        ManagedUploadError::InvalidInput
-    );
+    assert!(run(&local, restore(same.clone())).is_err());
+    same["markers_required"] = json!(true);
+    assert!(run(&local, restore(same.clone())).is_ok());
+    for event in [
+        json!({"type":"CreateSession","entry":{"recordingId":"rec_1"},"nonce":vec![1;16]}),
+        json!({"type":"RecoverSession","entry":entry(),"nonce":vec![1;16],"expired":true,"sourceChannel":"local_wifi"}),
+    ] {
+        let plan = run(&local, event).unwrap();
+        let body: Value = serde_json::from_str(plan["bodyJSON"].as_str().unwrap()).unwrap();
+        assert_eq!(body["markers_required"], true);
+    }
+    let mut ordinary = local.clone();
+    ordinary["recording"]["markersRequired"] = json!(false);
+    assert!(run(&ordinary, restore(same)).is_err());
+    local["scope"]["apiBasePath"] = json!("/dashboard/projects/p");
+    let event = json!({"type":"RecoverSession","entry":entry(),"nonce":vec![1;16],"expired":false,"sourceChannel":"ble"});
+    let plan = run(&local, event).unwrap();
+    let body: Value = serde_json::from_str(plan["bodyJSON"].as_str().unwrap()).unwrap();
+    assert_eq!(body["markers_required"], true);
+    assert_eq!(body["channel"], "local_wifi");
     local["recording"]["markersRequired"] = json!(false);
     local["capability"]["localWifiRawValueHex"] = json!("00".repeat(16));
     assert_eq!(
