@@ -59,7 +59,7 @@ class ProtocolCodecTest {
                 assertTrue("${fixture.getString("name")}: $error", expectsError)
             }
         }
-        assertEquals(39, matched)
+        assertEquals(40, matched)
     }
 
     @Test
@@ -97,6 +97,8 @@ class ProtocolCodecTest {
             assertArrayEquals(byteArrayOf(0xaa.toByte(), 0xbb.toByte(), 0xcc.toByte(), 0xdd.toByte()), transfer.e2eSalt)
             assertEquals(FirmwareStatus(command = 8u, result = 2u), mapper.parseFirmwareStatus(byteArrayOf(8, 2)))
             assertEquals(WiFiConfigResult.GrantExpired, mapper.parseWiFiConfigResult(byteArrayOf(2)))
+            assertEquals(WiFiConfigResult.AuthFailed, mapper.parseWiFiConfigResult(byteArrayOf(5)))
+            assertEquals(WiFiConfigResult.Unknown(6u), mapper.parseWiFiConfigResult(byteArrayOf(6)))
             assertTrue(mapper.decodeDeviceLogs("000000626f6f74207061".hexBytes()).isEmpty())
             assertEquals("boot pass", mapper.decodeDeviceLogs("01000073730a".hexBytes()).single().message)
         }

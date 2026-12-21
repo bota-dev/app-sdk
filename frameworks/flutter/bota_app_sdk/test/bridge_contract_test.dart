@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:bota_app_sdk/src/bridge_mapper.dart';
 import 'package:bota_app_sdk/src/generated/bota_api.g.dart';
 import 'package:bota_app_sdk/src/models/device.dart';
+import 'package:bota_app_sdk/src/models/wifi.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/in_memory_bota_host_api.dart';
@@ -24,6 +25,21 @@ void main() {
     expect(
       BridgeMapper.deviceStatus(status).state,
       BotaDeviceState.unknown(10),
+    );
+  });
+
+  test('WiFi password rejection is distinct from an invalid grant', () {
+    expect(
+      BridgeMapper.wifiConfigResult(
+        BotaWifiConfigResultMessage(name: 'authFailed'),
+      ),
+      BotaWifiConfigResult.authFailed,
+    );
+    expect(
+      BridgeMapper.wifiConfigResult(
+        BotaWifiConfigResultMessage(name: 'invalidGrant'),
+      ),
+      BotaWifiConfigResult.invalidGrant,
     );
   });
 

@@ -40,7 +40,7 @@ final class ProtocolCodecTests: XCTestCase {
                 XCTAssertTrue(expectsError, "\(fixtureCase["name"] ?? operation): \(error)")
             }
         }
-        XCTAssertEqual(matched, 39)
+        XCTAssertEqual(matched, 40)
     }
 
     func testEncryptedRecordingAndTransferMetadataRemainOpaque() throws {
@@ -63,6 +63,8 @@ final class ProtocolCodecTests: XCTestCase {
             FirmwareStatus(command: 8, result: 2, sequenceNumber: nil)
         )
         XCTAssertEqual(try mapper.parseWiFiConfigResult(Data([2])), .grantExpired)
+        XCTAssertEqual(try mapper.parseWiFiConfigResult(Data([5])), .authFailed)
+        XCTAssertEqual(try mapper.parseWiFiConfigResult(Data([6])), .unknown(6))
         XCTAssertEqual(try mapper.decodeDeviceLogs(Self.data("000000626f6f74207061")), [])
         XCTAssertEqual(
             try mapper.decodeDeviceLogs(Self.data("01000073730a")),

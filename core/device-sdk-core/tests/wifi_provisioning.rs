@@ -120,3 +120,16 @@ fn v3_uses_explicit_binding_proof_profile_and_preserves_v2() {
     wrong[7] = b'2';
     assert!(WifiProvisioning::new([7; 32], &wrong, 41, 1).is_err());
 }
+
+#[test]
+fn saved_management_uses_distinct_signed_actions() {
+    for action in [3, 4] {
+        let mut grant = STANDARD
+            .decode(vector()["response"]["envelope_base64"].as_str().unwrap())
+            .unwrap();
+        grant[15] = action;
+        let mut op = WifiProvisioning::new([7; 32], &grant, 41, action).unwrap();
+        assert!(op.seal_credentials("", "").is_err());
+        assert!(WifiProvisioning::new([7; 32], &grant, 41, 2).is_err());
+    }
+}

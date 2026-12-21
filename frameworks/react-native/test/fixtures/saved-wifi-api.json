@@ -1,0 +1,216 @@
+[
+  {
+    "name": "SavedWiFiCapabilities",
+    "runtime": false,
+    "declarationKinds": [
+      "TypeAliasDeclaration"
+    ],
+    "callSignatures": [],
+    "constructSignatures": [],
+    "members": [
+      {
+        "name": "forget",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "boolean"
+      },
+      {
+        "name": "list",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "boolean"
+      },
+      {
+        "name": "maxForgetSsidBytes",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "number"
+      }
+    ],
+    "staticMembers": [],
+    "declaredType": "{ list: boolean; forget: boolean; maxForgetSsidBytes: number; }"
+  },
+  {
+    "name": "SavedWiFiGrant",
+    "runtime": false,
+    "declarationKinds": [
+      "TypeAliasDeclaration"
+    ],
+    "callSignatures": [],
+    "constructSignatures": [],
+    "members": [
+      {
+        "name": "action",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "\"list_saved\" | \"forget\""
+      },
+      {
+        "name": "authNonce",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string | undefined"
+      },
+      {
+        "name": "bindingGeneration",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "number | undefined"
+      },
+      {
+        "name": "expiresAt",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "Date"
+      },
+      {
+        "name": "format",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "\"bota-wifi-config-v2\" | \"bota-wifi-config-v3\" | undefined"
+      },
+      {
+        "name": "grantBlob",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string"
+      },
+      {
+        "name": "keyBase64",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string | undefined"
+      },
+      {
+        "name": "requestId",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string | undefined"
+      },
+      {
+        "name": "serialNumber",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string | undefined"
+      }
+    ],
+    "staticMembers": [],
+    "declaredType": "Omit<WiFiConfigGrant, \"action\"> & { action: \"list_saved\" | \"forget\"; }"
+  },
+  {
+    "name": "SavedWiFiResult",
+    "runtime": false,
+    "declarationKinds": [
+      "TypeAliasDeclaration"
+    ],
+    "callSignatures": [],
+    "constructSignatures": [],
+    "members": [
+      {
+        "name": "error",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "\"storage_error\" | \"unknown\" | \"invalid_grant\" | \"grant_expired\" | \"decryption_error\" | \"auth_failed\" | \"stale_profile\" | \"not_allowed\" | \"busy\" | undefined"
+      },
+      {
+        "name": "list",
+        "optional": true,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "{ snapshotId: string; networks: Array<{ ref: number; ssid: string; source: \"personal\" | \"managed\"; isCurrent: boolean; canForget: boolean; }>; } | undefined"
+      },
+      {
+        "name": "success",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "boolean"
+      }
+    ],
+    "staticMembers": [],
+    "declaredType": "{ success: boolean; error?: WiFiConfigResult[\"error\"] | \"stale_profile\" | \"not_allowed\" | \"busy\"; list?: { snapshotId: string; networks: Array<{ ref: number; ssid: string; source: \"personal\" | \"managed\"; isCurrent: boolean; canForget: boolean; }>; }; }"
+  },
+  {
+    "name": "SavedWiFiTarget",
+    "runtime": false,
+    "declarationKinds": [
+      "TypeAliasDeclaration"
+    ],
+    "callSignatures": [],
+    "constructSignatures": [],
+    "members": [
+      {
+        "name": "ref",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "number"
+      },
+      {
+        "name": "snapshotId",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string"
+      },
+      {
+        "name": "ssid",
+        "optional": false,
+        "readonly": false,
+        "declarationKinds": [
+          "PropertySignature"
+        ],
+        "type": "string"
+      }
+    ],
+    "staticMembers": [],
+    "declaredType": "{ snapshotId: string; ref: number; ssid: string; }"
+  }
+]

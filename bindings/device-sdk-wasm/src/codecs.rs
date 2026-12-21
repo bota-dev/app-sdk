@@ -472,6 +472,7 @@ pub fn decode_wifi_config_result_dto(bytes: &[u8]) -> Result<WebResult, DeviceSd
         WiFiConfigResult::GrantExpired => failure_result("grant_expired", None),
         WiFiConfigResult::DecryptionError => failure_result("decryption_error", None),
         WiFiConfigResult::StorageError => failure_result("storage_error", None),
+        WiFiConfigResult::AuthFailed => failure_result("auth_failed", None),
         WiFiConfigResult::Unknown(value) => failure_result("unknown", Some(value)),
     })
 }

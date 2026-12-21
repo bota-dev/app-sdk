@@ -274,6 +274,8 @@ public final class com/bota/sdk/DeviceState : java/lang/Enum {
 	public static final field ERROR Lcom/bota/sdk/DeviceState;
 	public static final field IDLE Lcom/bota/sdk/DeviceState;
 	public static final field LOW_BATTERY Lcom/bota/sdk/DeviceState;
+	public static final field OTA Lcom/bota/sdk/DeviceState;
+	public static final field PAUSED Lcom/bota/sdk/DeviceState;
 	public static final field RECORDING Lcom/bota/sdk/DeviceState;
 	public static final field STORAGE_FULL Lcom/bota/sdk/DeviceState;
 	public static final field SYNCING Lcom/bota/sdk/DeviceState;
@@ -1700,15 +1702,17 @@ public final class dev/bota/sdk/model/DeviceDiagnosticsBatch {
 }
 
 public final class dev/bota/sdk/model/DeviceFlags {
-	public fun <init> (ZZZZZZ)V
+	public fun <init> (ZZZZZZZ)V
+	public synthetic fun <init> (ZZZZZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Z
 	public final fun component2 ()Z
 	public final fun component3 ()Z
 	public final fun component4 ()Z
 	public final fun component5 ()Z
 	public final fun component6 ()Z
-	public final fun copy (ZZZZZZ)Ldev/bota/sdk/model/DeviceFlags;
-	public static synthetic fun copy$default (Ldev/bota/sdk/model/DeviceFlags;ZZZZZZILjava/lang/Object;)Ldev/bota/sdk/model/DeviceFlags;
+	public final fun component7 ()Z
+	public final fun copy (ZZZZZZZ)Ldev/bota/sdk/model/DeviceFlags;
+	public static synthetic fun copy$default (Ldev/bota/sdk/model/DeviceFlags;ZZZZZZZILjava/lang/Object;)Ldev/bota/sdk/model/DeviceFlags;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getCharging ()Z
 	public final fun getLowBattery ()Z
@@ -1716,6 +1720,7 @@ public final class dev/bota/sdk/model/DeviceFlags {
 	public final fun getStorageFull ()Z
 	public final fun getSyncActive ()Z
 	public final fun getWifiConnected ()Z
+	public final fun getWifiNoInternet ()Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -1759,6 +1764,8 @@ public final class dev/bota/sdk/model/DeviceState : java/lang/Enum {
 	public static final field Error Ldev/bota/sdk/model/DeviceState;
 	public static final field Idle Ldev/bota/sdk/model/DeviceState;
 	public static final field LowBattery Ldev/bota/sdk/model/DeviceState;
+	public static final field Ota Ldev/bota/sdk/model/DeviceState;
+	public static final field Paused Ldev/bota/sdk/model/DeviceState;
 	public static final field Recording Ldev/bota/sdk/model/DeviceState;
 	public static final field StorageFull Ldev/bota/sdk/model/DeviceState;
 	public static final field Syncing Ldev/bota/sdk/model/DeviceState;
@@ -2352,6 +2359,13 @@ public final class dev/bota/sdk/model/TriggerDeviceUploadResponse {
 }
 
 public abstract interface class dev/bota/sdk/model/WiFiConfigResult {
+}
+
+public final class dev/bota/sdk/model/WiFiConfigResult$AuthFailed : dev/bota/sdk/model/WiFiConfigResult {
+	public static final field INSTANCE Ldev/bota/sdk/model/WiFiConfigResult$AuthFailed;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class dev/bota/sdk/model/WiFiConfigResult$DecryptionError : dev/bota/sdk/model/WiFiConfigResult {

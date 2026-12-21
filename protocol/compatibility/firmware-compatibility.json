@@ -146,6 +146,7 @@
         "wifi-disconnect-packet",
         "wifi-scan-command",
         "wifi-config-expired",
+        "wifi-config-auth-failed",
         "wifi-status-connected",
         "wifi-status-short-failed",
         "wifi-scan-scanning",
@@ -156,7 +157,7 @@
       "rust": { "decode": true, "encode": true },
       "reactNativeBaseline": true,
       "status": "partial",
-      "gap": "No explicit oversize WiFi grant fixture yet."
+      "gap": "Password rejection (0x05) requires updated firmware. The legacy baseline can return 0x01. The separate list_saved and forget probe and durable deletion require target firmware qualification. No explicit oversize WiFi grant fixture yet."
     },
     {
       "feature": "provisioning_and_device_commands",

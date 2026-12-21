@@ -2096,6 +2096,8 @@ public final class BotaDeviceSDKAppleBridge: NSObject, @unchecked Sendable {
             ["success": false, "error": "decryption_error"]
         case .storageError:
             ["success": false, "error": "storage_error"]
+        case .authFailed:
+            ["success": false, "error": "auth_failed"]
         case .unknown:
             ["success": false, "error": "unknown"]
         }

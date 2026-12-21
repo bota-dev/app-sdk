@@ -4,7 +4,7 @@ use crate::{
     engine::invalid,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use bota_device_sdk_core::{error::DeviceSdkError, protocol::*};
+use bota_device_sdk_core::{error::DeviceSdkError, generated::protocol as p, protocol::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -30,6 +30,11 @@ struct Grant {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Request {
+    SavedProbe,
+    SavedCapability {
+        bytes: Vec<u8>,
+        capacity: usize,
+    },
     Capability {
         bytes: Vec<u8>,
     },
@@ -39,6 +44,8 @@ enum Request {
         password: String,
         #[serde(default, rename = "useSaved")]
         use_saved: bool,
+        #[serde(default)]
+        target: Option<SavedWifiTarget>,
         nonce: String,
         serial: String,
         capacity: usize,
@@ -63,6 +70,12 @@ fn decode(value: &str) -> Result<Vec<u8>, DeviceSdkError> {
 impl WifiProvisioningCodecs {
     pub(crate) fn call(&mut self, value: Value) -> Result<Vec<u8>, DeviceSdkError> {
         match input::<Request>(value)? {
+            Request::SavedProbe => public_output(
+                json!({"command":saved_wifi_probe(),"timeoutMs":p::WIFI_SAVED_PROBE_TIMEOUT_MS}),
+            ),
+            Request::SavedCapability { bytes, capacity } => {
+                public_output(json!(saved_wifi_capabilities(&bytes, capacity)))
+            }
             Request::Capability { bytes } => {
                 output(&validate_wifi_provisioning_capability(&bytes)?)
             }
@@ -71,6 +84,7 @@ impl WifiProvisioningCodecs {
                 ssid,
                 password,
                 use_saved,
+                target,
                 nonce,
                 serial,
                 capacity,
@@ -91,8 +105,10 @@ impl WifiProvisioningCodecs {
                     return Err(invalid("invalid secure WiFi authority"));
                 }
                 let action = match grant.action.as_str() {
-                    "set" => 1,
-                    "disconnect" => 2,
+                    "set" => p::WIFI_ACTION_SET,
+                    "disconnect" => p::WIFI_ACTION_DISCONNECT,
+                    "forget" => p::WIFI_ACTION_FORGET,
+                    "list_saved" => p::WIFI_ACTION_LIST_SAVED,
                     _ => return Err(invalid("invalid secure WiFi action")),
                 };
                 let request = grant
@@ -118,14 +134,22 @@ impl WifiProvisioningCodecs {
                     .map_err(|_| invalid("invalid secure WiFi key"));
                 key.fill(0);
                 let mut session = WifiProvisioning::new(key_array?, &envelope, request, action)?;
-                let credentials = if use_saved {
-                    if !password.is_empty() {
-                        return Err(invalid("saved WiFi reconnect accepts only an SSID"));
-                    }
-                    session.seal_saved_network(&ssid)?
-                } else {
-                    session.seal_credentials(&ssid, &password)?
-                };
+                let credentials =
+                    if matches!(action, p::WIFI_ACTION_FORGET | p::WIFI_ACTION_LIST_SAVED) {
+                        if use_saved || !ssid.is_empty() || !password.is_empty() {
+                            return Err(invalid("unexpected WiFi credentials"));
+                        }
+                        session.seal_management(target.as_ref())?
+                    } else if target.is_some() {
+                        return Err(invalid("unexpected WiFi target"));
+                    } else if use_saved {
+                        if !password.is_empty() {
+                            return Err(invalid("saved WiFi reconnect accepts only an SSID"));
+                        }
+                        session.seal_saved_network(&ssid)?
+                    } else {
+                        session.seal_credentials(&ssid, &password)?
+                    };
                 if credentials.len() > capacity {
                     return Err(invalid("WiFi configuration requires a larger ATT MTU"));
                 }
@@ -145,9 +169,24 @@ impl WifiProvisioningCodecs {
                     .sessions
                     .remove(&id)
                     .ok_or_else(|| invalid("WiFi session is unavailable"))?;
-                output(&dto::decode_wifi_config_result_dto(&[
-                    session.open_result(&bytes)?
-                ])?)
+                match session.accept_result(&bytes)? {
+                    None => {
+                        self.sessions.insert(id, session);
+                        output(&())
+                    }
+                    Some(WifiProvisioningReply::Saved(list)) => {
+                        public_output(json!({"success":true,"list":list}))
+                    }
+                    Some(WifiProvisioningReply::Status(code)) => {
+                        let error = match code {
+                            p::WIFI_SAVED_STALE => "stale_profile",
+                            p::WIFI_SAVED_NOT_ALLOWED => "not_allowed",
+                            p::WIFI_SAVED_BUSY => "busy",
+                            _ => return output(&dto::decode_wifi_config_result_dto(&[code])?),
+                        };
+                        output(&json!({"success":false,"error":error}))
+                    }
+                }
             }
             Request::Free { id } => {
                 self.sessions.remove(&id);
@@ -198,6 +237,71 @@ mod tests {
                 serde_json::from_slice(&state.call(result.clone()).unwrap()).unwrap();
             assert_eq!(result_json["success"], true);
             assert!(state.call(result).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod management_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_fields_survive_the_public_bridge() {
+        let mut state = WifiProvisioningCodecs::default();
+        let probe: Value =
+            serde_json::from_slice(&state.call(json!("SavedProbe")).unwrap()).unwrap();
+        assert_eq!(probe, json!({"command":[2,1],"timeoutMs":1500}));
+        let caps: Value = serde_json::from_slice(
+            &state
+                .call(json!({"SavedCapability":{"bytes":[4,1,3],"capacity":182}}))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            caps,
+            json!({"list":true,"forget":true,"maxForgetSsidBytes":32})
+        );
+    }
+
+    #[test]
+    fn signed_management_vectors_round_trip_without_losing_snapshot_precision() {
+        let data: Value =
+            serde_json::from_str(include_str!("../../../protocol/wifi-saved.vector.json")).unwrap();
+        for version in ["2", "3"] {
+            let mut state = WifiProvisioningCodecs::default();
+            for case in data["versions"][version]["cases"].as_array().unwrap() {
+                let r = &case["response"];
+                let grant = json!({"format":r["format"],"grantBlob":r["envelope_base64"],"keyBase64":r["key_base64"],
+                    "requestId":r["request_id"],"authNonce":r["auth_nonce"],"action":r["action"],"serialNumber":r["serial_number"],
+                    "bindingGeneration":r["binding_generation"],"expiresAt":r["expires_at"]});
+                let mut request = json!({"grant":grant,"ssid":"","password":"","nonce":r["auth_nonce"],"serial":r["serial_number"],"capacity":182});
+                if r["action"] == "forget" {
+                    request["target"] =
+                        json!({"snapshotId":"578437695752307201","ref":2,"ssid":"Office"});
+                }
+                let created: Value =
+                    serde_json::from_slice(&state.call(json!({"Create":request})).unwrap())
+                        .unwrap();
+                let decode_hex = |s: &str| -> Vec<u8> {
+                    (0..s.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                        .collect()
+                };
+                assert_eq!(
+                    created["credentials"],
+                    json!(decode_hex(case["credentialHex"].as_str().unwrap()))
+                );
+                let reply = json!({"Result":{"id":created["id"],"bytes":decode_hex(case["resultHex"].as_str().unwrap())}});
+                let result: Value =
+                    serde_json::from_slice(&state.call(reply.clone()).unwrap()).unwrap();
+                assert_eq!(result["success"], true);
+                if r["action"] == "list_saved" {
+                    assert_eq!(result["list"]["networks"][0]["ref"], 1);
+                    assert!(result["list"]["snapshotId"].is_string());
+                }
+                assert!(state.call(reply).is_err());
+            }
         }
     }
 }
