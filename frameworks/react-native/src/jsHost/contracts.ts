@@ -96,7 +96,7 @@ export interface JsBlePort {
   /** Inspect the discovered GATT services of the captured local connection. */
   hasService?(peripheralId: string, serviceUuid: string, context: JsHostContext): Promise<boolean>;
   verifyDiagnosticSecurity?(peripheralId: string, context: JsHostContext): Promise<void>;
-  hasDiagnosticPair?(peripheralId: string, service: string, request: string, response: string, context: JsHostContext): Promise<boolean>;
+  hasDiagnosticPair?(peripheralId: string, service: string, request: string, response: string, context: JsHostContext, mode?: 'notification'): Promise<boolean>;
   disconnect(peripheralId: string, context: JsHostContext): Promise<void>;
   getMtu?(peripheralId: string, context: JsHostContext): Promise<number>;
   observeDisconnect?(peripheralId: string, onDisconnect: (error?: string) => void,

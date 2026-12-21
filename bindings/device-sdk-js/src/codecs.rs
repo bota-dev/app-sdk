@@ -21,6 +21,7 @@ pub(crate) struct CodecState {
     wifi_provisioning: crate::wifi_provisioning::WifiProvisioningCodecs,
     local_wifi: crate::local_wifi::LocalWifiCodecs,
     regulatory: crate::regulatory::RegulatoryCodecs,
+    log_archive: LogArchive,
     logs: BTreeMap<String, LogState>,
     diagnostics: BTreeMap<String, DeviceDiagnosticsDecoder>,
     hashers: BTreeMap<String, dto::WebIntegrityHasher>,
@@ -253,6 +254,38 @@ struct ReceiverEvent {
 impl CodecState {
     #[inline(never)]
     pub(crate) fn execute(&mut self, name: &str, value: Value) -> Result<Vec<u8>, DeviceSdkError> {
+        if name == "logArchive" {
+            #[derive(Deserialize)]
+            #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+            enum ArchiveInput {
+                Start {
+                    mtu: u16,
+                    bytes: Vec<u8>,
+                    resume: Option<LogCheckpoint>,
+                },
+                Push {
+                    bytes: Vec<u8>,
+                },
+                Timeout,
+                Finish {
+                    length: u32,
+                    crc32: u32,
+                },
+                Reset,
+            }
+            return output(&match input(value)? {
+                ArchiveInput::Start { mtu, bytes, resume } => {
+                    self.log_archive.start(mtu, &bytes, resume)
+                }
+                ArchiveInput::Push { bytes } => self.log_archive.push(&bytes),
+                ArchiveInput::Timeout => self.log_archive.timeout(),
+                ArchiveInput::Finish { length, crc32 } => self.log_archive.finish(length, crc32),
+                ArchiveInput::Reset => {
+                    self.log_archive = LogArchive::default();
+                    LogAction::Ignore
+                }
+            });
+        }
         if name == "prepareCloudCommandEnvelope" {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1374,6 +1407,10 @@ fn metadata() -> Value {
         SERVICE_BOTA_DIAGNOSTICS,
         CHAR_DEVICE_LOG_CONTROL,
         CHAR_DEVICE_LOG_DATA,
+        CHAR_LOG_ARCHIVE_CONTROL,
+        CHAR_LOG_ARCHIVE_DATA,
+        LOG_ARCHIVE_MAX_PACKET,
+        LOG_ARCHIVE_TIMEOUT_MS,
         SERVICE_BOTA_IDENTITY,
         CHAR_BOTA_SERIAL_NUMBER
     );
