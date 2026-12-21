@@ -674,6 +674,13 @@ public final class dev/bota/sdk/BotaErrorCode$ConnectionFailed : dev/bota/sdk/Bo
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class dev/bota/sdk/BotaErrorCode$DeviceBusy : dev/bota/sdk/BotaErrorCode {
+	public static final field INSTANCE Ldev/bota/sdk/BotaErrorCode$DeviceBusy;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class dev/bota/sdk/BotaErrorCode$DeviceNotFound : dev/bota/sdk/BotaErrorCode {
 	public static final field INSTANCE Ldev/bota/sdk/BotaErrorCode$DeviceNotFound;
 	public fun equals (Ljava/lang/Object;)Z
@@ -2070,6 +2077,7 @@ public final class dev/bota/sdk/model/ParsedConnectionSettings {
 public final class dev/bota/sdk/model/ProvisioningFailure : java/lang/Enum {
 	public static final field AlreadyPaired Ldev/bota/sdk/model/ProvisioningFailure;
 	public static final field ChunkError Ldev/bota/sdk/model/ProvisioningFailure;
+	public static final field DeviceBusy Ldev/bota/sdk/model/ProvisioningFailure;
 	public static final field InvalidToken Ldev/bota/sdk/model/ProvisioningFailure;
 	public static final field StorageError Ldev/bota/sdk/model/ProvisioningFailure;
 	public static final field Unknown Ldev/bota/sdk/model/ProvisioningFailure;

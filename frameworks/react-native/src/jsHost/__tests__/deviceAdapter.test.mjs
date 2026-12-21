@@ -2040,6 +2040,53 @@ test('profile nonce reads stay inside the captured exclusive lease and cancellat
   await f.adapter.destroy();
 });
 
+test('runtime preserves the operation and status of factory-reset refusals without a wipe receipt', async () => {
+  for (const [bytes, code] of [[[5], 'device_busy'], [[5, 9, 8, 7], 'device_busy'], [[1, 9], 'protocol_rejected']]) {
+    const f = fixture();
+    f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
+    let notify;
+    const writes = [];
+    f.ports.ble.subscribe = async (_address, callback) => { notify = callback; return { async remove() {} }; };
+    f.ports.ble.write = async (address, value) => {
+      if (address.characteristicUuid === f.metadata.CHAR_TIME_SYNC) return;
+      writes.push([...value]);
+      if (value.length === 5) notify(Uint8Array.from(bytes));
+    };
+    f.adapter.onFactoryResetGrantRequested(request => {
+      const grant = Buffer.alloc(179); grant.writeUInt32BE(request.bindingGeneration);
+      void f.adapter.resolveFactoryResetGrant(request.requestId, grant.toString('base64'));
+    });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+    await assert.rejects(f.adapter.factoryReset(device, 'reset-command', 7, true),
+      { code, operation: 'factory_reset', protocolStatus: bytes[0], retryable: false });
+    assert.deepEqual(writes.map(value => value.length), [179, 5]);
+    assert.equal(f.saved.has(`reset-owner/${device.serialNumber}`), false);
+    await f.adapter.destroy();
+  }
+});
+
+test('generated deprovision returns device_busy while keeping invalid_token distinct', async () => {
+  const f = fixture();
+  let notify;
+  let status = 0x05;
+  f.ports.ble.subscribe = async (_address, callback) => {
+    notify = callback;
+    return { async remove() {} };
+  };
+  f.ports.ble.write = async (address, value) => {
+    if (address.characteristicUuid === f.metadata.CHAR_DEVICE_COMMAND &&
+        value.length === 1 && value[0] === 0x05) notify(Uint8Array.of(status));
+  };
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+  const grant = Buffer.alloc(171).toString('base64');
+  assert.deepEqual(await f.adapter.deprovision(device, grant), { success: false, error: 'device_busy' });
+  status = 0x01;
+  assert.deepEqual(await f.adapter.deprovision(device, grant), { success: false, error: 'invalid_token' });
+  await f.adapter.destroy();
+});
+
 test('factory reset saves the exact generation journal and waits for the application before its device receipt', async () => {
   const f = fixture();
   f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));

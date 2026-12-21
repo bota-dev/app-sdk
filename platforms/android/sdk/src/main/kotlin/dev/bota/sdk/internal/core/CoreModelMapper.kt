@@ -15,6 +15,7 @@ import dev.bota.sdk.internal.jni.NativeCore
 import dev.bota.sdk.internal.jni.NativeCoreBridge
 import dev.bota.sdk.internal.jni.NativeCoreException
 import dev.bota.sdk.internal.jni.NativePacket
+import dev.bota.sdk.internal.toPublicError
 import dev.bota.sdk.model.AckType
 import dev.bota.sdk.model.AudioCodec
 import dev.bota.sdk.model.DeviceConnectionSettings
@@ -908,7 +909,7 @@ internal class CoreModelMapper(
     private inline fun <T> nativeCall(block: () -> T): T = try {
         block()
     } catch (error: NativeCoreException) {
-        throw error.toSdkError()
+        throw error.toPublicError()
     }
 
     private fun packet(kind: Int, fields: List<Field>): NativePacket = NativePacket(
@@ -927,6 +928,7 @@ internal object BotaProtocolConstants {
     fun byteNamed(name: String): Byte = when (name) {
         "PROVISIONING_SUCCESS" -> 0x00
         "PROVISIONING_ALREADY_PAIRED" -> 0x04
+        "PROVISIONING_BUSY" -> 0x05
         "DEVICE_CMD_BLE_DEPROVISION" -> 0x05
         "DEVICE_CMD_BLE_FACTORY_RESET" -> 0x06
         "DEVICE_CMD_BLE_FACTORY_RESET_RESULT_ACK" -> 0x0a
@@ -1163,55 +1165,6 @@ private fun ackCode(value: AckType): ULong = when (value) {
     AckType.Ack -> 1u
     AckType.Nack -> 2u
     AckType.Abort -> 3u
-}
-
-private fun NativeCoreException.toSdkError(): BotaSDKError.Core = BotaSDKError.Core(
-    code = errorCode(code),
-    operation = operation(operation),
-    retryable = retryable,
-    protocolStatus = protocolStatus.takeIf { it >= 0 }?.toUShort(),
-    detail = detail,
-)
-
-private fun errorCode(raw: Int): BotaErrorCode = when (raw) {
-    1 -> BotaErrorCode.InvalidInput
-    2 -> BotaErrorCode.TruncatedPacket
-    3 -> BotaErrorCode.UnknownPacket
-    4 -> BotaErrorCode.PayloadTooLarge
-    5 -> BotaErrorCode.UnsupportedCapability
-    6 -> BotaErrorCode.UnsupportedOperation
-    7 -> BotaErrorCode.FeatureUnavailable
-    8 -> BotaErrorCode.OperationInProgress
-    9 -> BotaErrorCode.UnexpectedEvent
-    10 -> BotaErrorCode.DeviceNotFound
-    11 -> BotaErrorCode.IdentityMismatch
-    12 -> BotaErrorCode.ConnectionFailed
-    13 -> BotaErrorCode.PersistenceFailed
-    14 -> BotaErrorCode.NotConnected
-    15 -> BotaErrorCode.Timeout
-    16 -> BotaErrorCode.Cancelled
-    17 -> BotaErrorCode.ProtocolRejected
-    18 -> BotaErrorCode.IntegrityFailed
-    19 -> BotaErrorCode.UploadOwnershipUnknown
-    20 -> BotaErrorCode.DownloadFailed
-    21 -> BotaErrorCode.Internal
-    else -> BotaErrorCode.Unknown(raw.toUInt())
-}
-
-private fun operation(raw: Int): BotaOperation = when (raw) {
-    1 -> BotaOperation.Validate
-    2 -> BotaOperation.Decode
-    3 -> BotaOperation.Encode
-    4 -> BotaOperation.Discover
-    5 -> BotaOperation.Connect
-    6 -> BotaOperation.Reconnect
-    7 -> BotaOperation.Provision
-    8 -> BotaOperation.TransferRecording
-    9 -> BotaOperation.Upload
-    10 -> BotaOperation.UpdateFirmware
-    11 -> BotaOperation.ReadDeviceLogs
-    12 -> BotaOperation.FactoryReset
-    else -> BotaOperation.Unknown(raw.toUInt())
 }
 
 private fun invalid(detail: String): BotaSDKError.Core = BotaSDKError.Core(

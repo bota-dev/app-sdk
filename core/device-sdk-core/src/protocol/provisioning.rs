@@ -9,6 +9,7 @@ pub enum DeprovisionFailure {
     StorageError,
     ChunkError,
     AlreadyPaired,
+    Busy,
     Unknown(u8),
 }
 
@@ -115,6 +116,7 @@ pub fn parse_deprovision_result(bytes: &[u8]) -> Result<DeprovisionResult, Devic
         2 => Some(DeprovisionFailure::StorageError),
         3 => Some(DeprovisionFailure::ChunkError),
         4 => Some(DeprovisionFailure::AlreadyPaired),
+        protocol::PROVISIONING_BUSY => Some(DeprovisionFailure::Busy),
         value => Some(DeprovisionFailure::Unknown(value)),
     };
     Ok(DeprovisionResult {
@@ -244,10 +246,28 @@ fn invalid_wifi_packet(detail: impl Into<String>) -> DeviceSdkError {
 }
 
 pub fn parse_factory_reset_result(bytes: &[u8]) -> Result<FactoryResetResult, DeviceSdkError> {
-    let cursor = Cursor::new(bytes);
-    cursor.require(3)?;
-    Ok(FactoryResetResult {
-        result_code: cursor.u8(0)?,
-        deleted_recording_count: cursor.u16_le(1)?,
-    })
+    use crate::error::{ErrorCode, Operation};
+
+    match bytes {
+        [protocol::PROVISIONING_SUCCESS, low, high] => Ok(FactoryResetResult {
+            result_code: protocol::PROVISIONING_SUCCESS,
+            deleted_recording_count: u16::from_le_bytes([*low, *high]),
+        }),
+        [] | [protocol::PROVISIONING_SUCCESS, ..] => Err(DeviceSdkError::new(
+            ErrorCode::ProtocolRejected,
+            Operation::FactoryReset,
+            false,
+        )
+        .with_detail("factory-reset success requires a status and a two-byte deletion count")),
+        [status, ..] => {
+            let code = if *status == protocol::PROVISIONING_BUSY {
+                ErrorCode::DeviceBusy
+            } else {
+                ErrorCode::ProtocolRejected
+            };
+            Err(DeviceSdkError::new(code, Operation::FactoryReset, false)
+                .with_protocol_status(u16::from(*status))
+                .with_detail("device rejected authenticated factory reset"))
+        }
+    }
 }

@@ -16,6 +16,12 @@
       "expectedHex": "04"
     },
     {
+      "name": "device-busy-code",
+      "operation": "constantByte",
+      "constant": "PROVISIONING_BUSY",
+      "expectedHex": "05"
+    },
+    {
       "name": "ble-deprovision-command",
       "operation": "constantByte",
       "constant": "DEVICE_CMD_BLE_DEPROVISION",

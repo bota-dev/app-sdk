@@ -424,6 +424,11 @@ fn codecs_delegate_legacy_packets_to_the_shared_rust_authority() {
     assert!(encode_recording_confirm("not-a-uuid").is_err());
     assert_eq!(encode_deprovision_command().unwrap(), [0x05]);
 
+    assert_eq!(
+        decode_deprovision_result_dto(&[5]).unwrap().error,
+        Some(DeprovisionFailure::Busy)
+    );
+    assert!(decode_deprovision_result_dto(&[5, 0]).is_err());
     let unknown = decode_deprovision_result_dto(&[0xfe]).unwrap();
     assert!(!unknown.success);
     assert_eq!(unknown.error, Some(DeprovisionFailure::Unknown(0xfe)));

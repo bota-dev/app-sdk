@@ -565,6 +565,23 @@ const toNativeConnectedDevice = (
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+// NativeModule places the SDK refusal in userInfo. Mirror the generated runtime's public fields.
+function factoryResetError(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const info = Reflect.get(error, 'userInfo');
+  if (info?.botaOperation !== 'factory_reset' || info.retryable !== false) return error;
+  const status = info.protocolStatus;
+  if (!Number.isInteger(status) || status < 1 || status > 255) return error;
+  const code = status === 5 ? 'device_busy' : 'protocol_rejected';
+  if (info.botaErrorCode !== code) return error;
+  return Object.assign(error, {
+    code,
+    operation: 'factory_reset',
+    protocolStatus: status,
+    retryable: false,
+  });
+}
+
 const createOpaqueId = (): string =>
   'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (value) => {
     const random = Math.floor(Math.random() * 16);
@@ -1255,6 +1272,8 @@ export const createBotaDeviceSDK = (
           options.bindingGeneration,
           persistResult !== undefined
         );
+      } catch (error) {
+        throw factoryResetError(error);
       } finally {
         grantSubscription.remove();
         persistenceSubscription?.remove();
@@ -1292,6 +1311,8 @@ export const createBotaDeviceSDK = (
           currentBindingGeneration,
           persistResult !== undefined
         );
+      } catch (error) {
+        throw factoryResetError(error);
       } finally {
         subscription?.remove();
       }

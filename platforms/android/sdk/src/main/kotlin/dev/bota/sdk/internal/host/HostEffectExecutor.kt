@@ -266,6 +266,7 @@ private fun BotaErrorCode.encryptedUploadV2Code(): UInt = when (this) {
     BotaErrorCode.UploadOwnershipUnknown -> 19u
     BotaErrorCode.DownloadFailed -> 20u
     BotaErrorCode.Internal -> 21u
+    BotaErrorCode.DeviceBusy -> 22u
     is BotaErrorCode.Unknown -> 21u
 }
 

@@ -1,5 +1,6 @@
 package dev.bota.sdk
 
+import dev.bota.sdk.internal.core.CoreModelMapper
 import dev.bota.sdk.internal.host.PersistedFactoryResetResult
 import dev.bota.sdk.model.DeviceConnectionSettings
 import dev.bota.sdk.model.FactoryResetCompletion
@@ -15,6 +16,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FactoryResetManagerTest {
+    @Test
+    fun factoryResetStatusSurvivesTheNativeDecoderAndJniBridge() {
+        CoreModelMapper().use { mapper ->
+            for (status in listOf(1, 5, 6, 7)) {
+                for (size in 1..4) {
+                    val bytes = ByteArray(size).also { it[0] = status.toByte() }
+                    val failure = runCatching { mapper.parseFactoryResetResult(bytes) }.exceptionOrNull() as BotaSDKError.Core
+                    assertEquals(if (status == 5) BotaErrorCode.DeviceBusy else BotaErrorCode.ProtocolRejected, failure.code)
+                    assertEquals(BotaOperation.FactoryReset, failure.operation)
+                    assertEquals(status.toUShort(), failure.protocolStatus)
+                    assertEquals(false, failure.retryable)
+                }
+            }
+            for (bytes in listOf(byteArrayOf(), byteArrayOf(0), byteArrayOf(0, 1), byteArrayOf(0, 1, 2, 3))) {
+                val failure = runCatching { mapper.parseFactoryResetResult(bytes) }.exceptionOrNull() as BotaSDKError.Core
+                assertEquals(BotaErrorCode.ProtocolRejected, failure.code)
+                assertNull(failure.protocolStatus)
+            }
+            assertEquals(0x1234u.toUShort(), mapper.parseFactoryResetResult(byteArrayOf(0, 0x34, 0x12)).deletedRecordingCount)
+        }
+    }
+
     @Test
     fun resetProviderRejectsDeprovisionAndStaleGenerationGrants() = runTest {
         for (grant in listOf(ByteArray(171), byteArrayOf(0, 0, 0, 8) + ByteArray(175))) {

@@ -302,7 +302,7 @@ export type Environment = 'development' | 'gamma' | 'production';
  */
 export interface ProvisioningResult {
   success: boolean;
-  error?: 'invalid_token' | 'storage_error' | 'chunk_error' | 'already_paired' | 'unknown';
+  error?: 'invalid_token' | 'storage_error' | 'chunk_error' | 'already_paired' | 'device_busy' | 'unknown';
   /** Present on the three-byte authenticated factory-reset success result. */
   localRecordingsDeleted?: number;
 }

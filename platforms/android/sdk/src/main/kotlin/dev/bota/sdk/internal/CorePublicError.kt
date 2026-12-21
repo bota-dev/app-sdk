@@ -44,6 +44,7 @@ internal fun botaErrorCode(raw: UInt): BotaErrorCode = when (raw.toInt()) {
     19 -> BotaErrorCode.UploadOwnershipUnknown
     20 -> BotaErrorCode.DownloadFailed
     21 -> BotaErrorCode.Internal
+    22 -> BotaErrorCode.DeviceBusy
     else -> BotaErrorCode.Unknown(raw)
 }
 

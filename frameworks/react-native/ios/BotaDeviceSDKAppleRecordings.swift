@@ -773,6 +773,7 @@ private extension BotaSDKErrorCode {
         case .uploadOwnershipUnknown: "upload_ownership_unknown"
         case .downloadFailed: "download_failed"
         case .internal: "internal"
+        case .deviceBusy: "device_busy"
         case .unknown: "unknown"
         }
     }

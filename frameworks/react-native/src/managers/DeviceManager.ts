@@ -1566,6 +1566,12 @@ const factoryResetRejection = (
     case 2: return { success: false, error: 'storage_error' };
     case 3: return { success: false, error: 'chunk_error' };
     case 4: return { success: false, error: 'already_paired' };
+    case 5:
+      if (error instanceof Error && Reflect.get(error, 'operation') === 'factory_reset' &&
+          Reflect.get(error, 'code') === 'device_busy') {
+        return { success: false, error: 'device_busy' };
+      }
+      return undefined;
     default: return undefined;
   }
 };

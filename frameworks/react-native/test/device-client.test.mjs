@@ -1035,6 +1035,22 @@ test('factory reset refuses remove-only and stale-generation grants before nativ
   }
 });
 
+test('public factory reset preserves typed native refusals and leaves other failures intact', async () => {
+  for (const [code, protocolStatus] of [['device_busy', 5], ['protocol_rejected', 1], ['timeout', 5]]) {
+    const f = nativeFixture();
+    const error = Object.assign(new Error('native failure'), { code: 'native_error',
+      userInfo: { botaErrorCode: code, botaOperation: 'factory_reset', retryable: false, protocolStatus } });
+    f.module.factoryReset = f.module.resumePendingFactoryReset = async () => { throw error; };
+    const client = createBotaDeviceSDK(f.module);
+    for (const invoke of [() => client.factoryReset.factoryReset(connected, { commandId: 'reset', bindingGeneration: 9 }, async () => resetGrant()),
+      () => client.factoryReset.resumePendingFactoryReset(connected, 9)]) {
+      await assert.rejects(invoke(), code === 'timeout'
+        ? { code: 'native_error' }
+        : { code, operation: 'factory_reset', protocolStatus, retryable: false });
+    }
+  }
+});
+
 test('factory reset resolves a nonce-bound grant and resumes only the exact generation', async () => {
   const fixture = nativeFixture();
   const client = createBotaDeviceSDK(fixture.module);

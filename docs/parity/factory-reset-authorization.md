@@ -30,10 +30,39 @@ firmware fences the installed binding with its credential-transition nonce and
 requires the signed generation on dispatch. It does not infer a cloud generation
 from an application-supplied numeric field alone.
 
+A provisioning result with status `0x05` means the device was busy. A reset
+refusal carries the `factory_reset` operation, the original status byte and a
+non-retryable error. A declined reset exits before application result
+persistence or a device receipt. Only a successful three-byte result carries a
+deletion count. The remove-only operation accepts exactly one result byte.
+
 The durable wipe, application result persistence, receipt and exact backend ACK
 ordering remain separate from authorization. Existing receipt recovery never
 resends an authorization or destructive opcode. Cloud recordings and lifetime
 manufacturing identity remain outside the reset deletion boundary.
+
+## Provisioning refusal verification
+
+| Requirement | Implementation and verification |
+|---|---|
+| Remove-only result is exactly one byte | Core fixture and WebAssembly codec tests reject empty and oversized replies. JS, Web and native mappings distinguish busy (`05`) from invalid token (`01`). |
+| Reset refusal uses the first byte at every nonzero length | The shared parser feeds the decoder and reset reducer. Rust workflow and C ABI tests verify the distinct error, factory-reset operation and original protocol status. |
+| Reset success requires `00` and the complete u16LE count | Parser and workflow tests reject malformed success replies. The existing success and recovery cases exercise persistence before the device receipt. |
+| Reserved and unconfirmed results stay distinguishable | The manifest reserves `06` and `07`. Public Web codec tests retain their raw values. RN client tests preserve timeout identity. |
+
+The scoped native checks passed for Android SDK (24), React Native Android
+(10), Flutter Android (16), Dart (12), and Swift linked to Rust FFI (33).
+React Native Apple Swift type checking and the two Flutter Apple Pigeon
+mapping checks also passed. Full iOS simulator and Objective-C++ TurboModule
+verification require Xcode. The full Flutter Apple compile encountered an
+existing actor isolation error in the speech adapter. Android API checking
+still reports pre-existing differences for `Paused`, `Ota` and `wifiNoInternet`.
+
+The Demo ran all 25 offline removal cases against this candidate's built React
+Native `/runtime` package. They covered padded refusals (`01 00 00` and
+`05 00 00`), reserved results, empty and malformed replies, and a successful
+`00 34 12` result with a deletion count of 4,660. Firmware scheduling and
+actual-device delivery require a separate integration run.
 
 ## Verification
 

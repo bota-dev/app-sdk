@@ -22,13 +22,37 @@ final class BotaSDKErrorTests: XCTestCase {
     }
 
     func testAllCoreErrorCodesRetainTheirNumericIdentity() {
-        for raw: UInt32 in 1...21 {
+        for raw: UInt32 in 1...22 {
             let failure = BotaSDKError(
                 code: BotaSDKError.code(raw), operation: .connect, retryable: false,
                 detail: "connection failed"
             )
             XCTAssertEqual((failure as NSError).code, Int(raw))
         }
+    }
+
+    func testFactoryResetStatusSurvivesTheNativeDecoderAndNSErrorBridge() throws {
+        let mapper = try CoreModelMapper()
+        for status: UInt8 in [1, 5, 6, 7] {
+            for count in 1...4 {
+                let bytes = Data([status] + Array(repeating: UInt8(0), count: count - 1))
+                XCTAssertThrowsError(try mapper.parseFactoryResetResult(bytes)) { error in
+                    let ns = error as NSError
+                    XCTAssertEqual(ns.code, status == 5 ? 22 : 17)
+                    XCTAssertEqual(ns.userInfo["botaErrorCode"] as? String, status == 5 ? "device_busy" : "protocol_rejected")
+                    XCTAssertEqual(ns.userInfo["botaOperation"] as? String, "factory_reset")
+                    XCTAssertEqual(ns.userInfo["retryable"] as? Bool, false)
+                    XCTAssertEqual(ns.userInfo["protocolStatus"] as? UInt16, UInt16(status))
+                }
+            }
+        }
+        for bytes in [Data(), Data([0]), Data([0, 1]), Data([0, 1, 2, 3])] {
+            XCTAssertThrowsError(try mapper.parseFactoryResetResult(bytes)) { error in
+                XCTAssertEqual((error as? BotaSDKError)?.code, .protocolRejected)
+                XCTAssertNil((error as NSError).userInfo["protocolStatus"])
+            }
+        }
+        XCTAssertEqual(try mapper.parseFactoryResetResult(Data([0, 0x34, 0x12])).deletedRecordingCount, 0x1234)
     }
 
     func testProtocolFailureRetainsStatusAndRetryPolicy() {

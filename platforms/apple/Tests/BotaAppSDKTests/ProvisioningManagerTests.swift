@@ -180,16 +180,23 @@ final class ProvisioningManagerTests: XCTestCase {
         let recorder = SecureLifecycleRecorder()
         let manager = ProvisioningManager()
         await manager.attach(await secureRuntime(runner: runner, recorder: recorder))
-        await recorder.setNotifications(
-            [Data([1])],
-            for: ProtocolIdentifiers.CHAR_PROVISIONING_RESULT
-        )
-
-        let result = try await manager.deprovision(
-            secureDevice(),
-            grantBlob: Data([4, 5, 6]).base64EncodedString()
-        )
-
-        XCTAssertEqual(result, .init(success: false, error: .invalidToken))
+        let grant = Data([4, 5, 6]).base64EncodedString()
+        let rejections: [(UInt8, ProvisioningFailure)] = [
+            (1, .invalidToken), (5, .deviceBusy), (6, .unknown), (7, .unknown),
+        ]
+        for (status, failure) in rejections {
+            await recorder.setNotifications([Data([status])], for: ProtocolIdentifiers.CHAR_PROVISIONING_RESULT)
+            let result = try await manager.deprovision(secureDevice(), grantBlob: grant)
+            XCTAssertEqual(result, .init(success: false, error: failure))
+        }
+        for bytes in [Data(), Data([0, 0]), Data([5, 0])] {
+            await recorder.setNotifications([bytes], for: ProtocolIdentifiers.CHAR_PROVISIONING_RESULT)
+            do {
+                _ = try await manager.deprovision(secureDevice(), grantBlob: grant)
+                XCTFail("Expected an invalid-length result to be rejected")
+            } catch let error as BotaSDKError {
+                XCTAssertEqual(error.code, .invalidInput)
+            }
+        }
     }
 }

@@ -46,7 +46,7 @@ fn encode_fixtures_match_react_native_bytes() {
             }
         }
     }
-    assert_eq!(matched, 25);
+    assert_eq!(matched, 26);
 }
 
 fn encode_fixture(fixture_case: &Value) -> Option<Result<Vec<u8>, String>> {
@@ -184,6 +184,7 @@ fn constant_byte(name: &str) -> u8 {
     match name {
         "PROVISIONING_SUCCESS" => protocol::PROVISIONING_SUCCESS,
         "PROVISIONING_ALREADY_PAIRED" => protocol::PROVISIONING_ALREADY_PAIRED,
+        "PROVISIONING_BUSY" => protocol::PROVISIONING_BUSY,
         "DEVICE_CMD_BLE_DEPROVISION" => protocol::DEVICE_CMD_BLE_DEPROVISION,
         "DEVICE_CMD_BLE_FACTORY_RESET" => protocol::DEVICE_CMD_BLE_FACTORY_RESET,
         "DEVICE_CMD_BLE_FACTORY_RESET_RESULT_ACK" => {

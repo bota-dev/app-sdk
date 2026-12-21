@@ -115,6 +115,7 @@ export interface DeprovisionResult {
     | 'storage_error'
     | 'chunk_error'
     | 'already_paired'
+    | 'device_busy'
     | 'unknown'
   errorRaw?: number
 }

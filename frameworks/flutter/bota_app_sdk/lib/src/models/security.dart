@@ -84,6 +84,7 @@ final class BotaProvisioningFailure {
   static const storageError = BotaProvisioningFailure._('storageError');
   static const chunkError = BotaProvisioningFailure._('chunkError');
   static const alreadyPaired = BotaProvisioningFailure._('alreadyPaired');
+  static const deviceBusy = BotaProvisioningFailure._('deviceBusy');
 
   final String name;
   final int? rawValue;

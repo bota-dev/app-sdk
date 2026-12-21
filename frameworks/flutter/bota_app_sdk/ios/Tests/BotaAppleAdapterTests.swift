@@ -950,6 +950,20 @@ final class BotaAppleAdapterTests: XCTestCase {
     XCTAssertEqual(deprovision.error?.name, "invalidToken")
   }
 
+  func testDeviceBusyCrossesDeprovisionAndFactoryResetBridges() {
+    let result = BotaAppleMapper.deprovisionResult(.init(success: false, error: .deviceBusy))
+    XCTAssertFalse(result.success)
+    XCTAssertEqual(result.error?.name, "deviceBusy")
+
+    let failure = BotaAppleMapper.error(BotaSDKError(
+      code: .deviceBusy, operation: .factoryReset, retryable: false, protocolStatus: 5, detail: "busy"
+    ))
+    XCTAssertEqual(failure.code.name, "deviceBusy")
+    XCTAssertEqual(failure.operation.name, "factoryReset")
+    XCTAssertEqual(failure.protocolStatus, 5)
+    XCTAssertFalse(failure.retryable)
+  }
+
   func testNativeErrorPreservesStableFields() async throws {
     let native = AdapterTestClient()
     await native.setReadStatusError(

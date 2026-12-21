@@ -670,12 +670,19 @@ signed plaintext has version2 and reset-only scope `10` hex. Reject the old
 1. Subscribe to `PROVISIONING_RESULT` (`0003/0005`). Deliver the reset grant to
    `DEVICE_COMMAND` (`0002/0005`), then `06 || binding_generation:u32BE`.
 2. Firmware verifies authorization and performs the durable local wipe. Success
-   is exactly `00 || local_recordings_deleted:u16LE` (three bytes).
+   is exactly `00 || local_recordings_deleted:u16LE` (three bytes). An empty
+   reply or an incorrectly sized success is malformed. A nonzero first byte
+   rejects the wipe regardless of trailing bytes. Status `05` means device busy,
+   while `01` means invalid token. Neither rejection persists a result or sends a receipt.
 3. Persist that result before sending explicit delivery receipt `0A` on
    DEVICE_COMMAND. Removing a subscription is not a receipt.
 4. On reconnect, recover the saved/replayed result and receipt without replaying
    the destructive grant/opcode. The application separately finalizes the exact
    authenticated backend command.
+
+Remove-only deprovision uses the same result characteristic but requires exactly
+one status byte. Its `05` reply means device busy. Values `06` and `07` are
+reserved result statuses for both operations, independent of the command opcodes.
 
 The reset deletion boundary excludes cloud recordings and lifetime manufacturing
 identity. See the [reset authorization contract](docs/parity/factory-reset-authorization.md)

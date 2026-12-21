@@ -43,6 +43,16 @@ bytes. A timed-out request cancels the port operation and waits for it to
 settle before the next command. Custom BLE ports must honor the abort
 signal and settle their pending requests.
 
+## Removal and reset refusals
+
+A device-busy deprovision response resolves to `{ success: false, error: 'device_busy' }`.
+A factory-reset refusal rejects the low-level factory-reset request with
+`code: 'device_busy'`, `operation: 'factory_reset'`, `protocolStatus: 5` and
+`retryable: false`. The compatibility manager's `bleFactoryReset` and
+`resumeBleFactoryReset` return `{ success: false, error: 'device_busy' }`
+for that refusal. End the attempt when firmware reports busy. A later attempt
+requires a fresh user action. A timeout alone does not establish device state.
+
 ## Device-saved WiFi networks
 
 Use `devices.scanWiFiNetworks(device)` to populate the list. In the generated

@@ -211,6 +211,7 @@ internal object BotaAndroidMapper {
                         dev.bota.sdk.model.ProvisioningFailure.ChunkError -> "chunkError"
                         dev.bota.sdk.model.ProvisioningFailure.AlreadyPaired -> "alreadyPaired"
                         dev.bota.sdk.model.ProvisioningFailure.Unknown -> "unknown"
+                        dev.bota.sdk.model.ProvisioningFailure.DeviceBusy -> "deviceBusy"
                     },
                     if (it == dev.bota.sdk.model.ProvisioningFailure.Unknown) 0 else null,
                 )
@@ -483,6 +484,7 @@ internal object BotaAndroidMapper {
         BotaErrorCode.UploadOwnershipUnknown -> BotaErrorCodeMessage("uploadOwnershipUnknown")
         BotaErrorCode.DownloadFailed -> BotaErrorCodeMessage("downloadFailed")
         BotaErrorCode.Internal -> BotaErrorCodeMessage("internal")
+        BotaErrorCode.DeviceBusy -> BotaErrorCodeMessage("deviceBusy")
         is BotaErrorCode.Unknown -> BotaErrorCodeMessage("unknown", value.rawValue.toLong())
     }
 

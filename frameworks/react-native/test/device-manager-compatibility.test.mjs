@@ -471,6 +471,19 @@ test('internal DeviceManager maps factory-reset firmware rejection to frozen res
   assert.deepEqual(result, { success: false, error: 'invalid_token' });
 });
 
+test('factory reset and resume expose an authenticated device-busy rejection', async () => {
+  const fake = createFakeClient();
+  fake.factoryResetFailure = Object.assign(new Error('rejected'), {
+    code: 'device_busy', operation: 'factory_reset', protocolStatus: 5,
+  });
+  setCompatibilityClientForTesting(fake.client);
+  const manager = new DeviceManager();
+  await manager.connect(discoveredDevice);
+  const persist = async () => assert.fail('busy reset must not persist');
+  assert.deepEqual(await manager.bleFactoryReset(connectedDevice, 'grant', persist), { success: false, error: 'device_busy' });
+  assert.deepEqual(await manager.resumeBleFactoryReset(connectedDevice, persist), { success: false, error: 'device_busy' });
+});
+
 test('internal DeviceManager serializes reconnects and shares duplicate serial attempts', async () => {
   const fake = createFakeClient();
   const first = deferred();
@@ -841,6 +854,7 @@ function createFakeClient() {
           device,
           bindingGeneration,
         ]);
+        if (fake.factoryResetFailure) throw fake.factoryResetFailure;
         await persistResult?.({ success: true, localRecordingsDeleted: 7 });
         return { commandId: 'resumed-reset', bindingGeneration };
       },

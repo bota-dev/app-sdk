@@ -1195,6 +1195,19 @@ test('deprovision ignores stale success until the Rust opcode write has settled'
   )
 })
 
+test('deprovision exposes a device-busy response through the public manager', async () => {
+  const harness = await createHarness()
+  const operation = harness.manager.deprovision({ grant: Uint8Array.of(0x71) })
+  await eventually(() => harness.events.includes('write_settled:05'))
+  harness.transport.emitNotification(
+    harness.transport.device,
+    BOTA_PROVISIONING_SERVICE,
+    PROVISIONING_RESULT_CHARACTERISTIC,
+    Uint8Array.of(0x05),
+  )
+  assert.deepEqual(await operation, { success: false, error: 'device_busy' })
+})
+
 test('deprovision timeout is stable, non-reset, and always unsubscribes', async () => {
   const harness = await createHarness({ deprovisionTimeoutMs: 10 })
 

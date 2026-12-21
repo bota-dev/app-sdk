@@ -1381,6 +1381,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn provisioning_replies_distinguish_busy_and_invalid_token() {
+        let mut codecs = CodecState::default();
+        for (status, name, reset_code) in [
+            (1, "invalid_token", "protocol_rejected"),
+            (5, "device_busy", "device_busy"),
+        ] {
+            let json = codecs
+                .execute("decodeDeprovisionResult", object!({"bytes":[status]}))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&json).unwrap(),
+                object!({"success":false, "error":name})
+            );
+            for packet in [vec![status], vec![status, 0, 0, 0]] {
+                let error = codecs
+                    .execute("decodeFactoryResetResult", object!({"bytes":packet}))
+                    .unwrap_err();
+                assert_eq!(
+                    (
+                        error.code.as_str(),
+                        error.operation.as_str(),
+                        error.protocol_status
+                    ),
+                    (reset_code, "factory_reset", Some(status))
+                );
+            }
+        }
+        assert!(
+            codecs
+                .execute("decodeDeprovisionResult", object!({"bytes":[5,0]}))
+                .is_err()
+        );
+        for bytes in [vec![], vec![0], vec![0, 1], vec![0, 1, 2, 3]] {
+            assert!(
+                codecs
+                    .execute("decodeFactoryResetResult", object!({"bytes":bytes}))
+                    .is_err()
+            );
+        }
+        let json = codecs
+            .execute("decodeFactoryResetResult", object!({"bytes":[0,52,18]}))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&json).unwrap()["deleted_recording_count"],
+            0x1234
+        );
+    }
+
+    #[test]
     fn factory_transport_requires_ordered_proof_and_exact_receipt() {
         let mut codecs = CodecState::default();
         let call = |codecs: &mut CodecState, name, args| -> Value {

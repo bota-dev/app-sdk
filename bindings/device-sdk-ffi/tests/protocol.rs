@@ -1,8 +1,9 @@
 use bota_device_sdk_ffi::{
-    BotaDeviceSdkPacketV1, BotaDeviceSdkPacketViewV1, BotaDeviceSdkStatusV1,
-    bota_device_sdk_v1_engine_free, bota_device_sdk_v1_engine_new, bota_device_sdk_v1_packet_free,
-    bota_device_sdk_v1_packet_view, bota_device_sdk_v1_protocol_decode,
-    bota_device_sdk_v1_protocol_encode, field_id, packet_kind,
+    BotaDeviceSdkErrorViewV1, BotaDeviceSdkPacketV1, BotaDeviceSdkPacketViewV1,
+    BotaDeviceSdkStatusV1, bota_device_sdk_v1_engine_free, bota_device_sdk_v1_engine_last_error,
+    bota_device_sdk_v1_engine_new, bota_device_sdk_v1_error_free, bota_device_sdk_v1_error_view,
+    bota_device_sdk_v1_packet_free, bota_device_sdk_v1_packet_view,
+    bota_device_sdk_v1_protocol_decode, bota_device_sdk_v1_protocol_encode, field_id, packet_kind,
 };
 use std::{ptr, slice};
 
@@ -29,6 +30,42 @@ fn device_status_decode_and_firmware_data_encode_use_core_codecs() {
         .unwrap();
     let bytes = unsafe { slice::from_raw_parts(value.data.data, value.data.len as usize) };
     assert_eq!(bytes, [0x20, 0x34, 0x12, 0x00, 0xff, 0x01]);
+    unsafe { bota_device_sdk_v1_engine_free(engine) };
+}
+
+#[test]
+fn factory_reset_refusals_expose_the_distinct_code_operation_and_status_on_the_abi() {
+    let engine = bota_device_sdk_v1_engine_new();
+    for (bytes, code) in [(vec![5], 22), (vec![5, 0, 0], 22), (vec![1, 0, 0], 17)] {
+        let status = bytes[0];
+        let input = BotaDeviceSdkPacketV1::new(packet_kind::PROTOCOL_DECODE_FACTORY_RESET_RESULT)
+            .with_bytes(field_id::VALUE, bytes);
+        let mut output = ptr::null_mut();
+        let mut error = ptr::null_mut();
+        let mut view = BotaDeviceSdkErrorViewV1::default();
+        // The engine and input live across the decode and the error view is read before release.
+        unsafe {
+            assert_eq!(
+                bota_device_sdk_v1_protocol_decode(engine, &input.view(), &mut output),
+                BotaDeviceSdkStatusV1::OperationFailed
+            );
+            assert!(output.is_null());
+            assert_eq!(
+                bota_device_sdk_v1_engine_last_error(engine, &mut error),
+                BotaDeviceSdkStatusV1::Ok
+            );
+            assert_eq!(
+                bota_device_sdk_v1_error_view(error, &mut view),
+                BotaDeviceSdkStatusV1::Ok
+            );
+            bota_device_sdk_v1_error_free(error);
+        }
+        assert_eq!((view.code, view.operation, view.retryable), (code, 12, 0));
+        assert_eq!(
+            (view.has_protocol_status, view.protocol_status),
+            (1, u16::from(status))
+        );
+    }
     unsafe { bota_device_sdk_v1_engine_free(engine) };
 }
 

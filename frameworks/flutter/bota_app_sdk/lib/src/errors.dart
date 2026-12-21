@@ -21,6 +21,7 @@ final class BotaErrorCode {
   static const timeout = BotaErrorCode._('timeout');
   static const cancelled = BotaErrorCode._('cancelled');
   static const protocolRejected = BotaErrorCode._('protocolRejected');
+  static const deviceBusy = BotaErrorCode._('deviceBusy');
   static const integrityFailed = BotaErrorCode._('integrityFailed');
   static const uploadOwnershipUnknown = BotaErrorCode._(
     'uploadOwnershipUnknown',

@@ -27,6 +27,10 @@ tracked separately.
 
 ## Unreleased
 
+- Deprovision and authenticated factory reset expose firmware result `0x05` as
+  `device_busy`. Factory reset retains the original status and operation on
+  rejection and accepts a deletion count only in an exact three-byte success.
+
 - The opt-in Rust [Local Mode adapter](docs/parity/local-mode.md#factory-identity-acceptance)
   verifies FactoryCert profile 2 for offline binding. Set the trusted signing
   purpose to `DEVICE_IDENTITY_SIGNING_OID`. Client-auth-only and mixed-use

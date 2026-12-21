@@ -965,6 +965,7 @@ fn failure_event(input: Failure) -> Result<HostEventKind, DeviceSdkError> {
         "timeout" => ErrorCode::Timeout,
         "cancelled" | "operation_cancelled" => ErrorCode::Cancelled,
         "protocol_rejected" => ErrorCode::ProtocolRejected,
+        "device_busy" => ErrorCode::DeviceBusy,
         "integrity_failed" => ErrorCode::IntegrityFailed,
         "upload_ownership_unknown" => ErrorCode::UploadOwnershipUnknown,
         "download_failed" => ErrorCode::DownloadFailed,

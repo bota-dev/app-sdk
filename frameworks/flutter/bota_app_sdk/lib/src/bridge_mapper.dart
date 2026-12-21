@@ -546,6 +546,7 @@ abstract final class BridgeMapper {
     'storageError' => BotaProvisioningFailure.storageError,
     'chunkError' => BotaProvisioningFailure.chunkError,
     'alreadyPaired' => BotaProvisioningFailure.alreadyPaired,
+    'deviceBusy' => BotaProvisioningFailure.deviceBusy,
     _ => BotaProvisioningFailure.unknown(_rawValue(value.name, value.rawValue)),
   };
 
@@ -568,6 +569,7 @@ abstract final class BridgeMapper {
         'timeout' => BotaErrorCode.timeout,
         'cancelled' => BotaErrorCode.cancelled,
         'protocolRejected' => BotaErrorCode.protocolRejected,
+        'deviceBusy' => BotaErrorCode.deviceBusy,
         'integrityFailed' => BotaErrorCode.integrityFailed,
         'uploadOwnershipUnknown' => BotaErrorCode.uploadOwnershipUnknown,
         'downloadFailed' => BotaErrorCode.downloadFailed,

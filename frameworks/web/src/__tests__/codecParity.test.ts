@@ -166,6 +166,10 @@ test('deprovision codec preserves released meanings and unknown status bytes', a
     success: false,
     error: 'already_paired',
   })
+  assert.deepEqual(bridge.decodeDeprovisionResult(hex('05')), { success: false, error: 'device_busy' })
+  for (const status of [6, 7]) {
+    assert.deepEqual(bridge.decodeDeprovisionResult(Uint8Array.of(status)), { success: false, error: 'unknown', errorRaw: status })
+  }
   assert.deepEqual(bridge.decodeDeprovisionResult(hex('fe')), {
     success: false,
     error: 'unknown',

@@ -340,7 +340,16 @@ fn factory_reset_persists_exact_success_before_receipt_and_deletes_after_receipt
 
 #[test]
 fn factory_reset_rejections_never_persist_or_send_receipt() {
-    for result_code in [1, 2] {
+    for value in [
+        vec![1],
+        vec![1, 9],
+        vec![5],
+        vec![5, 0, 0],
+        vec![5, 0, 0, 9],
+        vec![6],
+        vec![7],
+    ] {
+        let result_code = value[0];
         let mut engine = WorkflowEngine::default();
         let (subscribe_request, _) = start_reset(&mut engine);
         let failed = engine
@@ -348,7 +357,7 @@ fn factory_reset_rejections_never_persist_or_send_receipt() {
                 subscribe_request,
                 HostEventKind::Ble(BleEvent::Notification {
                     characteristic_uuid: CHAR_PROVISIONING_RESULT.into(),
-                    value: vec![result_code],
+                    value,
                 }),
             ))
             .unwrap();
@@ -361,7 +370,9 @@ fn factory_reset_rejections_never_persist_or_send_receipt() {
         assert!(matches!(
             engine.status(),
             WorkflowStatus::Failed { error }
-                if error.code == ErrorCode::ProtocolRejected
+                if error.code.as_str() == (if result_code == 5 { "device_busy" } else { "protocol_rejected" })
+                    && error.operation.as_str() == "factory_reset"
+                    && !error.retryable
                     && error.protocol_status == Some(u16::from(result_code))
         ));
     }
@@ -580,7 +591,7 @@ fn unjournaled_resume_persists_replay_before_sending_only_receipt() {
 
 #[test]
 fn malformed_success_and_disconnect_before_result_never_send_receipt() {
-    for payload in [vec![0], vec![0, 7], vec![0, 7, 0, 0xff]] {
+    for payload in [vec![], vec![0], vec![0, 7], vec![0, 7, 0, 0xff]] {
         let mut engine = WorkflowEngine::default();
         let (subscribe_request, _) = start_reset(&mut engine);
         let failed = engine
