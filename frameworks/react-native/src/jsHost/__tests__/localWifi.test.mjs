@@ -28,16 +28,16 @@ function core() {
     if(!result.ok)throw Object.assign(new Error(result.error.code),result.error);return result.result;},
     createEngine(){const engine=core();return {request:input=>engine.invoke(input),dispose(){}};},invoke };
 }
-function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest, prepareReplies, onRead, ttlSeconds=60, closeReply }={}) {
-  const peer=localWifiControlPeer();
+function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest, prepareReplies, onRead, ttlSeconds=60, closeReply, sessionId="7", recordingByte=2, tokenByte=4, controlSeed=7 }={}) {
+  const peer=localWifiControlPeer(controlSeed);
   const rust=core(), calls=[], saved=new Map(journal ? [['encrypted-upload-v2/test/local-wifi',journal]]:[]), callbacks=new Map();
   const codec=rust.codec.bind(rust);rust.codec=(name,input)=>{if(name==='localWifiTransfer'&&input.op==='ControlFree')calls.push('control-free');const result=codec(name,input);return name==='protocolMetadata'&&closeTimeout ? {...result,operationTimeoutMs:closeTimeout} : result;};
   const data=Buffer.alloc(330,9), manifest=recipientManifest ?? Buffer.alloc(580,manifestByte), scope='account/project/binding';
   let file=Buffer.from(initialFile), reads=0;
   const cap=[1,2,24,0,127,1,0,0,0,4,0,4,244,0,16,0,8,0,0,0,16,0,0,0];
   if (recipientManifest) cap[5] |= 0x0c;
-  const request={local_wifi:true,device:'EVFXXW67KP',recording:Array(16).fill(2),recording_generation:3,
-    storage_format:3,upload_session_uuid:Array(16).fill(successor?3:1),owner_revision:successor?6:5,transport_session_id:'7',material_id:'material',sink_id:'sink',
+  const request={local_wifi:true,device:'EVFXXW67KP',recording:Array(16).fill(recordingByte),recording_generation:3,
+    storage_format:3,upload_session_uuid:Array(16).fill(successor?3:1),owner_revision:successor?6:5,transport_session_id:sessionId,material_id:'material',sink_id:'sink',
     selection:{policy:'V2Preferred',profile:'EncryptedUploadV2'},
     capabilities:rust.codec('decodeEncryptedUploadV2Capabilities',{bytes:cap}),window_packets:16,data_payload_bytes:244,
     ciphertext_length:'330',ciphertext_sha256:hash(data)};
@@ -45,7 +45,7 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
   const context={operation:'TransferRecording',operationId:'local-1',generation:'1',requestId:'1',cancellationId:'aa',signal:controller.signal};
   const sink={id:'sink',kind:'file',scope};
   function common(kind,len) {const b=Buffer.alloc(len);b[0]=kind;b[1]=2;b.writeBigUInt64LE(BigInt(request.transport_session_id),4);return b;}
-  function evidence(kind) {const b=common(kind,128);b.set(request.upload_session_uuid,12);b.fill(2,28,44);b.writeUInt32LE(3,44);b.writeUInt32LE(request.owner_revision,48);b.writeBigUInt64LE(330n,52);b.set(hash(data),60);b.set(hash(manifest),92);b.writeUInt32LE(1,124);return b;}
+  function evidence(kind) {const b=common(kind,128);b.set(request.upload_session_uuid,12);b.fill(recordingByte,28,44);b.writeUInt32LE(3,44);b.writeUInt32LE(request.owner_revision,48);b.writeBigUInt64LE(330n,52);b.set(hash(data),60);b.set(hash(manifest),92);b.writeUInt32LE(1,124);return b;}
   function emit(characteristic,frame) {const wire=characteristic==='CHAR_LOCAL_WIFI_EVENT'?peer.seal(frame):frame;if(tamperReady&&frame[0]===0x90&&frame[14]===2)wire[wire.length-1]^=1;callbacks.get(metadata[characteristic])?.(frame[0] === 0x4a ? Buffer.from(wire) : new Uint8Array(wire));}
   const ble={async read(){calls.push('caps');return Uint8Array.from([2,2,16,0,31,0,0,0,3,0,185,0,182,0,182,0]);},
     async subscribe(address,accept,context){
@@ -74,7 +74,7 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
         if(prepareReplies)prepareReplies({control,storage,prepared,chunks,controller});
         else {control(prepared);chunks.forEach(storage);}
       }
-      if(bytes[0]===0x10){const frame=common(0x90,131);frame[14]=2;frame[15]=0x10;frame[16]=2;frame.writeUInt16LE(36,17);frame.set([192,168,4,1],19);frame.writeUInt16LE(443,23);frame.writeUInt32LE(ttlSeconds,25);frame[29]=4;frame.set(Buffer.from('BOTA'),30);frame[34]=32;frame.fill(65,35,67);frame.fill(3,67,99);frame.fill(4,99,131);emit('CHAR_LOCAL_WIFI_EVENT',frame);}
+      if(bytes[0]===0x10){const frame=common(0x90,131);frame[14]=2;frame[15]=0x10;frame[16]=2;frame.writeUInt16LE(36,17);frame.set([192,168,4,1],19);frame.writeUInt16LE(443,23);frame.writeUInt32LE(ttlSeconds,25);frame[29]=4;frame.set(Buffer.from('BOTA'),30);frame[34]=32;frame.fill(65,35,67);frame.fill(3,67,99);frame.fill(tokenByte,99,131);emit('CHAR_LOCAL_WIFI_EVENT',frame);}
       if(bytes[0]===0x12){const frame=common(0x90,16);frame[15]=0x12;const off=()=>emit('CHAR_LOCAL_WIFI_EVENT',frame);if(closeReply)closeReply(off);else off();}
       if(bytes[0]===0x31){if(loseFinish)controller.abort();else emit('CHAR_LOCAL_WIFI_EVENT',evidence(0xb1));}
     }};
@@ -531,7 +531,7 @@ for (const scenario of ['success', 'retry', 'unsupported', 'lost capability', 'b
     () => exerciseUpload(true, undefined, scenario));
 }
 
-async function exerciseUpload(publicEntry, disabledAt, markerCase) {
+async function exerciseUpload(publicEntry, disabledAt, markerCase, batchMode) {
   const switching = publicEntry === 'ble-handoff';
   const viaBle = disabledAt === 'complete-via-ble';
   const complete = disabledAt === 'complete' || viaBle;
@@ -545,6 +545,11 @@ async function exerciseUpload(publicEntry, disabledAt, markerCase) {
   const f = switching ? fromBle(150, undefined, prepareReplies)
     : fixture({ initialFile: complete ? Buffer.alloc(330,9) : undefined, prepareReplies });
   const {request,core:rust,sink,ports} = f.options;
+  if(batchMode) {
+    const join=ports.localWifi.join;
+    ports.localWifi.join=async(...args)=>({...await join(...args),async park(){f.calls.push('park');return true;}});
+    ports.localWifi.closeParkedAssociation=async()=>{f.calls.push('batch-close');};
+  }
   const documents = markerCase ? markerFiles(ports.files, f.calls, markerCase) : null;
   const disabled = () => { throw Object.assign(new Error('private native detail'), {code:'local_wifi_disabled'}); };
   let preflights = 0;
@@ -605,7 +610,7 @@ async function exerciseUpload(publicEntry, disabledAt, markerCase) {
   ports.ble.subscribe=async(address,accept,...args)=>{listeners.set(address.characteristicUuid,accept);const sub=await realSubscribe(address,accept,...args);return {async remove(){listeners.delete(address.characteristicUuid);await sub.remove();}};};
   ports.ble.read=async(address,...args)=>{
     if (address.characteristicUuid === metadata.CHAR_TRANSFER_STATUS_V2) {
-      assert.ok(markerCase === 'lost status' || markerCase === 'no terminal');
+      assert.ok(markerCase === 'lost status' || markerCase === 'no terminal' || batchMode);
       f.calls.push('status-read');
       return status();
     }
@@ -630,7 +635,7 @@ async function exerciseUpload(publicEntry, disabledAt, markerCase) {
     if(address.characteristicUuid===metadata.CHAR_TRANSFER_CONTROL_V2){
       const parsed=rust.codec('decodeEncryptedUploadV2Transfer',{bytes:Array.from(value)});assert.equal(parsed.kind,'confirm');f.calls.push('confirm');
       const terminal = listeners.get(metadata.CHAR_TRANSFER_STATUS_V2);
-      assert.equal(Boolean(terminal), Boolean(markerCase));
+      assert.equal(Boolean(terminal), Boolean(markerCase || batchMode));
       if (terminal && markerCase !== 'lost status') setImmediate(() => terminal(status()));
       return;
     }
@@ -693,6 +698,8 @@ async function exerciseUpload(publicEntry, disabledAt, markerCase) {
     const recording={uuid:uuid(request.recording),generation:3,storageFormat:3,
       ciphertextLength:'330',ciphertextSha256:Buffer.from(request.ciphertext_sha256).toString('hex')};
     if (markerCase) recording.markersRequired = true;
+    const batch=batchMode ? adapter.beginLocalWifiBatch(connected,new AbortController().signal,async()=>true,()=>true) : undefined;
+    batch?.select(recording.uuid,true);
     const identity=rust.codec('encryptedUploadV2LocalIdentity',{scope:ports.persistence.namespace,serialNumber:request.device,recording});
     // The two transports now share a capture. Invalid state for this capture
     // must fail closed, while a different recording stays untouched.
@@ -799,6 +806,11 @@ async function exerciseUpload(publicEntry, disabledAt, markerCase) {
       // The phone radio is now on. Retry the same recording on the same SDK.
     }
     await sync();
+    if(batchMode) {
+      assert.ok(f.calls.indexOf('park') > f.calls.indexOf('confirmed'));
+      assert.ok(!f.calls.includes('write:18'));
+      await batch.close();
+    }
     if (publicEntry === true) assert.deepEqual(downloaded, ['100', '200', '300', '330']);
     if (switching) assert.deepEqual(downloaded, ['250', '330']);
     if (complete) assert.deepEqual(downloaded, []);
@@ -1360,3 +1372,61 @@ test('an inherited checkpoint alone cannot renew a round that expires on its fir
   assert.equal(f.saved.get(wifiKey).checkpoint.next_ciphertext_offset, '150');
   assert.ok(!f.calls.includes('append'));
 });
+
+test('two confirmed recordings use new protected sessions and tokens with one physical association and final CLOSE', native, async () => {
+  const {createNativeLocalWifiPort}=loadSource('nativeLocalWifi.ts');
+  const events=[];
+  let offset=0;
+  const nativePort={
+    async preflight(){},
+    async createLease(){events.push('create');return 'shared';},
+    async join(){events.push('join');},
+    async open(_,input){const data=JSON.parse(input);events.push(['get',data.path,data.bearer]);offset=0;return JSON.stringify({status:200,headers:{'content-length':'330',etag:data.etag}});},
+    async read(){ if(offset===330)return null;const count=Math.min(100,330-offset);offset+=count;return Buffer.alloc(count,9).toString('base64');},
+    async closeReader(){events.push('reader-close');},
+    async reopenReader(){events.push('reopen');},
+    async closeLease(){events.push('lease-close');},
+  };
+  const port=createNativeLocalWifiPort(nativePort,{async assertOwner(){}});
+  const first=fixture({sessionId:'7',controlSeed:7,tokenByte:4,closeTimeout:500});
+  const second=fixture({sessionId:'8',recordingByte:3,controlSeed:9,tokenByte:5,closeTimeout:500});
+  let held=false;
+  for (const [index,f] of [first,second].entries()) {
+    f.options.ports.localWifi=port;
+    f.options.batch={async canKeep(){return index===0;},parked(){held=true;events.push('confirm-then-park');},closed(){held=false;}};
+    const context={...f.context,operationId:'file-'+index,cancellationId:'cancel-'+index};
+    await f.host.preflight(context);
+    await f.host.run(context,Array(32).fill(1));
+    if(index===0) {
+      assert.ok(!f.calls.includes('write:18'));
+      assert.equal(held,false);
+      await f.host.afterConfirmed(context,true);
+      assert.equal(held,true);
+    }
+    await f.host.close();
+  }
+  assert.equal(held,false);
+  assert.equal(first.calls.filter(c=>c==='write:18').length,0);
+  assert.equal(second.calls.filter(c=>c==='write:18').length,1);
+  assert.deepEqual(events.filter(e=>typeof e==='string'),['create','join','reader-close','confirm-then-park','reopen','reader-close','lease-close']);
+  const gets=events.filter(e=>Array.isArray(e));
+  assert.notEqual(gets[0][1],gets[1][1]);assert.notEqual(gets[0][2],gets[1][2]);
+});
+test('unverified confirmation or cloud unavailable cannot park the hotspot', native, async () => {
+  for(const reachable of [false,true]) {
+    const f=fixture({closeTimeout:500});
+    let parked=0;
+    const old=f.options.ports.localWifi.join;
+    f.options.ports.localWifi.join=async(...args)=>({...await old(...args),async park(){parked++;return true;}});
+    f.options.batch={async canKeep(){return reachable;},parked(){throw Error('must not park');},closed(){}};
+    await f.host.preflight(f.context);
+    await f.host.run(f.context,Array(32).fill(1));
+    await f.host.afterConfirmed(f.context,false);
+    await f.host.close();
+    assert.equal(parked,0);
+    assert.equal(f.calls.filter(c=>c==='write:18').length,1);
+  }
+});
+
+test('public SDK does not park an ordinary recording until the signed receipt and COMPLETE confirmation', native,
+  () => exerciseUpload(true, undefined, undefined, true));

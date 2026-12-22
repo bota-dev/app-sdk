@@ -49,6 +49,11 @@ RCT_EXPORT_MODULE(BotaLocalWifiTransport)
     if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
+- (void)reopenReader:(NSString *)handle remainingMs:(double)remainingMs resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  [_transport reopenReader:handle remainingMs:remainingMs completion:^(NSString *value, NSError *error) {
+    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+  }];
+}
 - (void)closeLease:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport closeLease:handle completion:^(NSString *value, NSError *error) {
     if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);

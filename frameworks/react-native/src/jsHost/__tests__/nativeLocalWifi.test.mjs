@@ -280,3 +280,36 @@ test('aborting only a stalled read releases the native lease without reporting n
   assert.deepEqual(f.service, [true, false]);
   assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
 });
+
+test('a parked association reopens only with fresh token and same authenticated AP', async()=> {
+  const f=fixture(), calls=f.calls;
+  f.native.reopenReader=async (id, remaining)=>calls.push(['reopen',id,remaining]);
+  const port=createNativeLocalWifiPort(f.native,{async assertOwner(){}});
+  const next={...f.context,operationId:'next',cancellationId:'next-cancel'};
+  await port.preflight('device',f.context);
+  const first=await port.join(f.material,f.context);
+  const reader=await first.open(request,f.context);
+  assert.equal(await first.park(),false);
+  await reader.close();assert.equal(await first.park(),true);
+  await first.close(); // retired per-file lease must not close the association
+  await assert.rejects(reader.read(3,f.context),{code:'stale_host_owner'});
+  await port.preflight('device',next);
+  const second=await port.join({...f.material,downloadToken:new Uint8Array(32).fill(15)},next);
+  const nextReader=await second.open(request,next);
+  await nextReader.close();await second.close();
+  assert.equal(calls.filter(c=>c[0]==='create').length,1);
+  assert.equal(calls.filter(c=>c[0]==='join').length,1);
+  assert.equal(calls.filter(c=>c[0]==='reopen').length,1);
+  assert.equal(calls.filter(c=>c[0]==='closeLease').length,1);
+  assert.notEqual(calls.filter(c=>c[0]==='open')[0][2].bearer,calls.filter(c=>c[0]==='open')[1][2].bearer);
+});
+test('replayed READY token cannot reopen a parked association', async()=>{
+  const f=fixture();f.native.reopenReader=async()=>{throw Error('must not reopen');};
+  const port=createNativeLocalWifiPort(f.native,{async assertOwner(){}});
+  await port.preflight('device',f.context);const lease=await port.join(f.material,f.context);
+  const reader=await lease.open(request,f.context);await reader.close();assert.equal(await lease.park(),true);
+  const next={...f.context,operationId:'next',cancellationId:'next'};
+  await port.preflight('device',next);
+  await assert.rejects(port.join(f.material,next),{code:'identity_mismatch'});
+  assert.equal(f.calls.filter(c=>c[0]==='closeLease').length,1);
+});

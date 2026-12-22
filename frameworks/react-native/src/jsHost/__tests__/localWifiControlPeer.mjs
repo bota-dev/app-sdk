@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, hkdfSync, createCipheriv, createDecipheriv } from 'node:crypto';
 /** Test peer uses Node/OpenSSL, independently of the production Rust AEAD. */
-export function localWifiControlPeer() {
-  const key=Buffer.alloc(32,7), envelope=Buffer.alloc(509,8);
+export function localWifiControlPeer(seed = 7) {
+  const key=Buffer.alloc(32,seed), envelope=Buffer.alloc(509,seed + 1);
   envelope.write('BOTAWFC1'); envelope.set([0,16,0,1,0,3,0,1],8);
   const salt=createHash('sha256').update(envelope).digest();
   const derive=direction=>Buffer.from(hkdfSync('sha256',key,salt,`bota/local-wifi/control/v1/${direction}`,40));

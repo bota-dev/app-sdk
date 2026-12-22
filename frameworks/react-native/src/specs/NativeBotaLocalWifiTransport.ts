@@ -10,6 +10,8 @@ export interface Spec extends TurboModule {
   open(handle: string, inputJSON: string): Promise<string>;
   read(handle: string, maximumLength: number): Promise<string | null>;
   closeReader(handle: string): Promise<void>;
+  /** Start another reader on the same joined AP after the previous reader drains. */
+  reopenReader(handle: string, remainingMs: number): Promise<void>;
   closeLease(handle: string): Promise<void>;
 }
 export default TurboModuleRegistry.get<Spec>('BotaLocalWifiTransport');
