@@ -68,6 +68,9 @@ A recording transaction waits while the V2 transfer owns the shared nonce or ins
 a signed document. Upload grant acquisition, use of the signed-blob characteristic
 and recording authorization retain exclusive ownership across network waits. A
 completed-file transfer does not hold this authorization between those exchanges.
+Cancelling a relay during transfer retires only that control. The SDK drains any
+submitted write and aborts an unfinished signed delivery before admitting the
+next control. The file transfer keeps its own cancellation signal.
 Disconnect or scope retirement cancels pending controls and fences submitted work
 before the next connection. Other workflows, settings writes and destructive
 operations retain exclusive admission.

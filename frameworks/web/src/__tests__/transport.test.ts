@@ -167,6 +167,31 @@ test('authorized-device enumeration never opens the picker', async () => {
   }
 })
 
+test('cancellation during service discovery prevents a pending browser write', async () => {
+  const fixture = createBluetoothFixture()
+  const restore = installNavigator({ bluetooth: fixture.bluetooth })
+  const port = orderedGattTransport(new WebBluetoothTransport())
+  const handle = await port.requestDevice()
+  const controller = new AbortController()
+  try {
+    await port.connect(handle)
+    const gatt = fixture.device.gatt
+    const discover = gatt.getPrimaryService.bind(gatt)
+    gatt.getPrimaryService = async uuid => {
+      const service = await discover(uuid)
+      controller.abort()
+      return service
+    }
+    await assert.rejects(port.write(handle, BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC,
+      Uint8Array.of(0x10), true, controller.signal))
+    assert.equal(controller.signal.aborted, true)
+    assert.equal(fixture.characteristic.writesWithResponse.length, 0)
+  } finally {
+    await port.disconnect(handle)
+    restore()
+  }
+})
+
 test('read and both write modes use the connected characteristic', async () => {
   const fixture = createBluetoothFixture()
   const restore = installNavigator({ bluetooth: fixture.bluetooth })

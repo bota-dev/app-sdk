@@ -11,10 +11,13 @@ import {
   AUTH_NONCE_CHARACTERISTIC,
   BOTA_AUTH_SERVICE,
   BOTA_CONTROL_SERVICE,
+  BOTA_STORAGE_SERVICE,
   BOTA_WIFI_CONFIG_SERVICE,
   DEVICE_COMMAND_CHARACTERISTIC,
+  TRANSFER_CONTROL_V2_CHARACTERISTIC,
 } from '../gatt.ts'
 import type { RecordingControlProvider } from '../providers.ts'
+import { orderedGattTransport } from '../transport.ts'
 import { createWasmCore } from '../wasmCore.ts'
 import { WiFiManager } from '../wifiManager.ts'
 import { BrowserWorkflowRuntime } from '../workflowRuntime.ts'
@@ -167,6 +170,42 @@ async function createHarness(options: {
     transport,
     wifi,
   }
+}
+
+for (const target of [DEVICE_COMMAND_CHARACTERISTIC, RECORDING_CONTROL_CHARACTERISTIC]) {
+  test(`cancellation drops the recording write queued behind an ACK on ${target}`, async () => {
+    const harness = await createHarness()
+    const raw = harness.transport
+    const port = orderedGattTransport(raw)
+    const controls = new ControlManager({ ...harness, transport: port })
+    const controller = new AbortController()
+    const held = deferred<void>()
+    const queued = deferred<void>()
+    const write = port.write
+    let ack: Promise<void> | undefined
+    port.write = (...args) => {
+      if (args[2] !== target) return write(...args)
+      raw.writeGate = held.promise
+      ack = write(raw.device, BOTA_STORAGE_SERVICE, TRANSFER_CONTROL_V2_CHARACTERISTIC, Uint8Array.of(0x21), true)
+      const pending = write(...args)
+      queued.resolve(undefined)
+      return pending
+    }
+    const request = controls.startRecording({ authorityId: 'bound', signal: controller.signal })
+    const cancelled = assert.rejects(request, { code: 'cancelled' })
+    try {
+      await settleWithWatchdog(queued.promise, 'queued recording write')
+      assert.equal(raw.writes.at(-1)?.value[0], 0x21)
+      controller.abort()
+    } finally {
+      held.resolve(undefined)
+    }
+    await settleWithWatchdog(Promise.all([ack, cancelled]), 'cancelled recording control')
+    assert.equal(raw.writes.some(w => w.characteristicUuid === target), false)
+    assertZeroed(harness.provider.grants[0])
+    await port.write(raw.device, BOTA_STORAGE_SERVICE, TRANSFER_CONTROL_V2_CHARACTERISTIC, Uint8Array.of(0x21), true)
+    assert.equal(raw.writes.filter(w => w.value[0] === 0x21).length, 2)
+  })
 }
 
 test('recording authorization receives a fresh nonce on every attempt and scrubs it afterwards', async () => {

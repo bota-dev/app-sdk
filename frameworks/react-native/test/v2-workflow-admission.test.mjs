@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers';
 import { loadSource } from '../src/jsHost/__tests__/loadSource.mjs';
@@ -211,6 +212,52 @@ for (const format of ['v2', 'legacy']) test(`an active ${format} file sync admit
     firstFindWrite.release();
     if (format === 'v2') await assert.rejects(sync.promise, { code: 'BOTA_UPLOAD_HTTP_409' });
     else if (!sync.settled) await manager.disconnect(device);
+  }
+});
+
+test('cancelling a signed relay after BEGIN stops its frames without cancelling the file transfer', { timeout: 5000 }, async t => {
+  const f = await fixture(t, undefined, true);
+  const { metadata: m, ports, device } = f;
+  const vector = JSON.parse(readFileSync(new URL('../../../protocol/vectors/command-grant-v1.json', import.meta.url), 'utf8'));
+  f.values.set(m.CHAR_AUTH_NONCE, Buffer.from(vector.nonceHex, 'hex'));
+  f.holdHttp = true;
+  const sync = observe(f.sync());
+  const begin = gate(), removed = gate(), frames = [];
+  const controller = new AbortController();
+  try {
+    await f.httpGate.entered;
+    const subscribe = ports.ble.subscribe;
+    let notifyResult;
+    ports.ble.subscribe = async (address, notify, ...args) => {
+      if (address.characteristicUuid !== m.CHAR_TRANSFER_SIGNED_BLOB_V2) return subscribe(address, notify, ...args);
+      notifyResult = notify;
+      return { async remove() { removed.enter(); } };
+    };
+    ports.ble.write = async (address, bytes) => {
+      if (address.characteristicUuid !== m.CHAR_TRANSFER_SIGNED_BLOB_V2) return;
+      frames.push(bytes[0]);
+      if (bytes[0] === 0x60) { begin.enter(); await begin.pending; }
+      if (bytes[0] === 0x62) {
+        const result = Buffer.alloc(10);
+        Buffer.from(bytes).copy(result); result[0] = 0x64; result.writeUInt16LE(0, 8);
+        notifyResult(result);
+      }
+    };
+    const relay = f.runtime.client.devices.relayCloudCommand(device, async () => ({
+      profile: vector.grant.profile, commandId: vector.grant.command_id, serialNumber: device.serialNumber,
+      expiresAt: new Date(Date.now() + 300000).toISOString(), grantBlob: vector.grant.grant_blob,
+    }), controller.signal);
+    await Promise.race([begin.entered, relay]);
+    controller.abort();
+    await assert.rejects(relay);
+    begin.release();
+    await removed.entered;
+    assert.deepEqual(frames, [0x60, 0x63]);
+    assert.equal(sync.settled, false);
+    assert.equal((await f.runtime.client.devices.getStatus(device)).batteryLevel, 50);
+  } finally {
+    begin.release(); f.httpGate.release();
+    await assert.rejects(sync.promise, { code: 'BOTA_UPLOAD_HTTP_409' });
   }
 });
 

@@ -32,6 +32,7 @@ export interface BrowserBluetoothTransport {
     characteristicUuid: string,
     value: Uint8Array,
     withResponse: boolean,
+    signal?: AbortSignal,
   ): Promise<void>
   subscribe(
     device: BrowserDeviceHandle,
@@ -83,8 +84,11 @@ export function orderedGattTransport(port: BrowserBluetoothTransport): BrowserBl
     },
     discoverServices: device => connected(() => port.discoverServices(device)),
     read: (device, service, characteristic) => connected(() => port.read(device, service, characteristic)),
-    write: (device, service, characteristic, bytes, withResponse) =>
-      connected(() => port.write(device, service, characteristic, bytes, withResponse)),
+    write: (device, service, characteristic, bytes, withResponse, signal) =>
+      connected(() => {
+        signal?.throwIfAborted()
+        return port.write(device, service, characteristic, bytes, withResponse, signal)
+      }),
     subscribe: (device, service, characteristic, listener) => connected(async () => {
       const subscription = await port.subscribe(device, service, characteristic, listener)
       let removal: Promise<void> | undefined

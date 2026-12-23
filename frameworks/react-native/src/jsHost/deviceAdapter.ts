@@ -252,7 +252,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       const work = executor.duringFileTransfer(id, ctx => {
         checkQueuedControl(queued, true);
         return executeControl(queued, ctx);
-      });
+      }, queued.signal);
       const settled = work.then(queued.resolve, queued.reject);
       transferControl = { needsGrant: !!queued.needsGrant, settled };
       void settled.then(() => { transferControl = undefined; pumpControls(); });

@@ -304,12 +304,15 @@ export class BotaJsHostExecutor {
       !this.uncertainResourceFailure && !this.destroyed;
   }
 
-  async duringFileTransfer<T>(operationId: string, body: (context: JsHostContext) => Promise<T>): Promise<T> {
+  async duringFileTransfer<T>(operationId: string, body: (context: JsHostContext) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const owner = this.active;
     if (!owner || !this.canControlFileTransfer(operationId)) {
       throw new BotaJsHostError('operation_in_progress', 'DeviceControl');
     }
     const controller = new AbortController();
+    const cancelControl = () => controller.abort();
+    signal?.addEventListener('abort', cancelControl, { once: true });
+    if (signal?.aborted) cancelControl();
     const context = { ...this.context(owner, '0'), signal: controller.signal };
     const work = Promise.resolve().then(async () => {
       this.check(context);
@@ -319,7 +322,10 @@ export class BotaJsHostExecutor {
     });
     owner.transferControl = { controller, settled: work.then(() => {}, () => {}) };
     try { return await work; }
-    finally { owner.transferControl = undefined; }
+    finally {
+      signal?.removeEventListener('abort', cancelControl);
+      owner.transferControl = undefined;
+    }
   }
 
   /** All active GATT effects and direct controls use this same ordered queue. */

@@ -200,6 +200,7 @@ export class ControlManager {
             DEVICE_COMMAND_CHARACTERISTIC,
             grant,
             true,
+            signal,
           ),
           signal,
         )
@@ -235,6 +236,7 @@ export class ControlManager {
             RECORDING_CONTROL_CHARACTERISTIC,
             command,
             true,
+            signal,
           ),
           signal,
         )
@@ -362,8 +364,8 @@ async function gattStep<T>(
   signal: AbortSignal,
 ): Promise<T> {
   const outcome = await settled(promise)
-  if (outcome.kind === 'failed') throw outcome.error
   throwIfAborted(signal)
+  if (outcome.kind === 'failed') throw outcome.error
   return outcome.value
 }
 
