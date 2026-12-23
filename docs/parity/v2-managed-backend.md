@@ -483,3 +483,24 @@ update their initializers.
 | Separate publication and device confirmation | Tests cover bounded polling, receipt corruption, hotspot consent, cancellation and retention until confirmation. Test firmware rejection and permanent device state on hardware. |
 | Preserve app state | Public facade tests cover callback ordering, legacy inputs and error propagation. Exercise process death and logout in the consuming app. |
 | Resume an interrupted legacy queue item | Queue and bridge fixtures cover the explicit `transferPending` flag. Older ambiguous pending tasks stay blocked. Matching native persistence adapters are required. |
+
+### Progress-based Dashboard relay
+
+Leave `backend.relayLease` disabled for existing firmware. On qualified builds
+enable it to request longer signed grants. Separately set `backend.blePrefixResume`
+only for devices that can migrate a verified checkpoint across signed owners.
+The generated React Native host requires the explicit lease option and checks
+`lease_supported` on the authenticated session response. The live lease clock
+is separate from the immutable signed document. Verified BLE progress schedules
+one renewal at a time in the last three minutes. The Wi-Fi path contacts the
+cloud after the local reader and control connection drain. Verify the response
+session, owner and deadline on every renewal. A new grant requires the existing
+signed recovery path and fresh proof of the exact capture.
+
+A compatible OS host can send same-owner ciphertext in 1 MiB ranges to Bota
+storage for files above 1 MiB through 512 MiB. After manifest reconciliation
+reports missing staging, verify the whole file and read the server offset.
+Replay only an identical part after transport ambiguity. Keep the whole-file
+path for other targets and older hosts. No part acknowledgement completes
+a recording. The verified manifest, publication, signed receipt and device
+confirmation remain mandatory.

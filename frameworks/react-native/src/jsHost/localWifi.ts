@@ -73,6 +73,7 @@ interface Options {
   gatt<T>(context: JsHostContext, body: () => Promise<T>): Promise<T>;
   checkOwner(context: JsHostContext): void;
   inspect(prefix: string, flush: boolean, context: JsHostContext, final?: boolean): Promise<{ length: string; sha256: JsValue }>;
+  onDurableProgress?(bytes: string, context: JsHostContext): Promise<void>;
   controlGrant(sessionId: string, context: JsHostContext): Promise<string>;
   recovery?(checkpoint: JsValue, context: JsHostContext): Promise<JsValue>;
   sendSignedBlob(kind: number, envelope: Uint8Array, context: JsHostContext): Promise<void>;
@@ -158,6 +159,9 @@ export class JsLocalWifiTransfer {
           this.check(this.context!);
           this.retireControl();
           if (await this.removeSubscriptions()) throw new BotaJsHostError('cleanup_incomplete', context.operation);
+          this.check(this.context!);
+          // Return to the authenticated cloud connection only after CLOSE/OFF.
+          await this.options.onDurableProgress?.(this.renewalOffset, this.context!);
           this.check(this.context!);
           this.options.ports.localWifi!.controlRenewalRequired!(this.renewalOffset);
         }

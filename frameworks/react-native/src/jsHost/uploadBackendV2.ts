@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer';
+import { CHUNK_BYTES, RelayLease, uploadRelayParts } from './relayUpload';
 import { readTransferCheckpoint, type TransferOwner } from './transferCheckpoint';
 import type { EncryptedUploadV2PendingCreate, EncryptedUploadV2RecoveryState } from '../encryptedUploadV2Backend';
 import type { BotaUploadBackendAdapter } from '../runtimeAdapter';
@@ -13,6 +14,8 @@ export interface JsV2HttpRequest {
   readonly method: 'GET' | 'POST';
   readonly headers: Readonly<Record<string, string>>;
   readonly body?: string;
+  /** The OS port hashes and sends this exact immutable slice, never a path from the server. */
+  readonly fileRange?: { readonly handle: OpaqueHostHandle; readonly offset: string; readonly length: number };
   readonly redirect: 'error';
   readonly credentials: 'omit';
   readonly signal: AbortSignal;
@@ -30,7 +33,9 @@ export interface JsV2HttpResponse {
   text(): Promise<string>;
 }
 /** The supplied transport must refuse redirects before forwarding credentials. */
-export type JsV2Fetch = (url: string, request: JsV2HttpRequest) => Promise<JsV2HttpResponse>;
+export type JsV2Fetch = ((url: string, request: JsV2HttpRequest) => Promise<JsV2HttpResponse>) & {
+  readonly supportsFileRange?: boolean;
+};
 export interface JsV2UploadTarget {
   readonly url: string;
   readonly method: 'PUT' | 'POST';
@@ -41,6 +46,10 @@ export interface JsEncryptedUploadV2BackendOptions {
   readonly persistence: JsPersistencePort;
   readonly files: JsFilePort;
   readonly fetch: JsV2Fetch;
+  /** Enable longer signed grants only on firmware qualified for renewable uploads. */
+  readonly relayLease?: boolean;
+  /** Additionally allow a signed successor to prove an earlier BLE prefix. */
+  readonly blePrefixResume?: boolean;
   /** Send the complete file as the raw body with the granted method and headers. Refuse redirects and cookies. */
   readonly uploadFile: (target: JsV2UploadTarget, handle: OpaqueHostHandle, context: JsHostContext) => Promise<void>;
   readonly requestCredentials: (operationId: string, signal?: AbortSignal) => Promise<string>;
@@ -55,6 +64,7 @@ export interface JsEncryptedUploadV2BackendOptions {
   readonly wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 }
 export type JsEncryptedUploadV2Backend = Pick<BotaUploadBackendAdapter, 'prepare' | 'cancel' | 'complete' | 'prepareWithRecovery' | 'inspectManagedRecovery'> & {
+  remainingRelayMs(operationId: string): number | undefined;
   drain(operationId: string): Promise<void>;
   dispose(): Promise<void>;
 };
@@ -113,6 +123,7 @@ interface Slot {
   needsManifest: boolean;
   externalTarget?: boolean;
   retryAcceptedAuthorization?: boolean;
+  lease?: RelayLease;
   release?: Promise<void>;
   completion?: Promise<void>;
 }
@@ -121,6 +132,8 @@ interface Slot {
 export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2BackendOptions): JsEncryptedUploadV2Backend {
   options = { ...options };
   const namespace = options.persistence.namespace;
+  const requestsLease = (slot: Slot) => options.relayLease === true &&
+    slot.input.scope.apiBasePath?.startsWith('/dashboard/') === true;
   const slots = new Map<string, Slot>();
   const used = new Set<string>();
   const leases = new Map<string, Slot>();
@@ -203,13 +216,14 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     else await save(slot, entry);
   };
   const http = async (slot: Slot, path: string, body?: string, {
-    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal,
+    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal, parts,
   }: {
     drain?: boolean;
     preparedStatus?: (status: number) => void;
     beforeDispatch?: () => Promise<void>;
     authorizationRejected?: () => Promise<void>;
     validateRenewal?: () => void;
+    parts?: { revision: number; range?: JsV2HttpRequest['fileRange'] };
   } = {}): Promise<string> => {
     check(slot);
     const token = await options.requestCredentials(slot.input.operationId, slot.controller.signal);
@@ -218,6 +232,14 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const url = exactUrl(slot.input.scope.apiOrigin + path);
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' };
     if (slot.input.scope.organizationId) headers['X-Organization-Id'] = slot.input.scope.organizationId;
+    if (requestsLease(slot)) headers['X-Bota-Upload-Lease'] = '1';
+    if (parts) {
+      headers['X-Bota-Owner-Revision'] = String(parts.revision);
+      if (parts.range) {
+        headers['Content-Type'] = 'application/octet-stream';
+        headers['X-Bota-Upload-Offset'] = parts.range.offset;
+      }
+    }
     await beforeDispatch?.();
     try { check(slot); } catch (error) {
       // No request left the host. Restore the exact pre-dispatch uncertainty.
@@ -227,11 +249,12 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     validateRenewal?.();
     const controller = new AbortController();
     const limits = reduce(slot.input, { type: 'Limits' });
-    const deadline = setTimeout(() => controller.abort(), drain ? limits.drainTimeoutMs : limits.requestTimeoutMs);
+    const deadline = setTimeout(() => controller.abort(), drain || parts?.range ? limits.drainTimeoutMs : limits.requestTimeoutMs);
     if (!drain) slot.cancellable.add(controller);
     const request = (async () => {
       try {
-        const response = await options.fetch(url, { method: body === undefined ? 'GET' : 'POST', headers,
+        const response = await options.fetch(url, { method: body === undefined && !parts?.range ? 'GET' : 'POST', headers,
+          ...(parts?.range ? { fileRange: parts.range } : {}),
           ...(body === undefined ? {} : { body }), redirect: 'error', credentials: 'omit', signal: controller.signal });
         if (!drain) check(slot);
         if (response.redirected || response.url !== url || !Number.isInteger(response.status)) throw failure('BOTA_UPLOAD_INVALID_DOCUMENT');
@@ -473,11 +496,22 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const previous = slot.checkpointOwner ? parents.find(p => p.sessionId === slot.checkpointOwner!.sessionId
       && p.ownerRevision === slot.checkpointOwner!.ownerRevision) : parents[parents.length - 1];
     return { transport: slot.session.channel, published: slot.session.state === 'published',
+      ...(slot.session.channel === 'ble' && slot.lease && options.blePrefixResume === true
+        ? { blePrefixResume: true } : {}),
       ...(previous?.sessionId && previous.ownerRevision
         ? { previousOwner: { sessionId: previous.sessionId, ownerRevision: previous.ownerRevision } } : {}) };
   };
   const material = (slot: Slot): JsEncryptedUploadV2Material => ({
     transfer: transferOwner(slot),
+    ...(slot.lease ? {
+      async onDurableProgress(bytes: string, context: JsHostContext) {
+        check(slot, context);
+        if (slot.session!.channel === 'local_wifi') {
+          await slot.lease!.flush('device', Number(bytes));
+        } else slot.lease!.device(Number(bytes));
+        check(slot, context);
+      },
+    } : {}),
     async authorization(context) { check(slot, context); return slot.authorization!.slice(); },
     ...(slot.retryAcceptedAuthorization ? {
       async retainedAuthorizationExpired(context: JsHostContext) {
@@ -506,6 +540,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     async reconcileStaging(bytes, evidence, context) {
       check(slot, context); reduce(slot.input, { type: 'VerifyEvidence', evidence: mapEvidence(evidence) });
       if (!slot.uploadCiphertext) return false;
+      await slot.lease?.flush('device', Number(object(evidence).ciphertext_length));
       // An external manifest can be accepted before the object is present.
       if (slot.externalTarget) return true;
       try { await retry(slot, () => manifest(slot, bytes, evidence, context)); return false; }
@@ -521,13 +556,15 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         return reduce(slot.input, { type: 'StagingRequest', entry: slot.entry, evidence: mapEvidence(evidence),
           expiresAt: slot.session!.expires_at, nowMs: String(now()) });
       };
-      const text = await retry(slot, () => {
+      const length = Number(object(evidence).ciphertext_length);
+      const parts = slot.lease && options.fetch.supportsFileRange === true && length > CHUNK_BYTES && length <= 512 * CHUNK_BYTES;
+      const text = parts ? undefined : await retry(slot, () => {
         const plan = stagingRequest();
         // Credential refresh can outlive the session.
         return http(slot, plan.path, plan.bodyJSON, { validateRenewal: stagingRequest });
       }, 'stagingRenewal');
-      const target = reduce(slot.input, { type: 'Staging', responseJson: text, genericTarget: slot.externalTarget, expiresAt: slot.session!.expires_at, nowMs: String(now()) });
-      exactUrl(target.url);
+      const target = text === undefined ? undefined : reduce(slot.input, { type: 'Staging', responseJson: text, genericTarget: slot.externalTarget, expiresAt: slot.session!.expires_at, nowMs: String(now()) });
+      if (target) exactUrl(target.url);
       check(slot, context);
       const files = options.files;
       const expected = String(object(evidence).ciphertext_length);
@@ -571,7 +608,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         ciphertextLength: proof.length, ciphertextSha256: proof.sha256 } });
       await checkLength();
       stagingRequest(); // Recheck expiry after hashing the file.
-      await track(slot, options.uploadFile(target as JsV2UploadTarget, sink, context));
+      if (parts) {
+        const revision = slot.session!.owner_revision;
+        await uploadRelayParts(slot.session!.session_id, length, (offset, count) => retry(slot, () =>
+          http(slot, sessionPath(slot) + '/parts', undefined, {
+            parts: { revision, ...(offset === undefined ? {} : { range: { handle: sink, offset: String(offset), length: count! } }) },
+            validateRenewal: stagingRequest,
+          })), offset => slot.lease!.flush('cloud', offset));
+      } else {
+        await track(slot, options.uploadFile(target as JsV2UploadTarget, sink, context));
+        await slot.lease?.flush('cloud', length);
+      }
       check(slot, context);
     },
     async submitManifest(bytes, evidence, context) { await retry(slot, () => manifest(slot, bytes, evidence, context)); },
@@ -762,11 +809,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       slot.authorization = Uint8Array.from(reduce(slot.input, { type: 'Authorization', responseJson: response, markerResponseJson: marker ?? null }).bytes);
       check(slot);
       slot.externalTarget = (slot.authorization[30]! & 0x10) !== 0;
+      if (dashboard && requestsLease(slot) && !slot.externalTarget && slot.uploadCiphertext && JSON.parse(response).lease_supported === true) {
+        slot.lease = new RelayLease(slot.session!, Number(slot.input.recording.ciphertextLength),
+          body => retry(slot, () => http(slot, sessionPath(slot) + '/lease', JSON.stringify(body))), now, JSON.parse(response).lease_phase === 'cloud');
+      }
       slot.registration = options.registerMaterial(slot.input.operationId, material(slot));
       check(slot);
       slot.preparing = false;
       return JSON.stringify({ profile: 'encrypted_upload_v2', uploadSessionId: slot.session!.session_id,
         ownerRevision: slot.session!.owner_revision, securityPolicy: slot.session!.policy,
+        ...(['created', 'staging', 'staged'].includes(slot.session!.state ?? '')
+          ? { authorizationExpiresAt: slot.session!.expires_at } : {}),
         materialRegistrationId: slot.registration, recordingId: slot.entry!.recordingId });
     } catch (error) {
       slot.cancelled = true; slot.controller.abort();
@@ -777,6 +830,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     }
   };
   const backend: JsEncryptedUploadV2Backend = {
+    remainingRelayMs: id => slots.get(id)?.lease?.remaining(),
     async inspectManagedRecovery(captureJSON, signal) {
       const check = () => { checkScope(); if (signal.aborted) throw failure('BOTA_UPLOAD_CANCELLED'); };
       check();

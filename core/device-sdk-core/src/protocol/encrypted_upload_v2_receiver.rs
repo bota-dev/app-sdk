@@ -21,7 +21,7 @@ use crate::{
 };
 
 const MAXIMUM_BUFFERED_BYTES: usize = 1024 * 1024;
-const PACKET_METADATA_BYTES: usize = 80;
+const PACKET_METADATA_BYTES: usize = 80 + 32;
 // Decimal byte arrays in the private JSON bridge must fit its 1 MiB limit.
 const MAXIMUM_APPEND_BYTES: usize = 64 * 1024;
 const MAXIMUM_MARKER_DOCUMENT_BYTES: u32 = 402;
@@ -135,6 +135,8 @@ pub enum EncryptedUploadV2ReceiverAction {
 
 #[derive(Debug)]
 struct Packet {
+    // Compute on validated admission. Publish only with the durable checkpoint.
+    sha256: [u8; 32],
     offset: u64,
     bytes: Vec<u8>,
 }
@@ -664,6 +666,7 @@ impl EncryptedUploadV2Receiver {
         self.packets.insert(
             sequence,
             Packet {
+                sha256: Sha256::digest(data).into(),
                 offset,
                 bytes: data.to_vec(),
             },
@@ -1082,7 +1085,7 @@ impl EncryptedUploadV2Receiver {
                     PacketFingerprint {
                         offset: packet.offset,
                         length: packet.bytes.len(),
-                        sha256: Sha256::digest(&packet.bytes).into(),
+                        sha256: packet.sha256,
                     },
                 )
             })

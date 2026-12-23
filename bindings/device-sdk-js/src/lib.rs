@@ -50,6 +50,12 @@ struct Registry {
     buffer_bytes: usize,
 }
 
+enum Ingress {
+    Data(u32),
+    Window(u32),
+    ValidateWindow,
+}
+
 impl Registry {
     const fn new() -> Self {
         Self {
@@ -113,6 +119,10 @@ impl Registry {
     }
 
     fn rpc(&mut self, engine_handle: u32, input_handle: u32) -> u32 {
+        self.dispatch(engine_handle, input_handle, None)
+    }
+
+    fn dispatch(&mut self, engine_handle: u32, input_handle: u32, ingress: Option<Ingress>) -> u32 {
         if !self.buffers.contains_key(&input_handle) {
             return 0;
         }
@@ -123,12 +133,20 @@ impl Registry {
         {
             return 0;
         }
-        let input = self.buffers[&input_handle].to_vec();
+
         let Some(output_handle) = self.handle() else {
             return 0;
         };
         let result = match self.engines.get_mut(&engine_handle) {
-            Some(engine) => engine.request(&input),
+            Some(engine) => {
+                let input = self.buffers[&input_handle].as_ref();
+                match ingress {
+                    Some(Ingress::Data(id)) => engine.receive_data(id, input),
+                    Some(Ingress::Window(id)) => engine.receive_window(id, input),
+                    Some(Ingress::ValidateWindow) => Engine::validate_window(input),
+                    None => engine.request(input),
+                }
+            }
             None => error_bytes(&invalid("unknown engine handle")),
         };
         if result.len() > MAX_MESSAGE_BYTES {
@@ -222,6 +240,34 @@ pub extern "C" fn bota_js_engine_free(handle: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bota_js_rpc(engine_handle: u32, input_handle: u32) -> u32 {
     registry(|state| state.rpc(engine_handle, input_handle), 0)
+}
+
+/// Private JS host entry. Same bounded buffer ownership and result envelope as
+/// bota_js_rpc. Null means unconsumed (non-DATA). Errors never fall back.
+#[unsafe(no_mangle)]
+pub extern "C" fn bota_js_receive_data(engine: u32, receiver: u32, input: u32) -> u32 {
+    registry(
+        |state| state.dispatch(engine, input, Some(Ingress::Data(receiver))),
+        0,
+    )
+}
+
+/// Receive WINDOW_END once. A successful append is [0, request u64 LE, offset u64 LE, bytes].
+#[unsafe(no_mangle)]
+pub extern "C" fn bota_js_receive_window(engine: u32, receiver: u32, input: u32) -> u32 {
+    registry(
+        |state| state.dispatch(engine, input, Some(Ingress::Window(receiver))),
+        0,
+    )
+}
+
+/// Private generated JS host validation. Same bounded buffer ownership as RPC.
+#[unsafe(no_mangle)]
+pub extern "C" fn bota_js_validate_window(engine: u32, input: u32) -> u32 {
+    registry(
+        |state| state.dispatch(engine, input, Some(Ingress::ValidateWindow)),
+        0,
+    )
 }
 
 #[cfg(test)]

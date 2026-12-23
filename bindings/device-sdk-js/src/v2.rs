@@ -73,7 +73,21 @@ fn evidence_matches(
         && request.ciphertext_sha256 == evidence.ciphertext_sha256
 }
 
-pub(crate) fn validate_identity(input: IdentityInput) -> Result<(), DeviceSdkError> {
+/// Direct typed decode for the two hot window effects. Keep the same identity
+/// and coordinator checks as the general codec, and return only the checkpoint
+/// that passed them. No validation result is cached across callbacks.
+pub(crate) fn validate_window(bytes: &[u8]) -> Result<EncryptedUploadV2Checkpoint, DeviceSdkError> {
+    let input: IdentityInput = crate::json::decode(bytes)
+        .map_err(|_| invalid("codec input does not match its typed contract"))?;
+    validate_identity(&input)?;
+    match input.effect {
+        EncryptedUploadV2HostEffect::SaveCheckpoint { checkpoint }
+        | EncryptedUploadV2HostEffect::AcknowledgeWindow { checkpoint } => Ok(checkpoint),
+        _ => Err(invalid("expected encrypted window effect")),
+    }
+}
+
+pub(crate) fn validate_identity(input: &IdentityInput) -> Result<(), DeviceSdkError> {
     let request = &input.request;
     validate_request(request)?;
     let valid = match &input.effect {
