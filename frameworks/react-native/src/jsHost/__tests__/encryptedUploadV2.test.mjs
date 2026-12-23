@@ -713,7 +713,7 @@ for (const failure of ['disconnect while reading', 'old journal on readback']) {
   });
 }
 
-for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native } of [
+for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native, findDuringWindow } of [
   { name: 'commit a durable append and independently check EOF from disk', native: 'fresh' },
   { name: 'verify the retained prefix natively before resuming a lost connection', interrupt: true, native: 'resume' },
   { name: 'verify a shorter native prefix before truncating on RESUME_REJECT', rollback: 'valid', native: 'rollback' },
@@ -724,6 +724,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   { name: 'detect post-append file mutation through independent native EOF verification', native: 'corrupt' },
   { name: 'fall back to bounded JS reads with only a length port', native: 'length' },
   { name: 'complete a fresh transfer', interrupt: false },
+  { name: 'complete the original file after recording and Find commands during an open data window', findDuringWindow: true },
   { name: 'resume at a verified older nonzero device checkpoint', rollback: 'valid' },
   { name: 'retain the journal on an incorrect older prefix digest', rollback: 'bad_digest' },
   { name: 'restart safely from a saved reconciled checkpoint after an interrupted truncate', rollback: 'interrupted' },
@@ -734,7 +735,8 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   { name: 'report correlated expiry before opening the old transfer', interrupt: true, rejectedStatus: 6 },
   { name: 'ignore expiry-shaped GATT failure without a matching device RESULT', interrupt: true, rejectedStatus: 6, transportFailure: true },
 ]) test('generated Rust BLE transfer: ' + name, { timeout: 30000 }, async () => {
-  const firstAck = deferred();
+  const firstAck = deferred(), openWindow = deferred();
+  let finishWindow, recorderActive = false;
   const { createGeneratedJsCore } = loadSource('core.ts');
   const { BotaJsHostExecutor } = loadSource('executor.ts');
   const core = createGeneratedJsCore();
@@ -769,7 +771,8 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       data.writeUInt32LE(++sequence, 12); data.writeBigUInt64LE(BigInt(offset), 16); data.writeUInt16LE(chunk.length, 24); chunk.copy(data, 28); notify(data);
     }
     const end = frame(0x42, 68); end.writeUInt32LE(revision, 12); end.writeUInt32LE(firstSequence, 16); end.writeUInt32LE(sequence, 20);
-    end.writeBigUInt64LE(BigInt(until), 24); digest(ciphertext.subarray(0, until)).copy(end, 32); end.writeUInt32LE(revision, 64); notify(end);
+    end.writeBigUInt64LE(BigInt(until), 24); digest(ciphertext.subarray(0, until)).copy(end, 32); end.writeUInt32LE(revision, 64);
+    if (findDuringWindow) { finishWindow = () => notify(end); openWindow.resolve(); } else notify(end);
   };
   const streamManifest = () => {
     for (let offset = 0; offset < manifest.length; offset += 128) {
@@ -809,10 +812,24 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       async connect() {}, async disconnect() {}, async discoverServices() {},
       async read(address) {
         if (address.characteristicUuid === metadata.CHAR_SERIAL_NUMBER) return Buffer.from(request.device);
+        if (address.characteristicUuid === metadata.CHAR_FIND_CAPABILITIES) return Uint8Array.of(2, 31, 30, 10, 1, 0, 0, 0);
         const payload = contextState === 1 ? Buffer.alloc(16, connectedGeneration) : contextState === 2 ? Buffer.alloc(116, 8) : Buffer.alloc(0);
         const bytes = Buffer.alloc(12 + payload.length); bytes[0] = 0x66; bytes[1] = 2; bytes[2] = contextState;
         bytes.writeUInt32LE(attempt, 4); bytes.writeUInt16LE(payload.length, 10); payload.copy(bytes, 12); return bytes; },
       async write(address, bytes) {
+        if (address.characteristicUuid === metadata.CHAR_DEVICE_COMMAND) return;
+        if (address.characteristicUuid === metadata.CHAR_RECORDING_CONTROL) {
+          recorderActive = bytes[0] === 0x10;
+          listeners.get(metadata.CHAR_RECORDING_STATUS)(Uint8Array.of(Number(recorderActive), 0, 0, 0, 0, 0)); return;
+        }
+        if (address.characteristicUuid === metadata.CHAR_FIND_GRANT) return;
+        if (address.characteristicUuid === metadata.CHAR_FIND_CONTROL) {
+          const status = new Uint8Array(24); status[0] = 2;
+          if (recorderActive && bytes[1] === 1) { status[2] = 2; status[3] = 3; }
+          else status[1] = Number(bytes[1] === 1);
+          status.set(bytes.slice(4), 4);
+          listeners.get(metadata.CHAR_FIND_STATUS)(status); return;
+        }
         if (address.characteristicUuid === metadata.CHAR_UPLOAD_CONTEXT_V2) { attempt = Buffer.from(bytes).readUInt32LE(4); contextState = 1; return; }
         if (address.characteristicUuid === metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) {
           if (bytes[0] === vector('ble-blob-commit')[0]) {
@@ -948,6 +965,31 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     capabilities: ['Ble', 'Persistence', 'Progress', 'HostMaterial', 'RecordingSink', 'NetworkTransfer'] });
   if (interrupt) await connect();
   let operation = sync('canonical');
+  if (findDuringWindow) {
+    await openWindow.promise;
+    const { JsDeviceControls } = loadSource('deviceControls.ts');
+    const device = { id: 'physical', serialNumber: request.device, mtu: 247 };
+    const connection = { device, generation: '1' };
+    const controls = new JsDeviceControls({ ports, core, connection: () => connection, emit() {},
+      gatt: (context, work) => executor.gatt(context, work) });
+    const grant = Buffer.alloc(193); grant[0] = 4;
+    const send = (name, args) => executor.duringFileTransfer('canonical', context => controls.execute(name, [device, ...args], context));
+    const find = (action, requestId) => send('requestFindDevice', [{
+      action, durationSeconds: action === 'start' ? 10 : 0, protocolVersion: 2,
+      requestId: requestId.repeat(16), grantBlob: grant.toString('base64'),
+    }]);
+    const recordingGrant = Buffer.alloc(171).toString('base64');
+    assert.equal((await find('start', '01')).active, true);
+    assert.equal((await find('stop', '02')).active, false);
+    assert.equal((await send('requestStartRecording', [recordingGrant])).success, true);
+    const refused = await find('start', '03');
+    assert.equal(refused.success, false); assert.equal(refused.reason, 'recording');
+    assert.equal((await send('requestStopRecording', [recordingGrant])).success, true);
+    assert.equal(calls.includes('window_ack'), false);
+    assert.equal(calls.includes('abort'), false);
+    await controls.close();
+    finishWindow();
+  }
   if (interrupt) {
     await firstAck.promise;
     connectedGeneration++;

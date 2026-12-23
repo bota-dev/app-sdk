@@ -1117,7 +1117,7 @@ export class RecordingManager {
 
   private async confirmJournal(
     journal: RecordingJournal,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<RecordingSyncResult> {
     if (
       journal.profile !== 'legacy'
@@ -1127,6 +1127,14 @@ export class RecordingManager {
       throw new BotaSDKError('resume_rejected', 'upload')
     }
     throwIfAborted(signal, 'upload')
+    const control = this.runtime.pendingRecordingControl()
+    if (control) {
+      const session = this.devices.connectedDevice
+      await awaitWithSignal(control, signal, 'upload')
+      if (!session || this.devices.connectedDevice !== session) {
+        throw new BotaSDKError('device_disconnected', 'upload')
+      }
+    }
     return await this.withVerifiedConnection(
       'upload',
       async ({ device, serialNumber }, runtimeSignal) => {

@@ -52,6 +52,8 @@ type DirectStepResult<T> =
   | { kind: 'completed'; value: T }
   | { kind: 'failed'; error: unknown }
 
+export const invalidateDeviceIdentity = Symbol('invalidateDeviceIdentity')
+
 export class DeviceManager {
   private readonly presenceOwner = new ConnectionClientPresence()
   readonly clientPresence: ClientPresence = {
@@ -293,7 +295,7 @@ export class DeviceManager {
             signal,
           )
           if (serialNumber !== connected.serialNumber) {
-            await this.disconnectForIdentityMismatch(device)
+            await this[invalidateDeviceIdentity](device)
             throw new BotaSDKError('identity_mismatch', 'read_snapshot')
           }
 
@@ -370,7 +372,7 @@ export class DeviceManager {
         )
         const serialNumber = decodeRequiredText(encoded, operation)
         if (serialNumber !== connected.serialNumber) {
-          await this.disconnectForIdentityMismatch(device)
+          await this[invalidateDeviceIdentity](device)
           throw new BotaSDKError('identity_mismatch', operation)
         }
         return connected
@@ -498,7 +500,7 @@ export class DeviceManager {
     this.clearConnection()
   }
 
-  private async disconnectForIdentityMismatch(
+  async [invalidateDeviceIdentity](
     device: BrowserDeviceHandle,
   ): Promise<void> {
     this.runtime.markDeviceDisconnected(device.id)

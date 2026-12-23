@@ -13,11 +13,38 @@ import {
   BOTA_UPLOAD_EXTENSIONS_SERVICE, BOTA_STORAGE_SERVICE, readUploadCapability,
 } from '../gatt.ts'
 import {
-  BrowserTransportError,
+  BrowserTransportError, orderedGattTransport,
   type BrowserBluetoothTransport,
   type BrowserSubscription,
 } from '../transport.ts'
+import { FakeBrowserBluetoothTransport } from './fakeBluetooth.ts'
+import { deferred } from './fakeProviders.ts'
 import { WebBluetoothTransport } from '../webBluetoothTransport.ts'
+
+test('a queued GATT write cannot overtake a read or execute on a replacement connection', async () => {
+  const raw = new FakeBrowserBluetoothTransport()
+  const port = orderedGattTransport(raw)
+  await port.connect(raw.device)
+  const unsubscribe = port.onDisconnected(raw.device, () => undefined)
+  const held = deferred<void>()
+  const entered = deferred<void>()
+  raw.readGate = held.promise
+  raw.onRead = () => entered.resolve(undefined)
+  raw.setRead(BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, Uint8Array.of(1))
+  const reading = port.read(raw.device, BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC)
+  await entered.promise
+  const writing = port.write(raw.device, BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, Uint8Array.of(2), true)
+  assert.equal(raw.writes.length, 0)
+  raw.emitDisconnected()
+  const refused = assert.rejects(writing, (e: unknown) => e instanceof BrowserTransportError && e.code === 'disconnected')
+  const reconnect = port.connect(raw.device)
+  held.resolve(undefined)
+  await Promise.all([reading, refused, reconnect])
+  assert.equal(raw.writes.length, 0)
+  unsubscribe()
+  await port.write(raw.device, BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, Uint8Array.of(3), true)
+  assert.equal(raw.writes.length, 1)
+})
 
 test('missing Web Bluetooth disables only Bluetooth-dependent capabilities', () => {
   const restore = installNavigator({ storage: { getDirectory: async () => ({}) } })

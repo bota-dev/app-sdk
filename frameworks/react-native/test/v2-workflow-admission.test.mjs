@@ -84,7 +84,7 @@ async function fixture(t, localWifi, managedConnection = false) {
 test('v2 workflow waits behind an admitted status read and precedes later ordinary controls', { timeout: 5000 }, async t => {
   const f = await fixture(t); f.holdStatus = true; f.holdHttp = true;
   const prior = observe(f.runtime.sdk.devices.readStatus()); await f.statusGate.entered;
-  const sync = observe(f.sync()), later = observe(f.runtime.sdk.devices.readStatus());
+  const sync = observe(f.sync()), later = observe(f.runtime.sdk.controls.isProvisioned(f.device));
   try {
     await tick();
     assert.equal(sync.settled, false, 'V2 admission must wait rather than reject busy');
@@ -95,7 +95,8 @@ test('v2 workflow waits behind an admitted status read and precedes later ordina
     await assert.rejects(sync.promise, { code: 'BOTA_UPLOAD_HTTP_409' }); await later.promise;
     const statusReads = f.events.map((event, index) => event[0] === 'read' && event[1] === f.metadata.CHAR_DEVICE_STATUS ? index : -1).filter(index => index >= 0);
     const createAt = f.events.findIndex(event => event[0] === 'http');
-    assert.equal(statusReads.length, 2); assert(statusReads[0] < createAt && createAt < statusReads[1]);
+    assert.equal(statusReads.length, 1);
+    assert(statusReads[0] < createAt && createAt < f.events.findLastIndex(event => event[1] === f.metadata.CHAR_PAIRING_STATE));
     assert.equal(f.http.length, 1); assert.equal(f.managed().length, 1);
     assert.equal(f.managed()[0][1].phase, 'recording_create_unknown');
   } finally { f.statusGate.release(); f.httpGate.release(); await Promise.allSettled([prior.promise, sync.promise, later.promise]); }
@@ -105,13 +106,167 @@ test('an active v2 profile owns the lane and refuses unrelated controls and anot
   const f = await fixture(t); f.holdHttp = true;
   const first = observe(f.sync()); await f.httpGate.entered;
   try {
-    await assert.rejects(f.runtime.sdk.devices.readStatus(), { code: 'operation_in_progress' });
+    await assert.rejects(f.runtime.sdk.controls.isProvisioned(f.device), { code: 'operation_in_progress' });
     await assert.rejects(f.runtime.sdk.devices.connect({ id: 'other', name: 'Bota Note', rssi: -40, discoveredAt: new Date(0) }), { code: 'operation_in_progress' });
     await assert.rejects(f.sync({ ...recording, uuid: '11112233-4455-6677-8899-aabbccddeeff' }), { code: 'operation_in_progress' });
     assert.equal(f.http.length, 1); assert.equal(f.managed().length, 1);
   } finally { f.httpGate.release(); await assert.rejects(first.promise, { code: 'BOTA_UPLOAD_HTTP_409' }); }
   await f.runtime.sdk.devices.readStatus();
   assert.equal(f.http.length, 1, 'The terminal failure is not retried by later ordinary reads');
+});
+
+for (const format of ['v2', 'legacy']) test(`an active ${format} file sync admits live presence, recording, Find and Stop Find`, { timeout: 8000 }, async t => {
+  const f = await fixture(t, undefined, true);
+  const { metadata: m, values, device } = f;
+  const manager = f.runtime.client.devices;
+  const monitors = new Map(), writes = [], fileWritten = gate(), firstFindWrite = gate();
+  let recordingActive = false;
+  if (format === 'legacy') {
+    f.ports.files.open = async (id, kind) => ({ id, kind, scope: f.ports.persistence.namespace });
+    f.ports.files.metadata = async () => ({ durableUnits: '0' });
+    f.ports.files.truncate = async (_file, length) => assert.equal(length, '0');
+    f.ports.files.append = async (_file, offset, bytes) => {
+      assert.equal(offset, '0'); assert.deepEqual([...bytes], [0xaa, 0xbb]);
+      fileWritten.enter(); return { durableUnits: '2' };
+    };
+    f.ports.files.finalize = async (_file, checksum) => {
+      assert.equal(checksum, 0x49822c98);
+      return { durableUnits: '2', localPath: '/fixture/old.ogg' };
+    };
+  }
+  const confirmation = Buffer.alloc(184); confirmation.write('BOTABND1'); confirmation[8] = 1;
+  const ack = Buffer.alloc(104); ack.write('BOTABAK1');
+  values.set(m.CHAR_AUTH_NONCE, Buffer.alloc(16, 1));
+  values.set(m.CHAR_FIND_CHALLENGE, Buffer.alloc(16, 2));
+  values.set(m.CHAR_FIND_BINDING_CHALLENGE, Buffer.alloc(16, 3));
+  values.set(m.CHAR_FIND_BINDING_ACK, ack);
+  values.set(m.CHAR_FIND_CAPABILITIES, Uint8Array.of(2, 31, 30, 10, 1, 0, 0, 0));
+  f.ports.ble.subscribe = async (address, callback) => {
+    monitors.set(address.characteristicUuid, callback);
+    return { async remove() { monitors.delete(address.characteristicUuid); } };
+  };
+  f.ports.ble.write = async ({ characteristicUuid: char }, value) => {
+    writes.push(char);
+    if (char === m.CHAR_TRANSFER_CONTROL && value[0] === 2) {
+      monitors.get(m.CHAR_RECORDING_TRANSFER)(Uint8Array.of(1, 0, 0, 2, 0, 0xaa, 0xbb));
+    }
+    if (char === m.CHAR_RECORDING_CONTROL) {
+      recordingActive = value[0] === 0x10;
+      monitors.get(m.CHAR_RECORDING_STATUS)(Uint8Array.of(Number(recordingActive), 0, 0, 0, 0, 0));
+    }
+    if (char === m.CHAR_FIND_CONTROL) {
+      if (writes.filter(item => item === char).length === 1) { firstFindWrite.enter(); await firstFindWrite.pending; }
+      const status = new Uint8Array(24); status[0] = 2;
+      if (recordingActive && value[1] === 1) { status[2] = 2; status[3] = 3; }
+      else status[1] = Number(value[1] === 1);
+      status.set(value.slice(4), 4); monitors.get(m.CHAR_FIND_STATUS)(status);
+    }
+  };
+  const binding = {
+    async issue(nonce) { assert.equal(nonce, '03'.repeat(16)); return confirmation.toString('base64'); },
+    async acknowledge(value) { assert.equal(value, ack.toString('base64')); },
+  };
+  const grant = Buffer.alloc(193); grant[0] = 4;
+  const findGrant = async nonce => { assert.equal(nonce, '02'.repeat(16)); return grant.toString('base64'); };
+  const priorFind = manager.requestFindDevice(device, '04'.repeat(16), findGrant, 10, binding);
+  await firstFindWrite.entered;
+  f.holdHttp = true;
+  const sync = observe(format === 'legacy'
+    ? f.runtime.sdk.recordings.syncRecording(device, { uuid: recording.uuid, startedAt: new Date(0), durationMs: 100, fileSizeBytes: 2, codec: 'ogg' })
+    : f.sync());
+  try {
+    await tick(); assert.equal(sync.settled, false);
+    firstFindWrite.release(); assert.equal((await priorFind).active, true);
+    await Promise.race([
+      format === 'legacy' ? fileWritten.entered : f.httpGate.entered,
+      sync.promise.then(() => assert.fail('file transfer completed before reaching the held phase')),
+    ]);
+    assert.equal(writes.filter(char => char === m.CHAR_FIND_CONTROL).length, 1, 'starting sync must not issue a Stop Find');
+    const stopped = await manager.requestStopFindDevice(device, '05'.repeat(16), findGrant, binding);
+    assert.equal(stopped.success, true); assert.equal(stopped.active, false);
+    assert.equal((await manager.getStatus(device)).batteryLevel, 50);
+    const presence = await manager.clientPresence.nextReport(device.id);
+    assert.equal(presence.platform, 'ios');
+    assert.ok(presence.sequence > 0);
+    assert.equal((await manager.requestStartRecording(device, async nonce => {
+      assert.equal(nonce, '01'.repeat(16)); return Buffer.alloc(171).toString('base64');
+    })).success, true);
+    const refused = await manager.requestFindDevice(device, '03'.repeat(16), findGrant, 10, binding);
+    assert.equal(refused.success, false); assert.equal(refused.error, 'device_busy'); assert.equal(refused.reason, 'recording');
+    assert.equal((await manager.requestStopRecording(device, async () => Buffer.alloc(171).toString('base64'))).success, true);
+    const start = await manager.requestFindDevice(device, '01'.repeat(16), findGrant, 10, binding);
+    assert.equal(start.active, true);
+    const stop = await manager.requestStopFindDevice(device, '02'.repeat(16), findGrant, binding);
+    assert.equal(stop.success, true); assert.equal(stop.active, false);
+    assert.equal(writes.filter(char => char === m.CHAR_FIND_CONTROL).length, 5);
+    assert.equal(sync.settled, false);
+    if (format === 'legacy') {
+      const notify = monitors.get(m.CHAR_RECORDING_TRANSFER);
+      notify(Uint8Array.of(4, ...new Uint8Array(32)));
+      notify(Uint8Array.of(2, 1, 0, 0x98, 0x2c, 0x82, 0x49));
+      assert.equal((await sync.promise).localPath, '/fixture/old.ogg');
+    }
+  } finally {
+    f.httpGate.release();
+    firstFindWrite.release();
+    if (format === 'v2') await assert.rejects(sync.promise, { code: 'BOTA_UPLOAD_HTTP_409' });
+    else if (!sync.settled) await manager.disconnect(device);
+  }
+});
+
+test('a transfer nonce reservation excludes another grant but permits a fresh status read', { timeout: 5000 }, async t => {
+  const f = await fixture(t, undefined, true), profile = gate(), command = new AbortController();
+  const manager = f.runtime.client.devices;
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 9));
+  const sync = observe(f.runtime.sdk.recordings.syncEncryptedRecordingV2(f.device, recording, async request => {
+    assert.equal(await f.runtime.readEncryptedUploadV2AuthNonce(request.operationId), '09'.repeat(16));
+    profile.enter(); await profile.pending; throw new Error('test profile retired');
+  }));
+  let relay, fetched = false;
+  try {
+    await profile.entered;
+    relay = observe(manager.relayCloudCommand(f.device, async () => { fetched = true; throw new Error('unexpected grant'); }, command.signal));
+    assert.equal((await manager.getStatus(f.device)).batteryLevel, 50);
+    assert.equal(relay.settled, false);
+    assert.equal(fetched, false);
+    assert.equal(f.events.filter(([kind, char]) => kind === 'read' && char === f.metadata.CHAR_AUTH_NONCE).length, 1);
+    command.abort(); await assert.rejects(relay.promise);
+  } finally {
+    command.abort(); profile.release();
+    await Promise.allSettled([sync.promise, relay?.promise]);
+  }
+  assert.equal(fetched, false);
+});
+
+for (const retirement of ['scope', 'disconnect']) test(`${retirement} retires a recording grant during file transfer before a late control can write`, { timeout: 5000 }, async t => {
+  const f = await fixture(t, undefined, true), grant = gate(), retired = gate();
+  const manager = f.runtime.client.devices;
+  f.values.set(f.metadata.CHAR_AUTH_NONCE, Buffer.alloc(16, 1));
+  f.holdHttp = true;
+  const sync = observe(f.sync());
+  let control, disconnect;
+  try {
+    await f.httpGate.entered;
+    control = observe(manager.requestStartRecording(f.device, async (_nonce, signal) => {
+      signal.addEventListener('abort', retired.enter, { once: true });
+      grant.enter(); await grant.pending; return Buffer.alloc(171).toString('base64');
+    }));
+    await grant.entered;
+    if (retirement === 'scope') f.scope.abort();
+    else disconnect = manager.disconnect(f.device);
+    await retired.entered;
+    f.httpGate.release();
+    await assert.rejects(control.promise);
+    await assert.rejects(sync.promise);
+    if (disconnect) {
+      await disconnect;
+      const next = await manager.connect({ id: f.device.id, name: 'Bota Note', rssi: -50, discoveredAt: new Date(0) });
+      assert.equal(next.id, f.device.id); assert.notEqual(next, f.device);
+    }
+    grant.release(); await tick();
+    assert.equal(f.events.filter(([kind, char]) => kind === 'write' &&
+      (char === f.metadata.CHAR_RECORDING_CONTROL || char === f.metadata.CHAR_DEVICE_COMMAND)).length, 0);
+  } finally { grant.release(); f.httpGate.release(); await Promise.allSettled([sync.promise, control?.promise, disconnect]); }
 });
 
 for (const failDisconnect of [false, true]) test(`managed disconnect releases its status watch during V2 and observes OS ${failDisconnect ? 'failure' : 'success'}`, { timeout: 5000 }, async t => {
@@ -135,7 +290,7 @@ for (const failDisconnect of [false, true]) test(`managed disconnect releases it
   try {
     await manager.pauseAutoReconnect();
     assert.deepEqual(watches, ['subscribed', 'removed']);
-    await assert.rejects(f.runtime.sdk.devices.readStatus(), { code: 'operation_in_progress' });
+    await assert.rejects(f.runtime.sdk.controls.isProvisioned(f.device), { code: 'operation_in_progress' });
     disconnect = observe(manager.disconnect(f.device));
     await tick();
     assert.equal(disconnect.settled, false);
@@ -335,7 +490,7 @@ test('identity nonce sink and the first generated effect retain one workflow own
     assert.equal(new Set(contexts.map(([, context]) => context.generation)).size, 1);
     assert.equal(new Set(contexts.map(([, context]) => context.operationId)).size, 1);
     assert(contexts.every(([, context]) => context.operationId === operationId && context.operation === 'TransferRecording'));
-    await assert.rejects(f.runtime.sdk.devices.readStatus(), { code: 'operation_in_progress' });
+    await assert.rejects(f.runtime.sdk.controls.isProvisioned(f.device), { code: 'operation_in_progress' });
     caller.abort(); await tick(); assert.equal(sync.settled, false, 'Cancellation must join the submitted generated effect');
     firstEffect.release(); await assert.rejects(sync.promise, /cancelled/);
     assert.equal(f.fileOpens, 1); assert.equal(authorizationCalls, 0); assert.equal(cleanupCalls, 1);

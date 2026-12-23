@@ -8,6 +8,7 @@ import { JsLocalWifiTransfer } from './localWifi';
 import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 
 export interface JsEncryptedUploadV2Options {
+  withTransferGrant?<T>(work: () => Promise<T>): Promise<T>;
   readonly core: Pick<RawJsCoreFactory, 'codec'>;
   readonly ports: Pick<BotaJsHostPorts, 'persistence' | 'files'> & Partial<Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'localWifi' | 'lifecycle'>>;
   /** Validated, non-secret Rust EncryptedUploadV2BatchRequest metadata. */
@@ -645,13 +646,13 @@ export class JsEncryptedUploadV2Host {
         await this.cleanupTransfer(context);
         await this.options.material?.cancel?.(context);
         return null;
-      case 'PrepareSession': return this.prepareSession(context);
+      case 'PrepareSession': return this.withGrant(() => this.prepareSession(context));
       case 'StartTransfer': return this.startTransfer(object(payload), context);
       case 'RepairWindow': return this.repairWindow(object(payload), context);
       case 'AcknowledgeWindow': return this.acknowledgeWindow(object(payload), context);
       case 'StageArtifacts': return this.stageArtifacts(object(payload), context);
       case 'AwaitCompletionReceipt': return this.awaitReceipt(object(payload), context);
-      case 'ConfirmWithReceipt': return this.confirmReceipt(object(payload), context);
+      case 'ConfirmWithReceipt': return this.withGrant(() => this.confirmReceipt(object(payload), context));
       default:
         // A missing effect implementation cannot bypass the generated admission rules.
         throw new BotaJsHostError('encrypted_upload_v2_protected_host_unavailable', context.operation);
@@ -733,6 +734,10 @@ export class JsEncryptedUploadV2Host {
   }
 
 
+  private withGrant<T>(work: () => Promise<T>): Promise<T> {
+    return this.options.withTransferGrant ? this.options.withTransferGrant(work) : work();
+  }
+
   private async prepareSession(context: JsEffectContext): Promise<JsValue> {
     this.protectedPorts(context);
     if (object(this.request).local_wifi === true) {
@@ -749,7 +754,7 @@ export class JsEncryptedUploadV2Host {
         controlGrant: (sessionId, owner) => this.options.material!.localWifiControlGrant!(sessionId, owner),
         recovery: this.options.material!.localWifiRecovery
           ? (checkpoint, owner) => this.options.material!.localWifiRecovery!(checkpoint, owner) : undefined,
-        sendSignedBlob: (kind, envelope, owner) => this.sendSignedBlob(kind, envelope, owner),
+        sendSignedBlob: (kind, envelope, owner) => this.withGrant(() => this.sendSignedBlob(kind, envelope, owner)),
         onTransferEvent: value => { this.confirmationListener?.(value); },
         onCleanupFailure: error => this.markCleanupFailure(error, context) });
       await this.localWifi.preflight(context);

@@ -121,6 +121,7 @@ interface FirmwareProgressState {
 
 interface WorkflowOwner {
   kind: 'workflow'
+  allowsRecordingControls: boolean
   operationId: string
   operation: BotaOperation
   cancellationId: Uint8Array
@@ -169,6 +170,10 @@ interface DirectOwner {
 
 type MutationOwner = WorkflowOwner | DirectOwner
 
+function isRecordingTransferControl(operation: BotaOperation): boolean {
+  return operation === 'read_snapshot' || operation === 'recording_control'
+}
+
 export type PreparedWorkflowRunner = (...args: Parameters<BrowserWorkflowRuntime['run']>) => Promise<WorkflowResult>
 
 export class BrowserWorkflowRuntime {
@@ -178,6 +183,7 @@ export class BrowserWorkflowRuntime {
   private readonly characteristicLeases = new Map<string, symbol>()
   private readonly disconnectListeners = new Set<(deviceId: string) => void>()
   private activeOwner: MutationOwner | null = null
+  private transferControl: DirectOwner | null = null
   private connectedDevice: BrowserDeviceHandle | null = null
   private poisonedDeviceId: string | null = null
   private destroyed = false
@@ -226,6 +232,11 @@ export class BrowserWorkflowRuntime {
       } catch {
         // Lifecycle observers own their asynchronous cleanup and errors.
       }
+    }
+    const control = this.transferControl
+    if (control) {
+      control.terminalError ??= new BotaSDKError('device_disconnected', control.operation)
+      control.abortController.abort()
     }
     const owner = this.activeOwner
     if (!owner) return
@@ -307,7 +318,7 @@ export class BrowserWorkflowRuntime {
       return Promise.reject(new BotaSDKError('cancelled', operation))
     }
     if (
-      this.activeOwner
+      this.activeOwner || this.transferControl
       || this.pendingConnectionSettlements.size > 0
       || (this.poisonedDeviceId !== null && operation !== 'disconnect')
     ) {
@@ -320,6 +331,7 @@ export class BrowserWorkflowRuntime {
     const result = deferred<WorkflowResult>()
     const owner: WorkflowOwner = {
       kind: 'workflow',
+      allowsRecordingControls: false,
       operationId,
       operation,
       cancellationId: cancellationId.slice(),
@@ -360,7 +372,10 @@ export class BrowserWorkflowRuntime {
     this.activeOwner = owner
 
     try {
-      this.enqueueEffects(owner, start(), owner.generation)
+      const initial = start()
+      // A caller-supplied operation ID is only a correlation key. The core owns the workflow type.
+      if (initial[0]) owner.operation = publicOperation(initial[0].operation)
+      this.enqueueEffects(owner, initial, owner.generation)
     } catch (error) {
       void this.failOwner(owner, error)
     }
@@ -380,13 +395,24 @@ export class BrowserWorkflowRuntime {
     await this.enterCancellation(owner)
   }
 
+  pendingRecordingControl(): Promise<void> | null {
+    const owner = this.transferControl ?? this.activeOwner
+    if (owner?.kind === 'direct' && isRecordingTransferControl(owner.operation)) return owner.settled
+    return null
+  }
+
   async runExclusive<T>(
     operation: BotaOperation,
     body: (signal: AbortSignal, handoff: PreparedWorkflowRunner) => Promise<T>,
   ): Promise<T> {
     if (this.destroyed) throw new BotaSDKError('cancelled', operation)
+    const transfer = this.activeOwner
+    const alongsideTransfer = transfer?.kind === 'workflow'
+      && transfer.allowsRecordingControls
+      && !transfer.cancelling && !transfer.completing && !transfer.terminal
+      && isRecordingTransferControl(operation)
     if (
-      this.activeOwner
+      this.transferControl || (this.activeOwner && !alongsideTransfer)
       || this.pendingConnectionSettlements.size > 0
       || (this.poisonedDeviceId !== null && operation !== 'disconnect')
     ) {
@@ -405,7 +431,8 @@ export class BrowserWorkflowRuntime {
       terminalError: null,
       settled,
     }
-    this.activeOwner = owner
+    if (alongsideTransfer) this.transferControl = owner
+    else this.activeOwner = owner
 
     try {
       const value = await body(abortController.signal, (...args) => {
@@ -434,6 +461,7 @@ export class BrowserWorkflowRuntime {
       }
       throw normalized
     } finally {
+      if (this.transferControl === owner) this.transferControl = null
       if (this.activeOwner === owner) this.activeOwner = null
       settle()
     }
@@ -442,11 +470,15 @@ export class BrowserWorkflowRuntime {
   destroy(): Promise<void> {
     if (this.destroyPromise) return this.destroyPromise
     this.destroyed = true
+    this.transferControl?.abortController.abort()
     this.destroyPromise = (async () => {
       const owner = this.activeOwner
-      if (!owner) return
+      if (!owner) {
+        await this.transferControl?.settled
+        return
+      }
       if (owner.kind === 'workflow') {
-        await this.cancel(owner.operationId)
+        await Promise.all([this.cancel(owner.operationId), this.transferControl?.settled])
         return
       }
       owner.abortController.abort()
@@ -609,6 +641,15 @@ export class BrowserWorkflowRuntime {
     const { envelope, generation } = queued
     const context = this.effectContext(owner, envelope, generation)
     const { effect } = envelope
+
+    if (
+      effect.kind === 'encrypted_upload_v2_prepare_session'
+      || effect.kind === 'encrypted_upload_v2_confirm_with_receipt'
+    ) {
+      owner.allowsRecordingControls = false
+      await this.transferControl?.settled
+      if (owner.terminal || generation !== owner.generation) return
+    }
 
     switch (effect.kind) {
       case 'notify':
@@ -788,7 +829,15 @@ export class BrowserWorkflowRuntime {
       ) {
         return []
       }
-      return this.dispatchCurrentOwnerEvent(owner, generation, event)
+      const followup = this.dispatchCurrentOwnerEvent(owner, generation, event)
+      const v2Started = envelope.effect.kind === 'encrypted_upload_v2_start_transfer'
+        && event.kind === 'encrypted_upload_v2_transfer_started'
+      const legacyStarted = envelope.operation === 'transfer_recording' && owner.hosts.recordingSink
+        && envelope.effect.kind === 'ble_write' && event.kind === 'ble_write_completed'
+      if (v2Started || legacyStarted) {
+        owner.allowsRecordingControls = true
+      }
+      return followup
     })
     if (owner.terminal || generation !== owner.generation) return
     this.enqueueEffects(owner, effects, generation)
@@ -1770,6 +1819,8 @@ export class BrowserWorkflowRuntime {
     owner: WorkflowOwner,
     cancelHosts: boolean,
   ): Promise<void> {
+    owner.allowsRecordingControls = false
+    if (!cancelHosts) await this.transferControl?.settled
     let failure: unknown = null
     try {
       await this.settlePendingGattWrites(owner)

@@ -22,7 +22,7 @@ import {
   createDefaultBrowserStorage,
   type BrowserSdkStorage,
 } from './storage.ts'
-import type { BrowserBluetoothTransport } from './transport.ts'
+import { orderedGattTransport, type BrowserBluetoothTransport } from './transport.ts'
 import { loadDefaultCore } from './wasmCore.ts'
 import { WebBluetoothTransport } from './webBluetoothTransport.ts'
 import { WiFiManager } from './wifiManager.ts'
@@ -80,7 +80,7 @@ export class BotaDeviceClient {
   static async create(options: BotaDeviceClientOptions = {}): Promise<BotaDeviceClient> {
     const storage = await resolveStorage(options)
     const core = await (options.coreLoader ?? loadDefaultCore)()
-    const transport = options.transport ?? new WebBluetoothTransport()
+    const transport = orderedGattTransport(options.transport ?? new WebBluetoothTransport())
     const runtime = new BrowserWorkflowRuntime(core, transport)
     const devices = new DeviceManager(core, transport, {
       runtime,
