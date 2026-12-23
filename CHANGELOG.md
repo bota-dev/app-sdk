@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce React Native BLE processing time by passing encrypted DATA frames directly to the shared receiver. Keep window verification and durable checkpoints before ACK.
+- Support explicit BLE window limits for new transfers, verified duplicate ACK recovery and optional renewable Dashboard staging on qualified hosts.
 - Add optional Highlight support to React Native local Wi-Fi transfers on compatible firmware. Verify BLE marker documents before opening the hotspot and retain evidence until the paired receipts and matching device completion are confirmed. Ordinary transfers keep their existing order.
 - Add optional React Native firmware log ZIP export with a 4 MiB limit,
   bounded writes, retry and resume, cancellation and disk verification.

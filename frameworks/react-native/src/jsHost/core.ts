@@ -34,14 +34,33 @@ export function createGeneratedJsCore(): RawJsCoreFactory & { dispose(): void } 
     },
     codec(name, input) {
       if (disposed) throw new Error('Generated core disposed');
-      const response = rpc(exports, codecEngine, { version: 1, action: 'codec', codec: name, input }) as
-        { ok: boolean; result?: JsValue; error?: { code: string; operation: string; retryable: boolean; detail?: string } };
-      if (!response.ok) {
-        const error = new Error(response.error?.detail ?? response.error?.code ?? 'Generated codec rejected input');
-        Object.assign(error, response.error, { protocolStatus: (response.error as { protocol_status?: number } | undefined)?.protocol_status });
-        throw error;
+      return unwrap(rpc(exports, codecEngine, { version: 1, action: 'codec', codec: name, input }));
+    },
+    validateWindow(request, effect) {
+      if (disposed) throw new Error('Generated core disposed');
+      // Direct typed input avoids building and serializing a generic JSON tree in Rust.
+      const input = Buffer.from(JSON.stringify({ request, effect }), 'utf8');
+      try { return unwrap(exchange(exports, codecEngine, input, 'validate')); }
+      finally { input.fill(0); }
+    },
+    receiveWindow(receiverId, frame) {
+      if (disposed) throw new Error('Generated core disposed');
+      if (!Number.isInteger(receiverId) || receiverId <= 0 || receiverId > 0xffffffff) {
+        throw new Error('Invalid V2 receiver handle');
       }
-      return response.result ?? null;
+      const output: { ciphertext?: Uint8Array } = {};
+      const action = unwrap(exchange(exports, codecEngine, frame, receiverId, output));
+      return { action, ciphertext: output.ciphertext };
+    },
+    tryReceiveData(receiverId, frame) {
+      if (disposed) throw new Error('Generated core disposed');
+      if (!Number.isInteger(receiverId) || receiverId <= 0 || receiverId > 0xffffffff) {
+        throw new Error('Invalid V2 receiver handle');
+      }
+      // A non-DATA result falls through to the existing control-frame decoder.
+      // The caller owns the notification and clears it once all readers are done.
+      if (!frame.byteLength) return null;
+      return unwrap(exchange(exports, codecEngine, frame, receiverId));
     },
     dispose() {
       if (disposed) return;
@@ -53,15 +72,35 @@ export function createGeneratedJsCore(): RawJsCoreFactory & { dispose(): void } 
   };
 }
 
+function unwrap(value: JsValue): JsValue {
+  const response = value as { ok: boolean; result?: JsValue; error?: { code: string; operation: string; retryable: boolean; detail?: string } };
+  if (!response.ok) {
+    const error = new Error(response.error?.detail ?? response.error?.code ?? 'Generated codec rejected input');
+    Object.assign(error, response.error, { protocolStatus: (response.error as { protocol_status?: number } | undefined)?.protocol_status });
+    throw error;
+  }
+  return response.result ?? null;
+}
+
 function rpc(exports: GeneratedCoreExports, engine: number, input: JsValue): JsValue {
   const encoded = Buffer.from(JSON.stringify(input), 'utf8');
+  try { return exchange(exports, engine, encoded); } finally { encoded.fill(0); }
+}
+
+function exchange(exports: GeneratedCoreExports, engine: number, encoded: Uint8Array,
+                  receiverId?: number | 'validate', window?: { ciphertext?: Uint8Array }): JsValue {
   if (encoded.byteLength > MAX_MESSAGE_BYTES) throw new Error('Core message exceeds bound');
   const request = exports.bota_js_buffer_alloc(encoded.byteLength);
   if (!request) throw new Error('Cannot allocate core message');
   let response = 0;
   try {
     writeBuffer(exports, request, encoded);
-    response = exports.bota_js_rpc(engine, request);
+    response = receiverId === 'validate'
+      ? exports.bota_js_validate_window(engine, request)
+      : receiverId === undefined
+      ? exports.bota_js_rpc(engine, request)
+      : window ? exports.bota_js_receive_window(engine, receiverId, request)
+        : exports.bota_js_receive_data(engine, receiverId, request);
     if (!response) throw new Error('Core message failed');
     const length = exports.bota_js_buffer_len(response) >>> 0;
     const pointer = exports.bota_js_buffer_ptr(response) >>> 0;
@@ -69,11 +108,21 @@ function rpc(exports: GeneratedCoreExports, engine: number, input: JsValue): JsV
     if (!length || length > MAX_MESSAGE_BYTES || pointer > memory.byteLength - length) {
       throw new Error('Core returned an invalid buffer');
     }
-    return JSON.parse(Buffer.from(new Uint8Array(memory, pointer, length)).toString('utf8')) as JsValue;
+    const bytes = new Uint8Array(memory, pointer, length);
+    if (window && bytes[0] === 0) {
+      if (length <= 17 || length > 17 + 65536) throw new Error('Invalid binary append length');
+      // Private ABI. Preserve both u64s exactly, including offsets above Number.MAX_SAFE_INTEGER.
+      const view = new DataView(memory, pointer, length);
+      const decimal = (i: number) => ((BigInt(view.getUint32(i + 4, true)) << 32n)
+        | BigInt(view.getUint32(i, true))).toString();
+      const append = { request_id: decimal(1), offset: decimal(9) };
+      window.ciphertext = bytes.slice(17); // the result buffer is released in finally
+      return { ok: true, result: { AppendCiphertext: append } };
+    }
+    return JSON.parse(Buffer.from(bytes).toString('utf8')) as JsValue;
   } finally {
     if (response) exports.bota_js_buffer_free(response);
     exports.bota_js_buffer_free(request);
-    encoded.fill(0);
   }
 }
 

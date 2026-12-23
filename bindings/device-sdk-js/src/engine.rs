@@ -107,6 +107,59 @@ impl Engine {
         }
     }
 
+    fn codec_result(output: Vec<u8>) -> Result<Vec<u8>, DeviceSdkError> {
+        // CodecState already uses JS-safe serialization for its typed output.
+        let mut result = b"{\"ok\":true,\"result\":".to_vec();
+        if output.len() > MAX_MESSAGE_BYTES - result.len() - 1 {
+            return Err(invalid("codec output exceeds the message bound"));
+        }
+        result.extend_from_slice(&output);
+        result.push(b'}');
+        Ok(result)
+    }
+
+    pub(crate) fn receive_data(&mut self, receiver_id: u32, bytes: &[u8]) -> Vec<u8> {
+        match self
+            .codecs
+            .try_receive_data(receiver_id, bytes)
+            .and_then(Self::codec_result)
+        {
+            Ok(result) => result,
+            Err(error) => error_bytes(&error),
+        }
+    }
+
+    // Host-only bounded result. A leading zero distinguishes an append
+    // from the standard JSON envelope, including repairs and typed errors.
+    pub(crate) fn receive_window(&mut self, receiver_id: u32, bytes: &[u8]) -> Vec<u8> {
+        use bota_device_sdk_core::protocol::EncryptedUploadV2ReceiverAction::AppendCiphertext;
+        match self.codecs.receive_window(receiver_id, bytes) {
+            Ok(AppendCiphertext {
+                request_id,
+                offset,
+                bytes,
+            }) => {
+                let mut result = Vec::with_capacity(17 + bytes.len());
+                result.push(0);
+                result.extend_from_slice(&request_id.to_le_bytes());
+                result.extend_from_slice(&offset.to_le_bytes());
+                result.extend_from_slice(&bytes);
+                result
+            }
+            Ok(action) => codecs::output(&action)
+                .and_then(Self::codec_result)
+                .unwrap_or_else(|error| error_bytes(&error)),
+            Err(error) => error_bytes(&error),
+        }
+    }
+
+    pub(crate) fn validate_window(bytes: &[u8]) -> Vec<u8> {
+        crate::v2::validate_window(bytes)
+            .and_then(|checkpoint| codecs::output(&checkpoint))
+            .and_then(Self::codec_result)
+            .unwrap_or_else(|error| error_bytes(&error))
+    }
+
     fn try_request(&mut self, bytes: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
         if bytes.len() > MAX_MESSAGE_BYTES {
             return Err(invalid("RPC input exceeds the message bound"));
@@ -131,14 +184,7 @@ impl Engine {
                 .ok_or_else(|| invalid("codec name is required"))?;
             let input = request.input.unwrap_or(serde_json::Value::Null);
             let output = self.codecs.execute(&codec, input)?;
-            // CodecState already uses JS-safe serialization for its typed output.
-            let mut result = b"{\"ok\":true,\"result\":".to_vec();
-            if output.len() > MAX_MESSAGE_BYTES - result.len() - 1 {
-                return Err(invalid("codec output exceeds the message bound"));
-            }
-            result.extend_from_slice(&output);
-            result.push(b'}');
-            return Ok(result);
+            return Self::codec_result(output);
         }
         if request.codec.is_some() || request.input.is_some() {
             return Err(invalid("workflow RPC contains codec fields"));

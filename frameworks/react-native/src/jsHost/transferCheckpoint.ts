@@ -47,10 +47,54 @@ export async function readTransferCheckpoint(core: Pick<RawJsCoreFactory, 'codec
   return { transport: 'local_wifi', journal, checkpoint, native: null, ...(previous ? { staleKey: key } : {}) };
 }
 
+/** Capacity can change on reconnect. Keep the original parameters and ask the
+ * active GATT connection once for a fresh MTU if its recorded value is too
+ * small. This never admits a transfer: Rust must still validate the full plan.
+ * A BLE replacement may project the original sizes only for a verified parent. */
+export async function bleResumeWriteBytes(checkpoint: JsValue, capability: Fields,
+  decision: { uploadSessionId: string; ownerRevision: number }, mtu: number,
+  observeMtu?: () => Promise<number>): Promise<number> {
+  if (!checkpoint) return mtu - 3;
+  const saved = fields(checkpoint);
+  if (saved.uploadSessionId !== decision.uploadSessionId || saved.ownerRevision !== decision.ownerRevision) return mtu - 3;
+  const packets = saved.windowPackets;
+  const payload = saved.dataPayloadBytes;
+  if (typeof packets !== 'number' || typeof payload !== 'number') return conflict();
+  if (packets > Number(capability.maximumWindowPackets) || packets > Number(capability.maximumMissingSequences)
+      || payload > Number(capability.maximumDataPayloadBytes)) {
+    throw new BotaJsHostError('BOTA_UPLOAD_BLE_RESUME_CAPABILITY', 'TransferRecording');
+  }
+  // ATT value capacity must cover START_ACK, original DATA and an all-missing WINDOW_ACK.
+  const required = Math.max(140, 28 + payload, 68 + 4 * packets);
+  if (mtu - 3 < required && observeMtu) {
+    mtu = await observeMtu();
+    if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) throw new BotaJsHostError('invalid_mtu', 'TransferRecording');
+  }
+  if (mtu - 3 < required) throw new BotaJsHostError('BOTA_UPLOAD_BLE_RESUME_MTU', 'TransferRecording', true);
+  return mtu - 3;
+}
+
 export interface TransferOwner {
   transport: 'ble' | 'local_wifi';
   published: boolean;
+  /** Negotiated by the managed provider for firmware that migrates a durable BLE prefix. */
+  blePrefixResume?: boolean;
   previousOwner?: { sessionId: string; ownerRevision: number };
+}
+
+/** A planning candidate only. Never publish it to storage or substitute it for
+ * the actual checkpoint during replacement authorization. The ordinary Rust
+ * planner enforces the original window, payload and MTU just as for reconnects. */
+export function planBleCheckpoint(checkpoint: JsValue, owner: TransferOwner | undefined,
+  decision: { uploadSessionId: string; ownerRevision: number }, transportSessionId: string): JsValue {
+  if (!checkpoint || owner?.blePrefixResume !== true || owner.transport !== 'ble' || owner.published) return checkpoint;
+  const old = fields(checkpoint);
+  if (old.ownerRevision === decision.ownerRevision || old.nextCiphertextOffset === '0') return checkpoint;
+  const prior = owner.previousOwner;
+  if (!prior || prior.sessionId !== old.uploadSessionId || prior.ownerRevision !== old.ownerRevision
+      || decision.ownerRevision <= prior.ownerRevision || decision.uploadSessionId.toLowerCase() === prior.sessionId.toLowerCase()
+      || old.transportSessionId === transportSessionId) return conflict();
+  return { ...old, uploadSessionId: decision.uploadSessionId, ownerRevision: decision.ownerRevision, transportSessionId };
 }
 
 /** A hint for radio admission only. Resume still verifies the actual file and its digest. */

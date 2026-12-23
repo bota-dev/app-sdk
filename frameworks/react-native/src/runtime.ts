@@ -101,7 +101,7 @@ export interface BotaReactNativeJsRuntimeOptions {
   /** Disable only the short observation window for a unique manufacturer match. */
   earlyReconnectProbe?: boolean;
   firmwareRecovery?: BotaFirmwareRecoveryPolicy;
-  backend?: Omit<JsUploadBackendOptions, 'fetch'> & { fetch?: JsV2Fetch };
+  backend?: Omit<JsUploadBackendOptions, 'fetch'> & { fetch?: JsV2Fetch; relayLease?: boolean; blePrefixResume?: boolean };
   /** Generic HTTP effects supplied by installed host libraries. */
   upload?: JsDeviceAdapterOptions['upload'];
   uploadFile?: (target: JsRecordingUploadTarget, file: OpaqueHostHandle, context: JsHostContext,
@@ -161,6 +161,7 @@ export function createBotaReactNativeJsRuntime(
     if (scalarBackend && backendOptions?.fetch && ports.files && options.uploadFile) {
       managedBackend = createJsEncryptedUploadV2Backend({ core, files: ports.files, persistence: ports.persistence,
         fetch: backendOptions.fetch, uploadFile: options.uploadFile,
+        relayLease: backendOptions.relayLease, blePrefixResume: backendOptions.blePrefixResume,
         requestCredentials: (operationId, signal) => scalarBackend.requestCredentials(operationId, signal),
         readNonce: operationId => device.readNonce(operationId),
         context: (operationId, signal) => device.context(operationId, signal),

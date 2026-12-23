@@ -99,7 +99,7 @@ const body = source.slice(0, boundary);
 if (/\b(?:WebAssembly|require|import)\s*(?:\.|\(|\{)/.test(body)) throw new Error('Generated core has a runtime dependency');
 const exports = [...source.matchAll(/^export var (\w+) = retasmFunc\./gm)].map(match => match[1]);
 const expected = ['memory', 'bota_js_abi_version', 'bota_js_buffer_alloc', 'bota_js_buffer_ptr',
-  'bota_js_buffer_len', 'bota_js_buffer_free', 'bota_js_engine_new', 'bota_js_engine_free', 'bota_js_rpc'];
+  'bota_js_buffer_len', 'bota_js_buffer_free', 'bota_js_engine_new', 'bota_js_engine_free', 'bota_js_rpc', 'bota_js_receive_data', 'bota_js_receive_window', 'bota_js_validate_window'];
 if (expected.some(name => !exports.includes(name)) || exports.some(name => !expected.includes(name))) {
   throw new Error(`Unexpected JS bridge exports: ${exports.join(', ')}`);
 }

@@ -87,6 +87,7 @@ struct Plan {
     transport_session_id: u64,
     sink_id: String,
     maximum_write_bytes: u32,
+    ble_window_limit: Option<u16>,
     #[serde(default)]
     checkpoint: Option<NativeCheckpoint>,
 }
@@ -434,6 +435,13 @@ fn plan(input: Plan) -> Result<EncryptedUploadV2BatchRequest, DeviceSdkError> {
     if maximum_window == 0 || maximum_data == 0 {
         return Err(invalid("encrypted upload negotiated window is unusable"));
     }
+    // Policy is for new BLE sessions only. Recovery is checked against
+    // negotiated physical limits below, even after a rollout is disabled.
+    let selected_window = match input.ble_window_limit {
+        Some(limit @ (16 | 32 | 64)) if !input.local_wifi => maximum_window.min(usize::from(limit)),
+        Some(_) => return Err(invalid("invalid BLE window limit")),
+        None => maximum_window,
+    };
     let policy = match input.decision.security_policy.as_str() {
         "legacy_allowed" => UploadSecurityPolicy::LegacyAllowed,
         "v2_preferred" => UploadSecurityPolicy::V2Preferred,
@@ -473,7 +481,7 @@ fn plan(input: Plan) -> Result<EncryptedUploadV2BatchRequest, DeviceSdkError> {
             profile: RecordingUploadProfile::EncryptedUploadV2,
         },
         capabilities,
-        window_packets: maximum_window as u16,
+        window_packets: selected_window as u16,
         data_payload_bytes: maximum_data as u16,
         ciphertext_length: input.recording.ciphertext_length,
         ciphertext_sha256: unhex32(&input.recording.ciphertext_sha256)?,
@@ -732,6 +740,33 @@ mod tests {
         input["localWifiMarkersVersion"] = Value::Null;
         input["recording"]["markersRequired"] = object!(false);
         input["checkpoint"] = object!({"version":1,"uploadSessionId":"11111111-1111-1111-1111-111111111111","ownerRevision":3,"revision":2,"nextCiphertextOffset":"128","prefixSha256":"77".repeat(32),"highestContiguousSequence":1,"transportSessionId":"55","sinkRegistrationId":"saved-sink","windowPackets":8,"dataPayloadBytes":100});
+        assert!(call("planEncryptedUploadV2Request", input).is_err());
+    }
+    #[test]
+    fn ble_limit_only_selects_new_windows_and_preserves_admitted_resume() {
+        let mut input = plan_input();
+        input["maximumWriteBytes"] = object!(509);
+        input["capabilityBytes"][14] = object!(64);
+        input["capabilityBytes"][20] = object!(64);
+        let width = |v: &Value| {
+            call("planEncryptedUploadV2Request", v.clone()).unwrap()["window_packets"].clone()
+        };
+        input["bleWindowLimit"] = object!(16);
+        assert_eq!(width(&input), 16);
+        input["bleWindowLimit"] = object!(64);
+        assert_eq!(width(&input), 64);
+        input["capabilityBytes"][20] = object!(16);
+        assert_eq!(width(&input), 16);
+        input["capabilityBytes"][20] = object!(64);
+        input["maximumWriteBytes"] = object!(196);
+        assert_eq!(width(&input), 32);
+        input["maximumWriteBytes"] = object!(509);
+        input["checkpoint"] = object!({"version":1,"uploadSessionId":"11111111-1111-1111-1111-111111111111","ownerRevision":3,"revision":2,"nextCiphertextOffset":"128","prefixSha256":"77".repeat(32),"highestContiguousSequence":1,"transportSessionId":"55","sinkRegistrationId":"saved-sink","windowPackets":16,"dataPayloadBytes":100});
+        assert_eq!(width(&input), 16);
+        input["checkpoint"]["windowPackets"] = object!(64);
+        input["bleWindowLimit"] = object!(16);
+        assert_eq!(width(&input), 64);
+        input["capabilityBytes"][20] = object!(16);
         assert!(call("planEncryptedUploadV2Request", input).is_err());
     }
     #[test]

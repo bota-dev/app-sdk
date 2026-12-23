@@ -144,3 +144,79 @@ test('managed local choice forwards only the independent local capability and ex
   assert.equal(options.transport, 'local_wifi');
   assert.equal(f.calls.find(c => c[0] === 'prepare')[1].capability.localWifiRawValueHex, f.context.capability.localWifiRawValueHex);
 });
+
+function relayExpiryFixture({ renewal = 'success', offset = '512', stop, cancellationError } = {}) {
+  const f = fixture();
+  const attempts = [];
+  const nextSession = '33333333-3333-4333-8333-333333333333';
+  const past = '2000-01-01T00:00:00Z';
+  const future = '2090-01-01T00:00:00Z';
+  f.native.prepareWithRecovery = async (json, _pending, _notify, recovery) => {
+    const request = JSON.parse(json);
+    attempts.push({ request, recovery });
+    if (attempts.length === 1) return JSON.stringify({ ...selection, authorizationExpiresAt: past });
+    assert.equal(attempts.length, 2);
+    assert.equal(recovery.allowCreate, false);
+    assert.deepEqual(request.priorJournalEntry, { recordingId: 'rec_a', sessionId: session, ownerRevision: 1 });
+    return JSON.stringify({ ...selection, recordingId: renewal === 'foreign' ? 'rec_other' : 'rec_a',
+      uploadSessionId: renewal === 'unchanged' ? session : nextSession, ownerRevision: 2,
+      authorizationExpiresAt: renewal === 'expired' ? past : future });
+  };
+  f.client.syncEncryptedRecordingV2 = async (_device, _recording, provide, progress, options) => {
+    const id = 'operation-' + (attempts.length + 1);
+    await provide({ ...f.context, operationId: id, capability: { ...f.context.capability, localWifiRawValueHex: 'wifi-cap' } });
+    progress({ recordingUuid: recording.uuid, phase: options.transport === 'ble' ? 'transferring' : 'transfer',
+      completedBytes: offset, totalBytes: recording.ciphertextLength });
+    stop?.();
+    if (options.signal.aborted) throw Object.assign(new Error('transfer stopped'), { code: cancellationError ?? 'operation_cancelled' });
+    f.calls.push(['confirmed', id]);
+  };
+  return { f, attempts };
+}
+
+for (const transport of ['ble', 'local_wifi']) {
+  test(transport + ' retries an expired grant after draining, keeping one recording and requiring native confirmation', async () => {
+    const { f, attempts } = relayExpiryFixture();
+    assert.deepEqual(await f.create().sync(device, recording, { ...target, transport }), { recordingId: 'rec_a' });
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(f.calls, [['cancel', 'operation-1'], ['confirmed', 'operation-2'], ['complete', 'operation-2']]);
+  });
+}
+for (const renewal of ['expired', 'unchanged', 'foreign']) {
+  test('stops renewal on ' + renewal + ' successor without a second retry or a confirmation', async () => {
+    const { f, attempts } = relayExpiryFixture({ renewal });
+    await assert.rejects(f.create().sync(device, recording, target), {
+      code: renewal === 'expired' ? 'BOTA_UPLOAD_EXPIRED' : 'BOTA_UPLOAD_IDENTITY_CONFLICT',
+    });
+    assert.equal(attempts.length, 2);
+    assert.equal(f.calls.some(([event]) => event === 'complete'), false);
+  });
+}
+test('expiry recovery yields to user cancellation and cleanup failures', async () => {
+  const controller = new AbortController();
+  const first = relayExpiryFixture({ stop: () => controller.abort() });
+  await assert.rejects(first.f.create().sync(device, recording, { ...target, signal: controller.signal }));
+  assert.equal(first.attempts.length, 1);
+  const second = relayExpiryFixture({ cancellationError: 'cleanup_incomplete' });
+  await assert.rejects(second.f.create().sync(device, recording, target), { code: 'cleanup_incomplete' });
+  assert.equal(second.attempts.length, 1);
+});
+test('a complete file continues to the original receipt and confirmation', async () => {
+  const { f, attempts } = relayExpiryFixture({ offset: recording.ciphertextLength });
+  assert.deepEqual(await f.create().sync(device, recording, target), { recordingId: 'rec_a' });
+  assert.equal(attempts.length, 1);
+  assert.deepEqual(f.calls, [['confirmed', 'operation-1'], ['complete', 'operation-1']]);
+});
+
+for (const transport of ['ble', 'local_wifi']) {
+  test(transport + ' observes the renewed live lease instead of cancelling at the original expiry', async () => {
+    const { f, attempts } = relayExpiryFixture();
+    f.native.remainingRelayMs = id => {
+      assert.equal(id, 'operation-1');
+      return 720000;
+    };
+    assert.deepEqual(await f.create().sync(device, recording, { ...target, transport }), { recordingId: 'rec_a' });
+    assert.equal(attempts.length, 1);
+    assert.deepEqual(f.calls, [['confirmed', 'operation-1'], ['complete', 'operation-1']]);
+  });
+}

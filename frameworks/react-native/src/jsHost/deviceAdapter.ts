@@ -20,7 +20,7 @@ import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceContr
 import { JsFileEffects } from './fileEffects';
 import { JsEncryptedUploadV2Catalog, JsEncryptedUploadV2Host, JsUploadContextExchange } from './encryptedUploadV2';
 import type { JsEncryptedUploadV2Material } from './encryptedUploadV2';
-import { checkpointCoversRecording, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
+import { bleResumeWriteBytes, checkpointCoversRecording, planBleCheckpoint, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
 import { JsMaterialEffects } from './materialEffects';
 import { JsStreamingEffects } from './streamingEffects';
 import { validateJsHostPorts } from './ports';
@@ -1117,17 +1117,29 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               const useWifi = useWifiForTransfer(localWifi, selected.material.transfer, saved, recording.ciphertextLength);
               if (useWifi && !localCapability) await readWifi();
               const checkpoint = useWifi ? null : saved?.native ?? null;
+              checkLease(lease, context.operation);
+              let transportSessionId = (++registration).toString();
+              if (checkpoint && object(checkpoint).transportSessionId === transportSessionId) {
+                transportSessionId = (++registration).toString();
+              }
+              const plannedCheckpoint = planBleCheckpoint(checkpoint, selected.material.transfer, decision, transportSessionId);
+              const maximumWriteBytes = plannedCheckpoint === null ? device.mtu - 3 :
+                await bleResumeWriteBytes(plannedCheckpoint, nativeCapability, decision, device.mtu,
+                  ports.ble.getMtu ? () => executor.gatt(context, () => ports.ble.getMtu!(device.id, context)) : undefined);
+              checkLease(lease, context.operation);
+              if (lease.cancelled || context.signal.aborted) throw new BotaJsHostError('operation_cancelled', context.operation);
               const request = core.codec('planEncryptedUploadV2Request', { serialNumber: device.serialNumber,
                 recording: recording as unknown as JsValue, capabilityBytes: Array.from(capability),
-                decision: decision as unknown as JsValue, transportSessionId: (++registration).toString(),
-                sinkId: text(localIdentity.sinkId), maximumWriteBytes: device.mtu - 3, checkpoint,
+                decision: decision as unknown as JsValue, transportSessionId,
+                sinkId: text(localIdentity.sinkId), maximumWriteBytes, checkpoint: plannedCheckpoint,
+                ...(!useWifi && ports.bleWindowLimit !== undefined ? { bleWindowLimit: ports.bleWindowLimit } : {}),
                 ...(useWifi ? { localWifi: true, localWifiCapabilityBytes: Array.from(localCapability!) } : {}),
                 ...(useWifi && localWifiMarkersVersion !== undefined ? { localWifiMarkersVersion } : {}),
               });
               const sink = await ports.files!.open(text(object(request).sink_id), 'file', context);
               checkLease(lease, context.operation);
               host = new JsEncryptedUploadV2Host({ core, ports, request, journalKey, sink,
-                peripheralId: device.id, maximumWriteBytes: device.mtu - 3, material: selected.material,
+                peripheralId: device.id, maximumWriteBytes, material: selected.material,
                 withTransferGrant: async work => {
                   await reserveTransferGrant(lease);
                   try { return await work(); }
