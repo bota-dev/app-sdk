@@ -206,6 +206,10 @@ test('legacy sync durably stages before upload and persists cloud completion bef
   await waitForWrite(harness.transport, startCommand)
   await settleReducer()
 
+  await harness.runtime.runExclusive('recording_control', async signal => {
+    assert.equal(signal.aborted, false)
+  })
+
   assert.ok(indexOf(harness.events, 'journal:prepared') < writeIndex(
     harness.transport,
     startCommand,
@@ -254,6 +258,34 @@ test('legacy sync durably stages before upload and persists cloud completion bef
   assert.equal(blob.deleteCalls, 1)
   assert.equal(harness.provider.prepared.length, 1)
   assert.equal(harness.provider.completed.length, 1)
+})
+
+test('legacy CONFIRM waits for a control admitted while the cloud receipt is pending', async () => {
+  const harness = await createHarness()
+  const cloud = deferred<void>()
+  const controlGate = deferred<void>()
+  harness.provider.completeLegacyUpload = async () => {
+    harness.events.push('provider:complete')
+    await cloud.promise
+    return { cloudCompletionId: 'legacy-cloud-completion' }
+  }
+
+  const sync = harness.manager.sync(recording(9n), { profile: 'legacy', operationId: OPERATION_ID })
+  await waitForWrite(harness.transport, await transferFixture('start-command'))
+  await settleReducer()
+  await sendData(harness)
+  await finishTransfer(harness, false)
+  await eventually(() => harness.events.includes('provider:complete'))
+  const control = harness.runtime.runExclusive('recording_control', () => controlGate.promise)
+  cloud.resolve(undefined)
+  await eventually(() => harness.events.includes('journal:cloud_completed'))
+  await settleReducer()
+  assert.equal(hasConfirmWrite(harness.transport), false)
+  controlGate.resolve(undefined)
+  await control
+  assert.equal((await sync).cloudCompletionId, 'legacy-cloud-completion')
+  assert.equal(hasConfirmWrite(harness.transport), true)
+  assert.equal(harness.storage.recordingJournals.size, 0)
 })
 
 test('encrypted legacy sync preserves the device plaintext digest separately from staged wire integrity', async () => {

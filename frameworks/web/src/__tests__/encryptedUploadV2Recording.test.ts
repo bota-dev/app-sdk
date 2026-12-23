@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import type { CoreBridge } from '../core.ts'
+import { ControlManager } from '../controlManager.ts'
 import { DeviceManager } from '../deviceManager.ts'
 import {
   BOTA_AUTH_SERVICE,
+  BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, RECORDING_STATUS_CHARACTERISTIC,
   BOTA_UPLOAD_EXTENSIONS_SERVICE, EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC,
   AUTH_NONCE_CHARACTERISTIC,
   BOTA_STORAGE_SERVICE,
@@ -31,7 +33,7 @@ import {
 import { BrowserStorageError, type RecordingJournal } from '../storage.ts'
 import { createWasmCore } from '../wasmCore.ts'
 import { BrowserWorkflowRuntime } from '../workflowRuntime.ts'
-import { BrowserTransportError } from '../transport.ts'
+import { BrowserTransportError, orderedGattTransport, type BrowserBluetoothTransport } from '../transport.ts'
 import { FakeBrowserBluetoothTransport } from './fakeBluetooth.ts'
 import {
   deferred,
@@ -463,6 +465,80 @@ async function checkWholeFileUpload(method: 'PUT' | 'POST', profile?: readonly [
   assert.equal(harness.storage.recordingJournals.size, 0)
   assert.equal(harness.storage.encryptedUploadV2Checkpoints.size, 0)
 }
+
+test('a held V2 window admits a snapshot and signed recording control; CONFIRM joins control', async () => {
+  const harness = await createHarness(true)
+  const firstWindow = deferred<void>()
+  const ciphertext = bytes((await vector('storage-partial-block')).inputHex)
+  const manifest = bytes((await vector('manifest-hpke')).inputHex)
+  const authorization = bytes((await vector('authorization-development')).inputHex)
+  harness.provider.encryptedUploadV2Material = inertMaterial(authorization, () => undefined)
+  installSuccessfulDeviceFlow(harness, ciphertext, manifest, sha256(harness.core, manifest), firstWindow.promise)
+  harness.transport.setRead(BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, bytes('4303030100f15365180008000214036810494d45493d3132330a524f414d3d310a'))
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const controls = new ControlManager({
+    ...harness, transport: harness.port,
+    provider: { prepare: async ({ action, nonce }) => {
+      assert.equal(action, 'start')
+      assert.deepEqual(nonce, new Uint8Array(16).fill(34))
+      entered.resolve(undefined)
+      await release.promise
+      return { grant: bytes('aa55') }
+    } },
+  })
+  const sync = harness.manager.sync(recording(), { profile: 'encrypted_upload_v2', operationId: 'update_firmware:caller-supplied-label' })
+  await waitForWriteType(harness.transport, 0x20)
+  await settleAsyncWork()
+  assert.equal((await harness.devices.readSnapshot()).identity.serialNumber, SERIAL)
+  harness.transport.setRead(BOTA_AUTH_SERVICE, AUTH_NONCE_CHARACTERISTIC, new Uint8Array(16).fill(34))
+  const start = controls.startRecording({ authorityId: 'bound-device' })
+  await withWatchdog(entered.promise)
+  firstWindow.resolve(undefined)
+  await waitForWriteType(harness.transport, 0x21)
+  await waitForEvent(harness.events, 'journal:cloud_completed')
+  assert.equal(hasWriteType(harness.transport, 0x23), false)
+  release.resolve(undefined)
+  await waitForWriteType(harness.transport, 0x10)
+  harness.transport.emitNotification(harness.transport.device, BOTA_CONTROL_SERVICE,
+    RECORDING_STATUS_CHARACTERISTIC, bytes('010000000000'))
+  assert.deepEqual(await withWatchdog(start), { success: true })
+  await withWatchdog(sync)
+  assert.equal(hasWriteType(harness.transport, 0x23), true)
+  assert.equal(hasWriteType(harness.transport, 0x24), false)
+  assert.equal((await harness.devices.readSnapshot()).identity.serialNumber, SERIAL)
+})
+
+test('disconnect during a V2 window cancels the current control without replaying it after reconnect', async () => {
+  const harness = await createHarness(true)
+  const authorization = bytes((await vector('authorization-development')).inputHex)
+  harness.provider.encryptedUploadV2Material = inertMaterial(authorization, () => undefined)
+  installStartOnlyDeviceFlow(harness)
+  const syncing = harness.manager.sync(recording(), { profile: 'encrypted_upload_v2' })
+  const transferRejected = assert.rejects(syncing)
+  await waitForWriteType(harness.transport, 0x20)
+  await settleAsyncWork()
+
+  const entered = deferred<AbortSignal>()
+  const late = deferred<{ grant: Uint8Array }>()
+  const controls = new ControlManager({ ...harness, transport: harness.port, provider: {
+    prepare: ({ signal }) => { entered.resolve(signal); return late.promise },
+  } })
+  const controlRejected = assert.rejects(controls.stopRecording({ authorityId: 'bound-device' }),
+    (e: unknown) => e instanceof BotaSDKError && e.code === 'device_disconnected')
+  const signal = await withWatchdog(entered.promise)
+  harness.transport.emitDisconnected()
+  assert.equal(signal.aborted, true)
+  await withWatchdog(Promise.all([controlRejected, transferRejected]))
+  await harness.devices.connect({ expectedSerialNumber: SERIAL })
+  const grant = bytes('aa55')
+  late.resolve({ grant })
+  await settleAsyncWork()
+  assert.deepEqual(grant, new Uint8Array(2))
+  assert.equal(harness.transport.writes.some(w => w.serviceUuid === BOTA_CONTROL_SERVICE), false)
+  harness.transport.setRead(BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, bytes('4303030100f15365180008000214036810494d45493d3132330a524f414d3d310a'))
+  assert.equal((await harness.devices.readSnapshot()).identity.serialNumber, SERIAL)
+})
 
 test('signed-document correlation IDs do not repeat across v2 host instances', async () => {
   const harness = await createHarness()
@@ -1376,12 +1452,13 @@ interface Harness {
   runtime: BrowserWorkflowRuntime
   storage: FakeRecordingStorage
   transport: FakeBrowserBluetoothTransport
+  port: BrowserBluetoothTransport
   setFetch(
     fetcher: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
   ): void
 }
 
-async function createHarness(): Promise<Harness> {
+async function createHarness(orderGatt = false): Promise<Harness> {
   const events: string[] = []
   const core = await createWasmCore(await wasmBytes)
   const transport = new FakeBrowserBluetoothTransport()
@@ -1394,13 +1471,14 @@ async function createHarness(): Promise<Harness> {
   )
   const storage = new FakeRecordingStorage(undefined, events)
   const provider = new FakeRecordingUploadProvider(events)
-  const runtime = new BrowserWorkflowRuntime(core, transport)
-  const devices = new DeviceManager(core, transport, { runtime, storage })
+  const port = orderGatt ? orderedGattTransport(transport) : transport
+  const runtime = new BrowserWorkflowRuntime(core, port)
+  const devices = new DeviceManager(core, port, { runtime, storage })
   let fetcher: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> =
     async () => new Response(null, { status: 200 })
   const manager = new RecordingManager(
     core,
-    transport,
+    port,
     runtime,
     devices,
     storage,
@@ -1420,6 +1498,7 @@ async function createHarness(): Promise<Harness> {
     runtime,
     storage,
     transport,
+    port,
     setFetch(value) {
       fetcher = value
     },
@@ -1431,6 +1510,7 @@ function installSuccessfulDeviceFlow(
   ciphertext: Uint8Array,
   manifest: Uint8Array,
   manifestSha256: Uint8Array,
+  firstWindow?: Promise<void>,
 ): void {
   let transportSessionId = 0n
   harness.transport.onWrite = () => {
@@ -1457,12 +1537,13 @@ function installSuccessfulDeviceFlow(
         write.value.byteOffset,
         write.value.byteLength,
       ).getBigUint64(4, true)
-      queueMicrotask(() => {
+      queueMicrotask(async () => {
         emitTransfer(
           harness.transport,
           RECORDING_TRANSFER_V2_CHARACTERISTIC,
           startAcknowledgement(transportSessionId),
         )
+        if (firstWindow) await firstWindow
         const chunks = [
           ciphertext.slice(0, 100),
           ciphertext.slice(100, 200),

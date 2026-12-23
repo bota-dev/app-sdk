@@ -20,8 +20,9 @@ failure.
 ## Correction
 
 Only explicit generated-runtime V2 sync joins the existing bounded public-control
-FIFO. Previously admitted ordinary controls retain their order, the V2 intent
-occupies one slot, and later admitted ordinary controls cannot overtake it. The
+FIFO. During an active completed-file transfer, the specific controls described
+below may run between transfer GATT operations. Previously admitted ordinary controls retain their order, the V2 intent
+occupies one slot, and later unrelated ordinary controls cannot overtake it. The
 existing limit remains one active operation and at most 32 pending entries.
 An active workflow, BYO owner or uncertain cleanup still refuses admission;
 another V2 workflow is not silently queued behind an existing V2 reservation.
@@ -51,6 +52,28 @@ This is OS/facade admission coordination. Rust command planning, ciphertext and
 receipt validation, HTTP retry policy, stable capture identity, installed native
 version 1 ports and all existing journals/files remain unchanged. It adds no
 automatic retry, network replay, legacy fallback or new public SDK signature.
+
+## Public controls during a completed-file transfer
+
+Both legacy and encrypted V2 completed-file transfers support these controls.
+The verified connection can serve a fresh device or recording status, an
+authorized recording transaction (including signed cloud-command delivery), and
+the Find binding, challenge, status and control exchanges. They share the ordered
+GATT port with the transfer. File data, acknowledgements and persistence continue
+while a control awaits its own result. The recorder and Find controller make their
+own execution decisions; the host does not convert transport contention into a
+device rejection. Recording or pause takes precedence over Find.
+
+A recording transaction waits while the V2 transfer owns the shared nonce or installs
+a signed document. Upload grant acquisition, use of the signed-blob characteristic
+and recording authorization retain exclusive ownership across network waits. A
+completed-file transfer does not hold this authorization between those exchanges.
+Cancelling a relay during transfer retires only that control. The SDK drains any
+submitted write and aborts an unfinished signed delivery before admitting the
+next control. The file transfer keeps its own cancellation signal.
+Disconnect or scope retirement cancels pending controls and fences submitted work
+before the next connection. Other workflows, settings writes and destructive
+operations retain exclusive admission.
 
 ## Durable Create boundary and retry limits
 

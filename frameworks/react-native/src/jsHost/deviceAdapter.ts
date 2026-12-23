@@ -68,6 +68,7 @@ interface OperationLease {
   context?: JsHostContext;
   cancelled: boolean;
   providerDrained?: boolean;
+  grantReserved?: boolean;
 }
 interface ProfileRequest {
   operationId: string;
@@ -75,7 +76,14 @@ interface ProfileRequest {
   resolve(value: NativeEncryptedUploadV2ProfileDecision): void;
   reject(error: unknown): void;
 }
+const transferControls = new Set([
+  'readStatus', 'readRecordingState', 'readRecordingActivity', 'readFindCapabilities', 'readFindStatus', 'readFindChallenge',
+  'readFindBindingChallenge', 'confirmFindBinding', 'requestFindDevice',
+]);
+
 interface QueuedControl {
+  duringTransfer?: boolean;
+  needsGrant?: boolean;
   diagnostic?: QueueTicket;
   name: string;
   args: readonly unknown[];
@@ -85,7 +93,7 @@ interface QueuedControl {
   namespace: string;
   body?: (context: JsHostContext) => Promise<unknown>;
   signal?: AbortSignal;
-  workflow?: { operationId: string; start(ticket?: QueueTicket): Promise<void> };
+  workflow?: { operationId: string; lease: OperationLease; start(ticket?: QueueTicket): Promise<unknown> };
   resolve(value: unknown): void;
   reject(error: unknown): void;
 }
@@ -145,7 +153,8 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   let closingLink: { generation: string; lost: boolean } | undefined;
   let controlEpoch = 0;
   const controlQueue: QueuedControl[] = [];
-  let activeControl: { operationId?: string; workflow?: boolean; settled: Promise<void>; diagnostic?: QueueTicket } | undefined;
+  let activeControl: { operationId?: string; workflow?: QueuedControl['workflow']; settled: Promise<void>; diagnostic?: QueueTicket } | undefined;
+  let transferControl: { needsGrant: boolean; settled: Promise<void> } | undefined;
   const predecessor = () => controlQueue[controlQueue.length - 1]?.diagnostic ?? activeControl?.diagnostic;
   let destroyPromise: Promise<void> | undefined;
   let scanPromise: Promise<unknown> | undefined;
@@ -218,7 +227,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   };
   const scopeChanged = () => { diagnosticOwner?.abort(); cancelQueuedControls('scope_changed'); };
   ports.signal?.addEventListener('abort', scopeChanged, { once: true });
-  const checkQueuedControl = (queued: QueuedControl) => {
+  const checkQueuedControl = (queued: QueuedControl, duringTransfer = false) => {
     ready();
     if (queued.signal?.aborted || disconnecting || queued.epoch !== controlEpoch) throw new BotaJsHostError('operation_cancelled', queued.name);
     if (queued.owner !== deviceControls || queued.namespace !== ports.persistence.namespace ||
@@ -227,9 +236,28 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         queued.connection?.device.serialNumber !== connection?.device.serialNumber) {
       throw new BotaJsHostError('identity_mismatch', queued.name);
     }
-    executor.checkControlAdmission(queued.name);
+    if (!duringTransfer) executor.checkControlAdmission(queued.name);
   };
+  const executeControl = (queued: QueuedControl, context: JsHostContext) =>
+    queued.body ? queued.body(context) : queued.owner.execute(queued.name, queued.args, context);
   const pumpControls = () => {
+    if (transferControl) return;
+    if (activeControl?.workflow) {
+      const { operationId: id, lease } = activeControl.workflow;
+      if (!lease.context || lease.cancelled || !executor.canControlFileTransfer(id)) return;
+      const index = controlQueue.findIndex(q => q.duringTransfer && !(q.needsGrant && lease.grantReserved));
+      if (index < 0) return;
+      const queued = controlQueue.splice(index, 1)[0]!;
+      if (queued.diagnostic) diagnostics!.admit(queued.diagnostic);
+      const work = executor.duringFileTransfer(id, ctx => {
+        checkQueuedControl(queued, true);
+        return executeControl(queued, ctx);
+      }, queued.signal);
+      const settled = work.then(queued.resolve, queued.reject);
+      transferControl = { needsGrant: !!queued.needsGrant, settled };
+      void settled.then(() => { transferControl = undefined; pumpControls(); });
+      return;
+    }
     while (!activeControl && controlQueue.length) {
       const queued = controlQueue.shift()!;
       try { checkQueuedControl(queued); }
@@ -239,9 +267,9 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       const work = queued.workflow ? queued.workflow.start(diagnostic)
         : executor.direct(queued.name, context => {
           if (diagnostic) diagnostics!.bind(diagnostic, context);
-          return queued.body ? queued.body(context) : queued.owner.execute(queued.name, queued.args, context);
+          return executeControl(queued, context);
         }, { signal: queued.signal });
-      const active = { operationId: executor.activeOperationId, workflow: queued.workflow !== undefined, settled: Promise.resolve(), diagnostic };
+      const active = { operationId: executor.activeOperationId, workflow: queued.workflow, settled: Promise.resolve(), diagnostic };
       activeControl = active;
       active.settled = work.then(queued.resolve, queued.reject).then(() => {
         if (activeControl === active) activeControl = undefined;
@@ -257,7 +285,14 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     ].includes(name);
     if (!connection && lostLinkCleanup && removingObserver) return lostLinkCleanup;
     if (disconnecting) throw new BotaJsHostError('operation_cancelled', name);
-    try { executor.checkControlAdmission(name, activeControl?.operationId); }
+    const needsGrant = (name === 'readAuthNonce' && body !== undefined) ||
+      name === 'requestStartRecording' || name === 'requestStopRecording' || name === 'deliverCloudCommandEnvelope';
+    const duringTransfer = needsGrant || transferControls.has(name);
+    try {
+      const lease = activeControl?.workflow?.lease;
+      if (duringTransfer && lease) checkLease(lease, name);
+      else executor.checkControlAdmission(name, activeControl?.operationId);
+    }
     catch (error) {
       if (error instanceof BotaJsHostError && error.code === 'operation_in_progress') {
         const removal = deviceControls.releasePassiveObserver(name);
@@ -273,7 +308,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     const capturedArgs = args.map(value => value === undefined ? undefined : JSON.parse(JSON.stringify(value)) as unknown);
     return new Promise((resolve, reject) => {
       const diagnostic = diagnostics?.control(traceId ? 'RecordingControl' : name, predecessor(), traceId);
-      const queued: QueuedControl = { name, args: capturedArgs, body, owner, connection: physical, epoch: controlEpoch,
+      const queued: QueuedControl = { name, duringTransfer, needsGrant, args: capturedArgs, body, owner, connection: physical, epoch: controlEpoch,
         namespace: ports.persistence.namespace, signal, diagnostic,
         resolve(value) { signal?.removeEventListener('abort', withdraw); resolve(value); },
         reject(error) {
@@ -302,7 +337,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       throw error;
     });
   };
-  const queueWorkflow = (operationId: string, start: (ticket?: QueueTicket) => Promise<void>): Promise<void> => {
+  const queueWorkflow = <T>(lease: OperationLease, operationId: string, start: (ticket?: QueueTicket) => Promise<T>): Promise<T> => {
     ready();
     if (disconnecting) throw new BotaJsHostError('operation_cancelled', 'TransferRecording');
     executor.checkControlAdmission('TransferRecording', activeControl?.operationId);
@@ -314,12 +349,19 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       controlQueue.push({ name: 'TransferRecording', args: [], owner: deviceControls, diagnostic,
         connection: connection ? { device: { ...connection.device }, generation: connection.generation } : null,
         epoch: controlEpoch, namespace: ports.persistence.namespace,
-        workflow: { operationId, start }, resolve() { resolve(); }, reject(error) {
+        workflow: { operationId, lease, start }, resolve(value) { resolve(value as T); }, reject(error) {
           if (diagnostic) diagnostics!.reject(diagnostic, error);
           reject(error);
         } });
       pumpControls();
     });
+  };
+  // A completed-file upload and recording can use the same nonce and signed-blob
+  // characteristic. Hold the transfer reservation from nonce read to grant consumption.
+  const reserveTransferGrant = async (lease: OperationLease) => {
+    lease.grantReserved = true;
+    if (transferControl?.needsGrant) await transferControl.settled;
+    checkLease(lease, 'TransferRecording');
   };
   const address = (device: NativeConnectedDevice, service: string, characteristic: string): GattAddress => ({
     peripheralId: device.id, serviceUuid: text(metadata[service]), characteristicUuid: text(metadata[characteristic]),
@@ -693,6 +735,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     },
     async readNonce(operationId) {
       const context = adapter.context(operationId);
+      await reserveTransferGrant(operationLeases.get(operationId)!);
       executor.check(context);
       const value = await deviceControls.execute('readAuthNonce', [operationLeases.get(operationId)!.device], context);
       if (typeof value !== 'string') throw new BotaJsHostError('authorization_required', context.operation);
@@ -772,6 +815,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     },
     async disconnect() {
       disconnecting = true;
+      executor.retireTransferControl();
       cancelQueuedControls();
       try {
         const active = executor.activeOperationId;
@@ -783,6 +827,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     },
     destroy() {
       closing = true;
+      executor.retireTransferControl();
       diagnosticOwner?.abort();
       cancelQueuedControls();
       if (!destroyPromise) destroyPromise = (async () => {
@@ -1029,10 +1074,11 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         if (cleanupError) throw cleanupError;
       })();
       try {
-        await queueWorkflow(operationId, async ticket => {
+        await queueWorkflow(lease, operationId, async ticket => {
           await executor.run(async context => {
             if (ticket) diagnostics!.bind(ticket, context);
             lease.context = context;
+            pumpControls();
             try {
               checkLease(lease, context.operation);
               await deviceControls.execute('readIdentity', [device], context);
@@ -1094,6 +1140,11 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               checkLease(lease, context.operation);
               host = new JsEncryptedUploadV2Host({ core, ports, request, journalKey, sink,
                 peripheralId: device.id, maximumWriteBytes, material: selected.material,
+                withTransferGrant: async work => {
+                  await reserveTransferGrant(lease);
+                  try { return await work(); }
+                  finally { lease.grantReserved = false; pumpControls(); }
+                },
                 priorCheckpoint: checkpoint === null ? null : saved!.checkpoint,
                 savedTransfer: saved, allowHotspotJoin: localWifi,
                 onLocalWifiProgress: onProgress,
@@ -1158,13 +1209,24 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   }
   if (fileEffects && ports.files) {
     adapter.syncRecording = async (device, recording, sinkId) => {
-      captured(device);
-      await direct('VerifyTransferIdentity', context => deviceControls.execute('readIdentity', [device], context));
-      const result = await executor.run({ TransferRecording: { device: device.serialNumber, recording: uuidBytes(recording.uuid),
-        sink_id: sinkId, total_units: String(recording.fileSize), confirm_on_completion: false } }, {
-        operation: 'TransferRecording', operationId: `recording/${sinkId}`,
+      const physical = { ...captured(device) };
+      const lease: OperationLease = { device: physical, physicalGeneration: connection!.generation,
+        scope: ports.persistence.namespace, cancelled: false };
+      const operationId = `recording/${sinkId}`;
+      const request = { device: physical.serialNumber, recording: uuidBytes(recording.uuid),
+        sink_id: sinkId, total_units: String(recording.fileSize), confirm_on_completion: false };
+      const result = await queueWorkflow(lease, operationId, ticket => executor.run(async context => {
+        if (ticket) diagnostics!.bind(ticket, context);
+        checkLease(lease, context.operation);
+        await deviceControls.execute('readIdentity', [physical], context);
+        checkLease(lease, context.operation);
+        lease.context = context;
+        pumpControls();
+        return { TransferRecording: request };
+      }, {
+        operation: 'TransferRecording', operationId,
         onProgress(completed, total) { emit('onRecordingTransferProgress', { completedUnits: safeNumber(completed), totalUnits: safeNumber(total) }); },
-      });
+      }));
       const file = fileEffects.peek(sinkId);
       if (!file?.localPath) throw new BotaJsHostError('missing_file_path', 'TransferRecording');
       const completion = result.notifications.map(value => object(value).RecordingTransferCompleted).find(value => value !== undefined);

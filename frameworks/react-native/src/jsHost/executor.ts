@@ -66,6 +66,7 @@ interface Owner {
   failure?: unknown;
   cleanupFailure?: unknown;
   cleanupBarrier?: Promise<void>;
+  transferControl?: { controller: AbortController; settled: Promise<void> };
   cancelPromise?: Promise<void>;
   removeExternalAbort?: () => void;
   firmwareCheckpointPhase?: string;
@@ -142,6 +143,7 @@ export class BotaJsHostExecutor {
   private readonly invalidateScope = () => {
     this.scopeInvalidated = true;
     const owner = this.active;
+    owner?.transferControl?.controller.abort();
     if (owner && !owner.finished) {
       owner.failure ??= new BotaJsHostError('scope_changed', owner.operation);
       void this.cancel(owner.operationId).catch(() => {});
@@ -179,6 +181,7 @@ export class BotaJsHostExecutor {
   markCleanupFailed(error: unknown): void {
     this.uncertainResourceFailure ??= error;
     const owner = this.active;
+    owner?.transferControl?.controller.abort();
     if (owner) {
       owner.cleanupFailure ??= error;
       if (!owner.finished) void this.cancel(owner.operationId).catch(() => {});
@@ -195,6 +198,7 @@ export class BotaJsHostExecutor {
     if (this.peripheralId !== peripheralId) return false;
     this.peripheralId = undefined;
     const owner = this.active;
+    owner?.transferControl?.controller.abort();
     if (!owner || owner.finished || owner.controller.signal.aborted) return true;
     const subscription = [...owner.bleSubscriptions.values()].find(value => value.peripheralId === peripheralId);
     if (owner.kind === 'workflow' && subscription) {
@@ -290,6 +294,40 @@ export class BotaJsHostExecutor {
     finally { if (this.borrowedControl === work) this.borrowedControl = undefined; }
   }
 
+  retireTransferControl(): void { this.active?.transferControl?.controller.abort(); }
+
+  canControlFileTransfer(operationId: string): boolean {
+    const owner = this.active;
+    return !!owner && owner.kind === 'workflow' && owner.operation === 'TransferRecording' &&
+      owner.operationId === operationId && owner.cancellation.length === 16 && !owner.transferControl &&
+      !owner.cleaning && !owner.cancelling && !owner.finished && !owner.controller.signal.aborted &&
+      !this.uncertainResourceFailure && !this.destroyed;
+  }
+
+  async duringFileTransfer<T>(operationId: string, body: (context: JsHostContext) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const owner = this.active;
+    if (!owner || !this.canControlFileTransfer(operationId)) {
+      throw new BotaJsHostError('operation_in_progress', 'DeviceControl');
+    }
+    const controller = new AbortController();
+    const cancelControl = () => controller.abort();
+    signal?.addEventListener('abort', cancelControl, { once: true });
+    if (signal?.aborted) cancelControl();
+    const context = { ...this.context(owner, '0'), signal: controller.signal };
+    const work = Promise.resolve().then(async () => {
+      this.check(context);
+      const result = await body(context);
+      this.check(context);
+      return result;
+    });
+    owner.transferControl = { controller, settled: work.then(() => {}, () => {}) };
+    try { return await work; }
+    finally {
+      signal?.removeEventListener('abort', cancelControl);
+      owner.transferControl = undefined;
+    }
+  }
+
   /** All active GATT effects and direct controls use this same ordered queue. */
   async gatt<T>(context: JsHostContext, body: () => Promise<T>): Promise<T> {
     this.check(context);
@@ -321,7 +359,7 @@ export class BotaJsHostExecutor {
     }
     // Terminal cleanup uses the captured cleanup signal and resources; it may
     // settle after logout, but normal work cannot enter the replacement scope.
-    if (context.signal === owner.controller.signal) this.requireScope(context.operation);
+    if (context.signal === owner.controller.signal || context.signal === owner.transferControl?.controller.signal) this.requireScope(context.operation);
   }
 
   async cancel(operationId: string): Promise<void> {
@@ -346,6 +384,7 @@ export class BotaJsHostExecutor {
   destroy(): Promise<void> {
     if (this.destroyPromise) return this.destroyPromise;
     this.destroyed = true;
+    this.retireTransferControl();
     this.destroyPromise = (async () => {
       let failure: unknown;
       const owner = this.active;
@@ -1078,6 +1117,7 @@ export class BotaJsHostExecutor {
     if (owner.finished) return;
     if (owner.cleaning) { await owner.settled; return; }
     owner.cleaning = true;
+    if (owner.transferControl) await owner.transferControl.settled;
     // A direct BYO owner may have admitted a Stop/read control. Keep its lease
     // and abort listener until all submitted sideband IO actually settles.
     if (owner.kind === 'direct') while (owner.pending.size) {

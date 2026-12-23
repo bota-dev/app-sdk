@@ -146,6 +146,7 @@ export class WebBluetoothTransport implements BrowserBluetoothTransport {
     characteristicUuid: string,
     value: Uint8Array,
     withResponse: boolean,
+    signal?: AbortSignal,
   ): Promise<void> {
     let ownedValue: Uint8Array<ArrayBuffer> | null = null
     try {
@@ -154,6 +155,7 @@ export class WebBluetoothTransport implements BrowserBluetoothTransport {
         serviceUuid,
         characteristicUuid,
       )
+      signal?.throwIfAborted()
       ownedValue = new Uint8Array(value.length)
       ownedValue.set(value)
       if (withResponse) {

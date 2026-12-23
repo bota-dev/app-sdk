@@ -1472,8 +1472,9 @@ grant for only the exact action/ID/duration. Firmware fences queued execution to
 the local credential revision; backend generation is signed issuer context, not
 an independently stored firmware generation. Stop also requires authorization.
 
-One nonblocking device controller owns both channels. Start rejects recording,
-upload, reset, OTA and unsafe power states; stop is admitted during recording.
+One nonblocking device controller owns both channels. Historical revision 1
+rejects recording, upload, reset, OTA and unsafe power states; stop is admitted
+during recording. Current completed-file behavior is defined under revision 2.
 A local timer stops after the bounded duration despite disconnect/background.
 Stop cancels already-queued starts and only removes find feedback. Recording and
 safety preemption stop finding before higher-priority effects. LED white200/200ms
@@ -1543,8 +1544,10 @@ offline revocation is made.
 
 START requires a valid battery sample younger than 60 seconds and battery >20%,
 including while charging. Low/unknown battery stops active indication. Valid STOP
-bypasses all START-only busy/power checks. Recording, uploads, Reset and OTA retain
-priority. Unsupported actuator hooks remain unsupported until board integration is
+bypasses all START-only busy/power checks. Completed-file transfer alone must
+never reject or preempt Find. Keep the legacy upload reason readable for older
+firmware. An active or paused recording (including live streaming), Reset, and
+OTA take priority. Starting a new recording ends any active Find indication. Unsupported actuator hooks remain unsupported until board integration is
 verified; no fake success and no invented GPIO allocation.
 
 SDK serializes Find transactions per connection, bounds authorization waiting,

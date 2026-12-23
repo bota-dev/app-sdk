@@ -422,7 +422,14 @@ ciphertext, policy and replacement flag through the shared Rust decoder before
 changing the journal or truncating retained bytes. This is not cryptographic
 verification; the device remains the signature authority. One exclusive owner
 covers fresh nonce/context reads, provider preparation and an atomic handoff to
-the transfer workflow. Disconnect aborts that preparation; a late provider cannot
+the transfer workflow. Once the device accepts the file transfer, a snapshot or
+authorized recording control may run while file data and window acknowledgements
+continue. Physical GATT requests run one at a time. Cancelling a recording
+request discards its pending grant and command writes before browser dispatch.
+If a write has already reached the browser, check the device state before retrying.
+Before V2 receipt confirmation
+the upload closes control admission and waits for the admitted control to settle.
+Disconnect aborts that preparation; a late provider cannot
 write on a new connection, even for the same serial.
 
 Hosts must reconcile lost session-creation responses through their authenticated

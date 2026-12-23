@@ -1,5 +1,5 @@
 import type { CoreBridge, CoreOperationResult } from './core.ts'
-import { DeviceManager } from './deviceManager.ts'
+import { DeviceManager, invalidateDeviceIdentity } from './deviceManager.ts'
 import {
   BotaSDKError,
   normalizeCoreError,
@@ -168,11 +168,7 @@ export class ControlManager {
         }
       })
     } catch (error) {
-      const normalized = managerError(error, 'recording_control')
-      if (normalized.code === 'identity_mismatch') {
-        await this.devices.disconnect().catch(() => undefined)
-      }
-      throw normalized
+      throw managerError(error, 'recording_control')
     } finally {
       command.fill(0)
     }
@@ -204,6 +200,7 @@ export class ControlManager {
             DEVICE_COMMAND_CHARACTERISTIC,
             grant,
             true,
+            signal,
           ),
           signal,
         )
@@ -239,6 +236,7 @@ export class ControlManager {
             RECORDING_CONTROL_CHARACTERISTIC,
             command,
             true,
+            signal,
           ),
           signal,
         )
@@ -311,6 +309,7 @@ export class ControlManager {
     )
     const serialNumber = decodeSerial(encoded)
     if (serialNumber !== connected.serialNumber) {
+      await this.devices[invalidateDeviceIdentity](device)
       throw new BotaSDKError('identity_mismatch', 'recording_control')
     }
     return { device, serialNumber }
@@ -365,8 +364,8 @@ async function gattStep<T>(
   signal: AbortSignal,
 ): Promise<T> {
   const outcome = await settled(promise)
-  if (outcome.kind === 'failed') throw outcome.error
   throwIfAborted(signal)
+  if (outcome.kind === 'failed') throw outcome.error
   return outcome.value
 }
 
