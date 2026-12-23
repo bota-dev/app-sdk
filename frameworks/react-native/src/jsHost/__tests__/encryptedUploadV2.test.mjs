@@ -713,7 +713,18 @@ for (const failure of ['disconnect while reading', 'old journal on readback']) {
   });
 }
 
-for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native } of [
+for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native, duplicate, successor, width = 16 } of [
+  ...[16, 64].flatMap(width => ['resume', 'complete'].map(successor => ({
+    name: 'D' + width + ' successor ' + successor, width, successor,
+  }))),
+  ...['not-replacement', 'device-rejected', 'bad-prefix', 'stale-accept', 'wrong-size', 'wrong-prefix',
+    'missing-result', 'save-failure', 'stale-readback'].map(successor => ({
+    name: 'preserve durable parent on successor ' + successor, width: 64, successor,
+  })),
+  { name: 'D64 successor reconciles an older durable checkpoint', width: 64, successor: 'resume', rollback: 'valid' },
+  ...[16, 64].flatMap(width => ['end', 'full', 'changed', 'stale', 'writeFailure'].map(duplicate => ({
+    name: 'D' + width + ' duplicate END ' + duplicate, width, duplicate,
+  }))),
   { name: 'commit a durable append and independently check EOF from disk', native: 'fresh' },
   { name: 'verify the retained prefix natively before resuming a lost connection', interrupt: true, native: 'resume' },
   { name: 'verify a shorter native prefix before truncating on RESUME_REJECT', rollback: 'valid', native: 'rollback' },
@@ -744,12 +755,14 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   const ciphertext = vector('storage-partial-block'), manifest = vector('manifest-hpke');
   const digest = value => createHash('sha256').update(value).digest();
   const session = 18838586676582n;
-  const capability = vector('capability'); capability.writeUInt32LE(383, 4);
+  const capability = vector('capability'); capability.writeUInt32LE(successor ? 895 : 383, 4);
+  capability.writeUInt16LE(width, 14);
+  capability.writeUInt16LE(width, 20);
   const request = { device: 'C8SU2XXWHI', recording: [...Buffer.from('00112233445566778899aabbccddeeff', 'hex')],
     recording_generation: 9, storage_format: 3, upload_session_uuid: [...Buffer.from('101112131415161718191a1b1c1d1e1f', 'hex')],
     owner_revision: 3, transport_session_id: session.toString(), material_id: 'material', sink_id: 'sink',
     selection: { policy: 'V2Required', profile: 'EncryptedUploadV2' }, capabilities: core.codec('decodeEncryptedUploadV2Capabilities', { bytes: [...capability] }),
-    window_packets: 16, data_payload_bytes: 216, ciphertext_length: '330', ciphertext_sha256: [...digest(ciphertext)] };
+    window_packets: width, data_payload_bytes: 216, ciphertext_length: '330', ciphertext_sha256: [...digest(ciphertext)] };
   const scope = 'account/project/user/production';
   const local = { scope, serialNumber: request.device, recording: { uuid: '00112233-4455-6677-8899-aabbccddeeff',
     generation: request.recording_generation, ciphertextLength: request.ciphertext_length, ciphertextSha256: digest(ciphertext).toString('hex') } };
@@ -762,14 +775,17 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   // This is a simulated firmware producer. Production parses and frames only through Rust.
   const frame = (type, size) => { const value = Buffer.alloc(size); value[0] = type; value[1] = 2; value.writeBigUInt64LE(session, 4); return value; };
   const notify = value => listeners.get(metadata.CHAR_RECORDING_TRANSFER_V2)(Uint8Array.from(value));
+  const durableProgress = [];
+  let lastEnd, originalAck, report;
   const streamWindow = (from, until, revision, firstSequence) => {
     let sequence = firstSequence - 1;
-    for (let offset = from; offset < until; offset += 216) {
-      const chunk = ciphertext.subarray(offset, Math.min(offset + 216, until)), data = frame(0x41, 28 + chunk.length);
+    const chunkSize = duplicate ? 320 / width : 216;
+    for (let offset = from; offset < until; offset += chunkSize) {
+      const chunk = ciphertext.subarray(offset, Math.min(offset + chunkSize, until)), data = frame(0x41, 28 + chunk.length);
       data.writeUInt32LE(++sequence, 12); data.writeBigUInt64LE(BigInt(offset), 16); data.writeUInt16LE(chunk.length, 24); chunk.copy(data, 28); notify(data);
     }
     const end = frame(0x42, 68); end.writeUInt32LE(revision, 12); end.writeUInt32LE(firstSequence, 16); end.writeUInt32LE(sequence, 20);
-    end.writeBigUInt64LE(BigInt(until), 24); digest(ciphertext.subarray(0, until)).copy(end, 32); end.writeUInt32LE(revision, 64); notify(end);
+    end.writeBigUInt64LE(BigInt(until), 24); digest(ciphertext.subarray(0, until)).copy(end, 32); end.writeUInt32LE(revision, 64); lastEnd = end; notify(end);
   };
   const streamManifest = () => {
     for (let offset = 0; offset < manifest.length; offset += 128) {
@@ -777,15 +793,32 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       data.writeUInt16LE(manifest.length, 12); data.writeUInt16LE(offset, 14); data.writeUInt16LE(chunk.length, 16);
       digest(manifest).copy(data, 20); chunk.copy(data, 52); notify(data);
     }
-    const eof = frame(0x44, 92); eof.writeUInt32LE(interrupt ? 1 : 2, 12); eof.writeUInt32LE(1, 16); eof.writeBigUInt64LE(330n, 20);
+    const eof = frame(0x44, 92);
+    const finalSequence = successor === 'complete' ? 0 : duplicate ? width + Math.ceil(10 / (320 / width))
+      : interrupt || (successor && !rollback) ? 1 : 2;
+    eof.writeUInt32LE(finalSequence, 12); eof.writeUInt32LE(1, 16); eof.writeBigUInt64LE(330n, 20);
     digest(ciphertext).copy(eof, 28); digest(manifest).copy(eof, 60); notify(eof);
   };
   const document = (magic, size) => { const bytes = Buffer.alloc(size); bytes.write(magic); bytes.writeUInt16LE(1, 8); bytes.writeUInt16LE(size, 10); return bytes; };
   const ports = { platform: 'test', randomBytes: length => new Uint8Array(length).fill(1),
     persistence: { namespace: scope, async load(key) { return saved.get(key) ?? null; },
-      async save(key, value) { if (key === 'encrypted-upload-v2/canonical-transfer') calls.push('durable-checkpoint'); saved.set(key, value); }, async remove(key) { saved.delete(key); } },
+      async save(key, value) {
+        if (key === 'encrypted-upload-v2/canonical-transfer') {
+          if (successor === 'save-failure') throw new Error('failed before commit');
+          if (successor === 'stale-readback') return;
+          if (successor) {
+            assert.ok(calls.includes('resume_request'));
+            assert.deepEqual(value.checkpoint.upload_session_uuid, request.upload_session_uuid);
+            assert.equal(value.checkpoint.owner_revision, request.owner_revision);
+            assert.equal(value.checkpoint.transport_session_id, request.transport_session_id);
+          }
+          calls.push('durable-checkpoint');
+        }
+        saved.set(key, value);
+      }, async remove(key) { saved.delete(key); } },
     files: { async open(id) { return { id, scope, kind: 'file' }; }, async flush() {},
       async truncate(handle, length) {
+        if (successor) assert(calls.includes('durable-checkpoint'), 'no early truncation of a prior owner');
         if (rollback && length === '108') {
           const entry = saved.get('encrypted-upload-v2/canonical-transfer');
           assert.equal(entry.checkpoint.next_ciphertext_offset, length);
@@ -819,6 +852,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
             const result = vector('ble-blob-result'); result[2] = bytes[2]; Buffer.from(bytes).copy(result, 4, 4, 8); result.writeUInt16LE(0, 8);
             if (bytes[2] === 3) contextState = 2; if (bytes[2] === 4) contextState = 3;
             const notifyBlob = value => listeners.get(metadata.CHAR_TRANSFER_SIGNED_BLOB_V2)(Uint8Array.from(value));
+            if (bytes[2] === 1 && successor === 'device-rejected') result.writeUInt16LE(13, 8);
             if (bytes[2] === 1 && connectedGeneration === 2) {
               if (transportFailure) throw Object.assign(new Error('GATT write failed'), { code: 'protocol_rejected', protocolStatus: 6 });
               // Stale notifications cannot authorize either the resume or fallback.
@@ -841,12 +875,28 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
             assert.equal(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint.next_ciphertext_offset, '0');
             assert.equal(buffers.get(sink.id).length, 0);
           }
-          const ack = vector('ble-start-ack'); ack.writeUInt16LE(216, 90); notify(ack);
-          streamWindow(0, interrupt ? 216 : ciphertext.length, 1, 1);
+          const ack = vector('ble-start-ack'); ack.writeUInt16LE(width, 88); ack.writeUInt16LE(216, 90); notify(ack);
+          streamWindow(0, duplicate ? 320 : interrupt ? 216 : ciphertext.length, 1, 1);
         }
         if (parsed.kind === 'resume_request') {
           assert.equal(Buffer.from(bytes).readBigUInt64LE(4), session);
           assert.deepEqual([...Buffer.from(bytes).subarray(12, 28)], request.upload_session_uuid);
+          if (successor && !rollback) {
+            assert.deepEqual(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint, prior);
+            assert.equal(parsed.nextCiphertextOffset, prior.next_ciphertext_offset);
+            assert.equal(parsed.checkpointRevision, prior.checkpoint_revision);
+            assert.deepEqual(parsed.prefixSha256, prior.prefix_sha256);
+            assert.equal(Buffer.from(bytes).readUInt16LE(92), width);
+            if (successor === 'missing-result') throw new Error('disconnected before 0x45');
+            const ack = Buffer.from(bytes); ack[0] = 0x45;
+            if (successor === 'stale-accept') ack.writeBigUInt64LE(17n, 4);
+            if (successor === 'wrong-size') ack.writeUInt16LE(16, 92);
+            if (successor === 'wrong-prefix') ack[60] ^= 1;
+            notify(ack);
+            if (successor === 'complete') streamManifest();
+            else streamWindow(216, ciphertext.length, 46, 1);
+            return;
+          }
           if (rollback) {
             const first = calls.filter(value => value === 'resume_request').length === 1;
             assert.equal(parsed.nextCiphertextOffset, first ? '216' : '108');
@@ -881,10 +931,25 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
         }
         if (parsed.kind === 'window_ack') {
           assert(saved.has('encrypted-upload-v2/canonical-transfer')); assert.equal(parsed.missingSequences.length, 0);
+          if (duplicate && parsed.checkpointRevision === 1) {
+            if (!originalAck) {
+              originalAck = Buffer.from(bytes);
+              if (duplicate === 'changed') lastEnd[32] ^= 1;
+              if (duplicate === 'stale') saved.get('encrypted-upload-v2/canonical-transfer').receiverCheckpoint.revision++;
+              if (duplicate === 'full') streamWindow(0, 320, 1, 1);
+              else notify(lastEnd);
+            } else {
+              assert.deepEqual(Buffer.from(bytes), originalAck);
+              if (duplicate === 'writeFailure') throw new Error('link lost during duplicate ACK');
+              streamWindow(320, ciphertext.length, 2, width + 1);
+            }
+            return;
+          }
           if (interrupt && !calls.includes('resume_request')) firstAck.resolve(); else streamManifest();
         }
       },
     } };
+  if (duplicate) ports.onBleWindowTimings = value => { report = value; };
   const proofs = [];
   if (native) {
     ports.files.metadata = async () => assert.fail('full metadata scan');
@@ -908,7 +973,18 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       };
     }
   }
-  const material = { async authorization() { return Uint8Array.from(vector('authorization-development')); },
+  const material = { async authorization() {
+      const bytes = vector('authorization-development');
+      // Simulated admission only. Firmware verifies signed replacement documents on real devices.
+      if (successor && successor !== 'not-replacement') bytes.writeUInt16LE(bytes.readUInt16LE(30) | 8, 30);
+      return Uint8Array.from(bytes);
+    },
+    async onDurableProgress(bytes, context) {
+      assert(!context.signal.aborted);
+      assert.equal(calls.at(-1), 'window_ack');
+      assert.equal(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint.next_ciphertext_offset, bytes);
+      durableProgress.push(bytes);
+    },
     async retainedAuthorizationExpired() { calls.push('expired-retained-authorization'); },
     uploadContext: { async challenge(_attempt, nonce) {
       assert.deepEqual(Buffer.from(nonce), Buffer.alloc(16, connectedGeneration));
@@ -920,7 +996,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     async confirmed() { calls.push('confirmed'); }, async cancel() { calls.push('cancel'); } };
   const executor = new BotaJsHostExecutor(core, ports);
   const makeHost = (generation, priorCheckpoint) => new JsEncryptedUploadV2Host({ core, ports, request, sink, journalKey: 'canonical-transfer', material,
-    priorCheckpoint,
+    priorCheckpoint, savedTransfer,
     isLinkRetired: () => connectedGeneration !== generation,
     peripheralId: 'physical', maximumWriteBytes: 244, gatt: (context, body) => executor.gatt(context, body),
     checkOwner(context) {
@@ -929,15 +1005,32 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     },
     onCleanupFailure: error => executor.markCleanupFailed(error),
   });
-  let prior;
-  if (rollback) {
+  let prior, savedTransfer;
+  if (rollback || successor) {
     const { device, recording, recording_generation, upload_session_uuid, owner_revision, transport_session_id, window_packets, data_payload_bytes } = request;
     prior = { device, recording, recording_generation, upload_session_uuid, owner_revision, transport_session_id, window_packets, data_payload_bytes,
       checkpoint_revision: 45, next_ciphertext_offset: '216', prefix_sha256: [...digest(ciphertext.subarray(0, 216))] };
-    saved.set('encrypted-upload-v2/canonical-transfer', { version: 1, scope, sinkRegistrationId: sink.id,
-      checkpoint: prior, receiverCheckpoint: { revision: 45, next_ciphertext_offset: '216',
-        prefix_sha256: prior.prefix_sha256, highest_contiguous_sequence: 16 } });
-    buffers.set(sink.id, Buffer.from(ciphertext.subarray(0, 216)));
+    if (successor) {
+      prior.upload_session_uuid = Array(16).fill(3);
+      prior.owner_revision = 2;
+      prior.transport_session_id = '17';
+      if (successor === 'complete') {
+        prior.next_ciphertext_offset = String(ciphertext.length);
+        prior.prefix_sha256 = [...digest(ciphertext)];
+      }
+    }
+    const journal = { version: 1, scope, sinkRegistrationId: sink.id,
+      checkpoint: prior, receiverCheckpoint: { revision: 45, next_ciphertext_offset: prior.next_ciphertext_offset,
+        prefix_sha256: prior.prefix_sha256, highest_contiguous_sequence: 16 } };
+    saved.set('encrypted-upload-v2/canonical-transfer', journal);
+    buffers.set(sink.id, Buffer.from(ciphertext.subarray(0, Number(prior.next_ciphertext_offset))));
+    if (successor) {
+      if (successor === 'bad-prefix') buffers.get(sink.id)[0] ^= 1;
+      savedTransfer = { transport: 'ble', journal, checkpoint: prior,
+        native: core.codec('nativeEncryptedUploadV2Checkpoint', { ...local, journal }) };
+      material.transfer = { transport: 'ble', published: false, blePrefixResume: true,
+        previousOwner: { sessionId: '03030303-0303-0303-0303-030303030303', ownerRevision: 2 } };
+    }
   }
   let host = makeHost(connectedGeneration, prior);
   executor.registerHandler('EncryptedUploadV2', (effect, context) => host.handle(effect, context));
@@ -947,7 +1040,18 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   const sync = id => executor.run({ TransferEncryptedRecording: { request } }, { operation: 'TransferRecording', operationId: id,
     capabilities: ['Ble', 'Persistence', 'Progress', 'HostMaterial', 'RecordingSink', 'NetworkTransfer'] });
   if (interrupt) await connect();
+  const retained = Buffer.from(buffers.get(sink.id));
   let operation = sync('canonical');
+  if (successor && !['resume', 'complete'].includes(successor)) {
+    await assert.rejects(operation);
+    assert.deepEqual(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint, prior);
+    assert.deepEqual(buffers.get(sink.id), retained);
+    assert.equal(calls.includes('resume_request'), !['not-replacement', 'device-rejected', 'bad-prefix'].includes(successor));
+    assert(!calls.some(value => ['start', 'durable-checkpoint', 'window_ack', 'confirm'].includes(value)));
+    assert.deepEqual(durableProgress, []);
+    await executor.destroy();
+    return;
+  }
   if (interrupt) {
     await firstAck.promise;
     connectedGeneration++;
@@ -976,6 +1080,16 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       await executor.destroy();
       return;
     }
+  }
+  if (['changed', 'stale', 'writeFailure'].includes(duplicate)) {
+    await assert.rejects(operation);
+    assert.equal(calls.filter(c => c === 'window_ack').length, duplicate === 'writeFailure' ? 2 : 1);
+    assert.equal(calls.filter(c => c === 'durable-checkpoint').length, 1);
+    assert.equal(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint.next_ciphertext_offset, '320');
+    assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, 320));
+    assert(!calls.includes('confirm'));
+    await executor.destroy();
+    return;
   }
   if (['short', 'malformed', 'wrong', 'corrupt'].includes(native)) {
     await assert.rejects(operation);
@@ -1016,18 +1130,29 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   if (native === 'rollback') assert.deepEqual(proofs, [
     ['inspect', 216, 216], ['inspect', 108, 216], ['inspect', 108, 108], ['append', 108, 330], ['inspect', 330, 330],
   ]);
-  const opening = interrupt || rollback ? 'resume_request' : 'start';
+  const opening = interrupt || rollback || successor ? 'resume_request' : 'start';
   const beforeOpening = calls.slice(0, calls.indexOf(opening));
   assert.deepEqual(beforeOpening.filter(call => call.startsWith('blob-result-')).slice(-3),
     ['blob-result-3', 'blob-result-4', 'blob-result-1']);
   assert.equal(calls.includes('expired-retained-authorization'), false);
   const resumedOpening = rollback === 'zero' ? 'start' : 'resume_request';
   const expected = [
+    ...(successor && !rollback ? ['resume_request', 'durable-checkpoint'] : []),
     ...(rollback ? ['resume_request', 'durable-checkpoint', resumedOpening] : []),
     ...(interrupt ? ['durable-checkpoint', 'window_ack', 'resume_request'] : []),
-    'durable-checkpoint', 'window_ack', 'reconcile-manifest', 'ciphertext-put', 'manifest-submit', 'finalize', 'receipt', 'confirm', 'confirmed',
+    ...(duplicate ? ['durable-checkpoint', 'window_ack', 'window_ack'] : []),
+    ...(successor === 'complete' ? [] : ['durable-checkpoint', 'window_ack']),
+    'reconcile-manifest', 'ciphertext-put', 'manifest-submit', 'finalize', 'receipt', 'confirm', 'confirmed',
   ];
   assert.deepEqual(calls.filter(value => expected.includes(value)), expected);
+  // Interrupted writes retire their GATT generation before the write callback.
+  // Neither these nor a duplicate ACK can renew a lease.
+  assert.deepEqual(durableProgress, successor === 'complete' ? [] : duplicate ? ['320', '330'] : ['330']);
+  if (successor) assert(!calls.includes('start'));
+  if (duplicate) {
+    assert.equal(report.replayedAcks, 1);
+    assert.deepEqual(report.rows.map(row => row[1]), [width, Math.ceil(10 / (320 / width))]);
+  }
   assert.equal(calls.includes('abort'), false);
   assert.equal(calls.includes('cancel'), Boolean(interrupt || rollback === 'interrupted'));
   assert.equal(listeners.size, 0);
@@ -1083,7 +1208,7 @@ test('LIST allows a bounded grace period only for Rust-admitted entries, without
     const result = f.reader.read(f.context, '42');
     void result.catch(() => {});
     await tick();
-    t.mock.timers.tick(1500);
+    t.mock.timers.tick(2500);
     await tick();
     if (mode === 'empty' || mode === 'silent') {
       assert.equal(f.listeners.size, 0);
@@ -1098,15 +1223,11 @@ test('LIST allows a bounded grace period only for Rust-admitted entries, without
         await assert.rejects(result, { code: 'operation_cancelled' });
       } else {
         if (mode === 'limit') entry();
-        t.mock.timers.tick(1000);
+        t.mock.timers.tick(499);
         await tick();
-        if (mode === 'limit') {
-          entry();
-          t.mock.timers.tick(499);
-          await tick();
-          assert.equal(f.listeners.size, 2);
-          t.mock.timers.tick(1);
-        }
+        assert.equal(f.listeners.size, 2);
+        if (mode === 'limit') entry();
+        t.mock.timers.tick(1);
         await assert.rejects(result, { code: 'operation_timeout' });
       }
     }
@@ -1115,7 +1236,7 @@ test('LIST allows a bounded grace period only for Rust-admitted entries, without
   }
 });
 
-test('LIST allows a slow first entry without an earlier notification and never resends the command', async t => {
+test('LIST accepts the 30 MB board’s late first entry and completes without resending', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = catalogFixture();
   let writes = 0;
@@ -1123,11 +1244,11 @@ test('LIST allows a slow first entry without an earlier notification and never r
   const result = f.reader.read(f.context, '42');
   void result.catch(() => {});
   await new Promise(resolve => setImmediate(resolve));
-  t.mock.timers.tick(1200);
+  t.mock.timers.tick(1650);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.listeners.size, 2);
   f.listeners.get('list')(Uint8Array.of(2));
-  t.mock.timers.tick(300);
+  t.mock.timers.tick(350);
   await new Promise(resolve => setImmediate(resolve));
   f.listeners.get('list')(Uint8Array.of(7));
   assert.equal(await result, f.catalog);
@@ -1152,4 +1273,240 @@ test('upload context waits on the native BLE clock while a transfer is leased', 
   assert.equal(waits, 1);
   await exchanger.close();
   await f.host.close();
+});
+
+test('binary ingress consumes DATA exactly once, preserves END and waits for durable ACK', async () => {
+  const f = protectedFixture({ blockSave: true });
+  const seen = [];
+  f.core.tryReceiveData = (id, frame) => {
+    assert.equal(id, 1);
+    seen.push(frame[0]);
+    return frame[0] === 1 ? 'None' : null;
+  };
+  const prepared = await f.host.handle({ PrepareSession: { material_id: 'material' } }, f.context);
+  await f.host.handle({ StartTransfer: { request: f.request, checkpoint: null,
+    authorization_sha256: prepared.EncryptedUploadV2.SessionPrepared.authorization_sha256 } }, f.context);
+  await f.saved.promise;
+  assert.deepEqual(seen, [1, 2]);
+  assert.equal(f.calls.some(c => c[0] === 'write' && c[2][0] === 42), false);
+  for (const codec of ['decodeEncryptedUploadV2Transfer', 'receiveEncryptedUploadV2Receiver']) {
+    const frames = f.calls.filter(c => c[0] === 'codec' && c[1] === codec).map(c => c[2].bytes[0]);
+    assert.deepEqual(frames, [2]);
+  }
+  f.saveRelease.resolve();
+  assert.deepEqual(await f.completed.promise, f.evidence);
+  await f.settled();
+  assert.equal(f.calls.filter(c => c[0] === 'write' && c[2][0] === 42).length, 1);
+  await f.host.close();
+});
+
+test('binary ingress never retries rejected DATA through JSON or acknowledges the window', async () => {
+  const f = protectedFixture();
+  let rejected;
+  f.core.tryReceiveData = (_id, frame) => {
+    assert.equal(frame[0], 1);
+    rejected = frame;
+    throw new Error('invalid DATA');
+  };
+  const prepared = await f.host.handle({ PrepareSession: { material_id: 'material' } }, f.context);
+  await f.host.handle({ StartTransfer: { request: f.request, checkpoint: null,
+    authorization_sha256: prepared.EncryptedUploadV2.SessionPrepared.authorization_sha256 } }, f.context);
+  assert.ok((await f.completed.promise).EncryptedUploadV2.Failed);
+  assert.ok(rejected.every(byte => byte === 0));
+  assert.equal(f.calls.some(c => c[0] === 'codec' &&
+    ['decodeEncryptedUploadV2Transfer', 'receiveEncryptedUploadV2Receiver'].includes(c[1])), false);
+  assert.equal(f.calls.some(c => c[0] === 'write' && c[2][0] === 42), false);
+  await f.host.close();
+});
+
+for (const corrupted of [false, true]) {
+  test('binary window commits exactly once and ' + (corrupted ? 'rejects stale readback' : 'waits for real readback before ACK'), async () => {
+    const f = protectedFixture({ blockSave: true });
+    const buf = Uint8Array.from(Buffer.from('abcd'));
+    const traces = [];
+    f.ports.onBleWindowTimings = (report) => { traces.push(report); throw Error('observer'); };
+    f.core.receiveWindow = (_id, frame) => {
+      assert.equal(frame[0], 2);
+      return { action: { AppendCiphertext: { request_id: '2', offset: '0' } }, ciphertext: buf };
+    };
+    const validations = [];
+    f.core.validateWindow = (request, effect) => {
+      assert.deepEqual(request, f.request);
+      validations.push(Object.keys(effect)[0]);
+      return structuredClone(Object.values(effect)[0].checkpoint);
+    };
+    let commits = 0;
+    f.ports.persistence.saveAndReadBack = async (key, journal) => {
+      commits++;
+      await f.ports.persistence.save(key, journal);
+      const actual = await f.ports.persistence.load(key);
+      return corrupted ? { ...actual, receiverCheckpoint: { ...actual.receiverCheckpoint, revision: 33 } } : actual;
+    };
+    const prepared = await f.host.handle({ PrepareSession: { material_id: 'material' } }, f.context);
+    await f.host.handle({ StartTransfer: { request: f.request, checkpoint: null,
+      authorization_sha256: prepared.EncryptedUploadV2.SessionPrepared.authorization_sha256 } }, f.context);
+    await f.saved.promise;
+    const acks = () => f.calls.filter(c => c[0] === 'write' && c[2][0] === 42).length;
+    assert.equal(acks(), 0);
+    const pending = f.settled();
+    f.saveRelease.resolve();
+    if (corrupted) {
+      await assert.rejects(pending, {code:'checkpoint_commit_mismatch'});
+      assert.equal(acks(), 0);
+    } else {
+      await pending;
+      assert.deepEqual(await f.completed.promise, f.evidence);
+      assert.equal(acks(), 1);
+      assert.equal(traces.length, 1);
+      const trace = traces[0];
+      assert.ok(trace.rows[0].every(Number.isFinite));
+      assert.equal(trace.rows[0].length, trace.columns.length);
+      assert.equal(trace.ciphertextBytes, 4);
+      for (const key of ['saveEffectEntered', 'storeRequested', 'storeResolved', 'ackEffectEntered']) {
+        assert.ok(trace.rows[0][trace.columns.indexOf(key)] >= 0);
+      }
+    }
+    assert.equal(commits, 1);
+    assert.deepEqual(validations, corrupted ? ['SaveCheckpoint'] : ['SaveCheckpoint', 'AcknowledgeWindow']);
+    assert.equal(f.calls.filter(c => c[1] === 'normalizeEncryptedUploadV2Checkpoint').length, 0);
+    assert.ok(buf.every(x => x === 0));
+    await f.host.close();
+  });
+}
+
+test('typed window validation agrees with Rust identity and normalization for save and ACK', () => {
+  const core = loadSource('core.ts').createGeneratedJsCore();
+  try {
+    const vectors = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/encrypted-upload-v2.json', import.meta.url), 'utf8'));
+    const capability = Buffer.from(vectors.cases.find(v => v.name === 'capability').inputHex, 'hex');
+    capability.writeUInt32LE(383, 4);
+    const request = { device: 'C8SU2XXWHI', recording: Array(16).fill(2), recording_generation: 9,
+      storage_format: 3, upload_session_uuid: Array(16).fill(3), owner_revision: 3,
+      transport_session_id: '18446744073709551111', material_id: 'material', sink_id: 'sink',
+      selection: { policy: 'V2Required', profile: 'EncryptedUploadV2' },
+      capabilities: core.codec('decodeEncryptedUploadV2Capabilities', { bytes: [...capability] }),
+      window_packets: 16, data_payload_bytes: 216, ciphertext_length: '330', ciphertext_sha256: Array(32).fill(6) };
+    const { device, recording, recording_generation, upload_session_uuid, owner_revision, transport_session_id,
+      window_packets, data_payload_bytes } = request;
+    const checkpoint = { device, recording, recording_generation, upload_session_uuid, owner_revision,
+      transport_session_id, window_packets, data_payload_bytes, checkpoint_revision: 1,
+      next_ciphertext_offset: '216', prefix_sha256: Array(32).fill(7) };
+    const normalized = core.codec('normalizeEncryptedUploadV2Checkpoint', { request, checkpoint });
+    assert.deepEqual(normalized, checkpoint);
+    for (const kind of ['SaveCheckpoint', 'AcknowledgeWindow']) {
+      const effect = { [kind]: { checkpoint } };
+      core.codec('validateEncryptedUploadV2HostIdentity', { request, effect });
+      assert.deepEqual(core.validateWindow(request, effect), normalized);
+      const numeric = { [kind]: { checkpoint: { ...checkpoint, next_ciphertext_offset: 216 } } };
+      core.codec('validateEncryptedUploadV2HostIdentity', { request, effect: numeric });
+      assert.deepEqual(core.validateWindow(request, numeric), normalized);
+      for (const patch of [{ device: 'C8SU2XXWHJ' }, { recording_generation: 10 }, { owner_revision: 4 },
+        { transport_session_id: '4' }, { prefix_sha256: [] }, { next_ciphertext_offset: '331' },
+        { next_ciphertext_offset: '0216' }, { next_ciphertext_offset: 9007199254740992 }, { window_packets: 8 }]) {
+        const wrong = { [kind]: { checkpoint: { ...checkpoint, ...patch } } };
+        assert.throws(() => core.codec('validateEncryptedUploadV2HostIdentity', { request, effect: wrong }), JSON.stringify(patch));
+        assert.throws(() => core.validateWindow(request, wrong), JSON.stringify(patch));
+      }
+    }
+    assert.throws(() => core.validateWindow(request, { PrepareSession: { material_id: 'material' } }));
+  } finally { core.dispose(); }
+});
+
+test('BLE recovery keeps original window and payload within the live link, independently of new-session policy', async () => {
+  const { bleResumeWriteBytes } = loadSource('transferCheckpoint.ts');
+  const core = loadSource('core.ts').createGeneratedJsCore();
+  try {
+    const vectors = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/encrypted-upload-v2.json', import.meta.url), 'utf8'));
+    const capability = Buffer.from(vectors.cases.find(v => v.name === 'capability').inputHex, 'hex');
+    capability.writeUInt32LE(383, 4);
+    capability.writeUInt16LE(481, 12);
+    const decision = { profile: 'encrypted_upload_v2', uploadSessionId: '11111111-1111-1111-1111-111111111111',
+      ownerRevision: 3, securityPolicy: 'v2_preferred', materialRegistrationId: 'material' };
+    const recording = { uuid: '22222222-2222-2222-2222-222222222222', generation: 9, ciphertextLength: '5000000',
+      ciphertextSha256: '33'.repeat(32) };
+    for (const [old, limit, cap, missing, mtu, fresh, expected] of [
+      [0,64,64,64,512,null,64], [0,64,64,16,512,null,16], [0,16,64,64,512,null,16],
+      [16,64,64,64,512,null,16], [64,16,64,64,512,null,64], [64,16,64,64,247,512,64],
+      [16,64,64,64,23,517,16], [64,64,16,64,512,null,'BOTA_UPLOAD_BLE_RESUME_CAPABILITY'],
+      [64,64,64,16,512,null,'BOTA_UPLOAD_BLE_RESUME_CAPABILITY'],
+      [64,64,64,64,247,247,'BOTA_UPLOAD_BLE_RESUME_MTU'], [64,64,64,64,247,518,'invalid_mtu'],
+    ]) {
+      capability.writeUInt16LE(cap,14);
+      capability.writeUInt16LE(missing,20);
+      const meta = core.codec('nativeEncryptedUploadV2Capability', { bytes: [...capability] });
+      const checkpoint = old ? Object.freeze({ version: 1, uploadSessionId: decision.uploadSessionId, ownerRevision: 3,
+        revision: 2, nextCiphertextOffset: String(2 * old * 481), prefixSha256: '77'.repeat(32), highestContiguousSequence: 2*old,
+        transportSessionId: '55', sinkRegistrationId: 'saved', windowPackets: old, dataPayloadBytes: 481 }) : null;
+      let probes = 0;
+      const capacity = bleResumeWriteBytes(checkpoint, meta, decision, mtu, async () => { probes++; return fresh; });
+      if (typeof expected === 'string') await assert.rejects(capacity, { code: expected });
+      else {
+        const plan = core.codec('planEncryptedUploadV2Request', { serialNumber: 'C8SU2XXWHI', recording,
+          capabilityBytes: [...capability], decision, transportSessionId: '65', sinkId: 'fresh',
+          maximumWriteBytes: await capacity, bleWindowLimit: limit, checkpoint });
+        assert.equal(plan.window_packets, expected);
+        assert.equal(plan.transport_session_id, old ? '55' : '65');
+        assert.equal(plan.data_payload_bytes, 481);
+      }
+      assert.equal(probes, Number(fresh !== null));
+    }
+    const old = { uploadSessionId: decision.uploadSessionId, ownerRevision: 3, windowPackets: 64, dataPayloadBytes: 481 };
+    const cap = { maximumWindowPackets: 64, maximumMissingSequences: 64, maximumDataPayloadBytes: 481 };
+    await assert.rejects(bleResumeWriteBytes(old, cap, decision, 247), { code: 'BOTA_UPLOAD_BLE_RESUME_MTU' });
+    await assert.rejects(bleResumeWriteBytes(old, cap, decision, 247, async () => { throw new Error('disconnected'); }), /disconnected/);
+    assert.equal(await bleResumeWriteBytes(old, cap, { ...decision, ownerRevision: 4 }, 247, assert.fail), 244);
+    await assert.rejects(bleResumeWriteBytes({ ...old, dataPayloadBytes: 216 }, cap, decision, 247), { code: 'BOTA_UPLOAD_BLE_RESUME_MTU' });
+    await assert.rejects(bleResumeWriteBytes(old, { ...cap, maximumDataPayloadBytes: 216 }, decision, 512), { code: 'BOTA_UPLOAD_BLE_RESUME_CAPABILITY' });
+  } finally { core.dispose(); }
+});
+
+test('BLE successor planning requires the authenticated parent and a fresh transport with live capacity', async () => {
+  const { planBleCheckpoint, bleResumeWriteBytes } = loadSource('transferCheckpoint.ts');
+  const { createGeneratedJsCore } = loadSource('core.ts');
+  const core = createGeneratedJsCore();
+  try {
+    const decision = { profile: 'encrypted_upload_v2', uploadSessionId: '44444444-4444-4444-4444-444444444444',
+      ownerRevision: 4, securityPolicy: 'v2_preferred', materialRegistrationId: 'material' };
+    const parent = { sessionId: '33333333-3333-3333-3333-333333333333', ownerRevision: 3 };
+    const owner = { transport: 'ble', published: false, blePrefixResume: true, previousOwner: parent };
+    const checkpoint = Object.freeze({ version: 1, uploadSessionId: parent.sessionId, ownerRevision: parent.ownerRevision,
+      revision: 2, nextCiphertextOffset: '61568', prefixSha256: '77'.repeat(32), highestContiguousSequence: 128,
+      transportSessionId: '42', sinkRegistrationId: 'saved', windowPackets: 64, dataPayloadBytes: 481 });
+    for (const ignored of [undefined, { ...owner, blePrefixResume: false }, { ...owner, published: true },
+      { ...owner, transport: 'local_wifi' }]) {
+      assert.equal(planBleCheckpoint(checkpoint, ignored, decision, '43'), checkpoint);
+    }
+    for (const [prior, next, transport] of [
+      [undefined, decision, '43'], [{ ...parent, ownerRevision: 1 }, decision, '43'],
+      [{ ...parent, sessionId: decision.uploadSessionId }, decision, '43'],
+      [parent, { ...decision, uploadSessionId: parent.sessionId }, '43'],
+      [parent, { ...decision, ownerRevision: 1 }, '43'], [parent, decision, '42'],
+    ]) {
+      assert.throws(() => planBleCheckpoint(checkpoint, { ...owner, previousOwner: prior }, next, transport),
+        { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    }
+    const candidate = planBleCheckpoint(checkpoint, owner, decision, '43');
+    const vectors = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/encrypted-upload-v2.json', import.meta.url), 'utf8'));
+    const capability = Buffer.from(vectors.cases.find(v => v.name === 'capability').inputHex, 'hex');
+    capability.writeUInt32LE(895, 4);
+    capability.writeUInt16LE(481, 12);
+    capability.writeUInt16LE(64, 14);
+    capability.writeUInt16LE(64, 20);
+    const meta = core.codec('nativeEncryptedUploadV2Capability', { bytes: [...capability] });
+    await assert.rejects(bleResumeWriteBytes(candidate, meta, decision, 247), { code: 'BOTA_UPLOAD_BLE_RESUME_MTU' });
+    await assert.rejects(bleResumeWriteBytes(candidate, { ...meta, maximumMissingSequences: 16 }, decision, 512),
+      { code: 'BOTA_UPLOAD_BLE_RESUME_CAPABILITY' });
+    const plan = core.codec('planEncryptedUploadV2Request', { serialNumber: 'C8SU2XXWHI',
+      recording: { uuid: '22222222-2222-2222-2222-222222222222', generation: 9, ciphertextLength: '5000000',
+        ciphertextSha256: '33'.repeat(32) },
+      capabilityBytes: [...capability], decision, transportSessionId: '43', sinkId: 'saved',
+      maximumWriteBytes: await bleResumeWriteBytes(candidate, meta, decision, 247, async () => 512),
+      bleWindowLimit: 16, checkpoint: candidate });
+    assert.equal(plan.owner_revision, 4);
+    assert.equal(plan.transport_session_id, '43');
+    assert.equal(plan.window_packets, 64);
+    assert.equal(plan.data_payload_bytes, 481);
+    assert.equal(checkpoint.ownerRevision, 3);
+    assert.equal(checkpoint.transportSessionId, '42');
+  } finally { core.dispose(); }
 });

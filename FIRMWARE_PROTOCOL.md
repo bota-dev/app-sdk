@@ -580,6 +580,34 @@ See the [wire layout](docs/superpowers/specs/2026-09-03-encrypted-upload-v2-prot
 and the [Android](docs/parity/android-lost-ack-recovery.md) and
 [Apple](docs/parity/apple-lost-ack-recovery.md) recovery rules.
 
+### Managed BLE successor checkpoint admission (integration opt-in)
+
+Both the integration build and the authenticated managed relay must opt in.
+Use a paired firmware build. No existing capability or reserved bits change.
+Legacy devices retain their existing START behavior. During a same-owner
+cloud renewal, keep the accepted grant, transport and window state unchanged.
+The device always enforces the signed lifetime. A cloud lease response is
+never a signed device authorization.
+
+After admitting a signed REPLACEMENT (flag 0x0008) for the same capture, the
+device can receive 0x22 for the successor UUID on a fresh transport. Admit
+this only for a strictly newer authorized owner and an exact predecessor
+checkpoint bound to the same tenant, device, binding, configuration, recording
+UUID and generation, ciphertext size and digest. Recheck the durable prefix
+and original window and payload parameters. Fence old writers, commit the
+migration atomically, then acknowledge with 0x45 for the new transport. An
+exact retry after a lost reply may use a fresh transport. Preserve the prior
+durable evidence on failed admission. Reject unrelated owners, old frames,
+corrupt journals, parameter drift and unverified prefixes. Never silently
+discard evidence or claim an empty checkpoint to force a restart.
+
+For an authenticated matching predecessor with an older durable prefix use
+the 0x46 reconciliation rules above. New DATA begins at the accepted offset
+with sequence one. Retain the accepted revision until the next clean window
+commits. At exact EOF regenerate the successor-bound manifest and EOF with
+final sequence zero. Generate fresh completion evidence. A previous receipt
+or a completed HTTP request never permits deletion under the new owner.
+
 ## Ordinary direct WS encryption
 
 This is an unreleased device-to-cloud firmware contract. It does not add an App

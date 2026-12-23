@@ -252,6 +252,30 @@ struct ReceiverEvent {
 }
 
 impl CodecState {
+    /// Keep opcode recognition and all state transitions in the shared core.
+    /// A non-DATA packet must leave the receiver untouched for the metadata path.
+    pub(crate) fn try_receive_data(
+        &mut self,
+        receiver_id: u32,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, DeviceSdkError> {
+        if bytes.first() != Some(&wire::ENCRYPTED_UPLOAD_V2_DATA) {
+            return Ok(b"null".to_vec());
+        }
+        output(&receiver(&mut self.receivers, receiver_id)?.receive(bytes)?)
+    }
+
+    pub(crate) fn receive_window(
+        &mut self,
+        receiver_id: u32,
+        bytes: &[u8],
+    ) -> Result<EncryptedUploadV2ReceiverAction, DeviceSdkError> {
+        if bytes.first() != Some(&wire::ENCRYPTED_UPLOAD_V2_WINDOW_END) {
+            return Err(invalid("expected a WINDOW_END frame"));
+        }
+        receiver(&mut self.receivers, receiver_id)?.receive(bytes)
+    }
+
     #[inline(never)]
     pub(crate) fn execute(&mut self, name: &str, value: Value) -> Result<Vec<u8>, DeviceSdkError> {
         if name == "logArchive" {
@@ -981,7 +1005,7 @@ impl CodecState {
                 output(&())
             }
             "validateEncryptedUploadV2HostIdentity" => {
-                crate::v2::validate_identity(input(value)?)?;
+                crate::v2::validate_identity(&input(value)?)?;
                 output(&())
             }
             "decodeEncryptedUploadV2Catalog" => {

@@ -8,6 +8,8 @@ Unpublished source fixes against `react-native-sdk` revision
 - [Diagnostics](native-diagnostics.md): explicit read/ACK on Apple, Android and
   RN, backed by a [bounded Rust codec](diagnostics-codec.md). Reading never
   acknowledges events. Malformed RN decoder detail resets its assembly state.
+- [React Native BLE DATA ingress](ble-data-ingress.md) covers single dispatch,
+  window verification and durable ACK ordering.
 - [Upload recovery](upload-recovery.md): native-owned files, durable non-secret
   metadata, fresh exact-scope credentials, completion-gated deletion, and
   cancellation/restart ownership. Journal replacement and file deletion both

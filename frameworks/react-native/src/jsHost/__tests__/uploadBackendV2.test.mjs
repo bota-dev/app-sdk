@@ -1227,3 +1227,116 @@ test('marked BLE retry cannot wait forever for a local batch missing after manif
     assert.equal(f.materials.size, 0);
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+
+test('Dashboard keeps legacy grants unless both the app and server opt in', async () => {
+  for (const [config, server] of [[{}, true], [{ blePrefixResume: true }, true], [{ relayLease: true }, false]]) {
+    const f = fixture((url, req) => {
+      assert.ok(url.endsWith(preparePath));
+      assert.equal(req.headers['X-Bota-Upload-Lease'], config.relayLease ? '1' : undefined);
+      return response(url, 200, prepared(server ? { lease_supported: true } : {}));
+    }, config);
+    try {
+      f.nonceState.value = '07'.repeat(16);
+      f.options.fetch.supportsFileRange = true;
+      await f.backend.prepare(requestFor('legacy'));
+      assert.equal(f.backend.remainingRelayMs('legacy'), undefined);
+      assert.equal(f.materials.get('legacy').onDurableProgress, undefined);
+      assert.equal(f.materials.get('legacy').transfer.blePrefixResume, undefined);
+    } finally { await f.backend.dispose(); f.core.dispose(); }
+  }
+});
+
+test('Dashboard renewable relay uses the original owner, observes durable offset and renews before expiry', async () => {
+  let clock = 1704067200000;
+  let count = 0;
+  const expires = clock + 900000;
+  const f = fixture((url, req) => {
+    assert.equal(req.headers['X-Bota-Upload-Lease'], '1');
+    if (url.endsWith(preparePath)) return response(url, 200, prepared({ lease_supported: true, expires_at: new Date(expires).toISOString() }));
+    assert.ok(url.endsWith(SESSION + '/lease'));
+    count++;
+    assert.deepEqual(JSON.parse(req.body), { owner_revision: 2, phase: 'device', completed_bytes: 500 });
+    return response(url, 200, { session_id: SESSION, owner_revision: 2, expires_at: new Date(clock + 900000).toISOString() });
+  }, { relayLease: true, now: () => clock });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    await f.backend.prepare(requestFor('relay'));
+    const material = f.materials.get('relay');
+    await material.onDurableProgress('250', f.context('relay'));
+    assert.equal(count, 0);
+    clock += 730000;
+    await material.onDurableProgress('500', f.context('relay'));
+    await material.onDurableProgress('500', f.context('relay'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(count, 1);
+    assert.ok(f.backend.remainingRelayMs('relay') > 890000);
+    assert.equal(owner(f).entry.sessionId, SESSION);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('Dashboard file range starts at the cloud offset and replays only the lost final acknowledgement', async () => {
+  const size = 2097169;
+  const digest = hex(Buffer.alloc(size, 7));
+  const capture = dashboardInput('range');
+  Object.assign(capture.recording, { ciphertextLength: String(size), ciphertextSha256: digest, plaintextLength: String(size - 292) });
+  const proof = { ...evidence, ciphertext_length: String(size), ciphertext_sha256: Array.from(Buffer.from(digest, 'hex')) };
+  const sent = [];
+  const f = fixture((url, req) => {
+    if (url.endsWith(preparePath)) return response(url, 200, prepared({ lease_supported: true, ciphertext_length: size, ciphertext_sha256: digest }));
+    if (url.endsWith('/manifest')) return response(url, 409, { error: { code: 'encrypted_upload_v2_staging_missing' } });
+    assert.ok(url.endsWith(SESSION + '/parts'));
+    assert.equal(req.headers['X-Bota-Owner-Revision'], '2');
+    const ack = { upload_id: SESSION, writer_epoch: 1, complete: false };
+    if (req.method === 'GET') return response(url, 200, { ...ack, current_offset: 1048576 });
+    assert.equal(req.headers['Content-Type'], 'application/octet-stream');
+    assert.equal(req.headers['X-Bota-Upload-Offset'], req.fileRange.offset);
+    assert.equal(req.body, undefined);
+    assert.equal(req.fileRange.handle, f.sink);
+    sent.push([req.fileRange.offset, req.fileRange.length]);
+    if (sent.length === 2) throw new TypeError('Lost response');
+    const end = Number(req.fileRange.offset) + req.fileRange.length;
+    return response(url, 200, { ...ack, current_offset: end, complete: end === size, result: end === size ? 'staged' : 'accepted' });
+  }, { relayLease: true, files: { async metadata() { return { durableUnits: String(size) }; },
+    async inspectPrefix() { return { durableUnits: String(size), sha256: digest }; } } });
+  try {
+    f.options.fetch.supportsFileRange = true;
+    f.nonceState.value = '07'.repeat(16);
+    await f.backend.prepare(JSON.stringify(capture));
+    const material = f.materials.get('range');
+    assert.equal(await material.reconcileStaging(manifest, proof, f.context('range')), true);
+    await material.stageCiphertext(f.sink, proof, f.context('range'));
+    assert.deepEqual(sent, [['1048576', 1048576], ['2097152', 17], ['2097152', 17]]);
+    assert.equal(f.uploads.length, 0);
+    await assert.rejects(f.backend.complete('range'), { code: 'BOTA_UPLOAD_STATE' });
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('opted-in BLE owner recovery retains exact authorized predecessor through process restart', async () => {
+  const prior = prepared({ state: 'expired' });
+  const child = prepared({ session_id: SUCCESSOR, owner_revision: 3, lease_supported: true });
+  let replaced = false;
+  const f = fixture((url, req) => {
+    assert.equal(req.headers['X-Bota-Upload-Lease'], '1');
+    if (url.endsWith(preparePath)) return response(url, 200, replaced ? child : prior);
+    if (url.endsWith(SESSION + '/recover')) {
+      assert.equal(JSON.parse(req.body).owner_revision, 2);
+      replaced = true;
+      return response(url, 200, child);
+    }
+    if (url.endsWith(SUCCESSOR)) return response(url, 200, child);
+    throw new Error('Unrelated request');
+  }, { relayLease: true, blePrefixResume: true });
+  try {
+    f.nonceState.value = '07'.repeat(16);
+    for (const id of ['recover-grant', 'reopen-grant']) {
+      const selection = JSON.parse(await f.backend.prepare(requestFor(id)));
+      assert.equal(selection.uploadSessionId, SUCCESSOR);
+      assert.deepEqual(f.materials.get(id).transfer, { transport: 'ble', published: false, blePrefixResume: true,
+        previousOwner: { sessionId: SESSION, ownerRevision: 2 } });
+      await f.backend.cancel(id);
+      await f.backend.dispose();
+      f.backend = createJsEncryptedUploadV2Backend(f.options);
+    }
+    assert.equal(f.calls.filter(row => row.url.endsWith('/recover')).length, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});

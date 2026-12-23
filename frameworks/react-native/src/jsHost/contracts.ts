@@ -38,6 +38,12 @@ export interface RawJsCoreFactory {
   createEngine(): RawJsCoreEngine;
   /** Calls the generated shared Rust codec; handwritten hosts do not encode wire packets. */
   codec(name: string, input: JsValue): JsValue;
+  /** Validate this exact save/ack effect in Rust. Returns its normalized checkpoint. */
+  validateWindow?(request: JsValue, effect: JsValue): JsValue;
+  /** Owned binary payload exists only for AppendCiphertext. Never retry a consumed END. */
+  receiveWindow?(receiverId: number, frame: Uint8Array): { action: JsValue; ciphertext?: Uint8Array };
+  /** Null means the frame was not consumed. Any rejection is terminal. */
+  tryReceiveData?(receiverId: number, frame: Uint8Array): JsValue;
 }
 
 export interface JsHostContext {
@@ -114,6 +120,9 @@ export interface JsPersistencePort {
   /** Non-secret identity containing account/project/user/environment scope. */
   readonly namespace: string;
   load(key: string, context: JsHostContext): Promise<JsValue | null>;
+  /** Must return the committed value read from disk, never the supplied object. */
+  saveAndReadBack?(key: string, value: JsValue, context: JsHostContext,
+    observeCommit?: (durationsMs: readonly number[]) => void): Promise<JsValue>;
   /** Resolve only after the complete replacement is durable and readable. */
   save(key: string, value: JsValue, context: JsHostContext): Promise<void>;
   remove(key: string, context: JsHostContext): Promise<void>;
@@ -198,6 +207,10 @@ export interface BotaJsHostPorts {
   readonly ble: JsBlePort;
   readonly persistence: JsPersistencePort;
   readonly randomBytes: (length: number) => Uint8Array | Promise<Uint8Array>;
+  /** BLE only. Limits new requests, never changes the window of a durable resume. */
+  readonly bleWindowLimit?: 16 | 32 | 64;
+  /** Optional bounded, numeric SDK timings. No GATT values or recording identifiers. */
+  readonly onBleWindowTimings?: (report: BleWindowReport) => void | Promise<void>;
   readonly files?: JsFilePort;
   readonly network?: JsNetworkPort;
   readonly localWifi?: JsLocalWifiPort;
@@ -205,6 +218,21 @@ export interface BotaJsHostPorts {
   readonly lifecycle?: JsLifecyclePort;
   /** Optional bounded firmware evidence. Observer failures never affect the workflow. */
   readonly onFirmwareDiagnostic?: (event: Readonly<JsFirmwareDiagnostic>) => void | Promise<void>;
+}
+
+export interface BleWindowReport {
+  readonly replayedAcks?: number;
+  readonly startedAtMs: number;
+  readonly finishedAtMs: number;
+  readonly ciphertextBytes: number;
+  readonly resumeOffset: number;
+  readonly partialRow?: readonly number[];
+  readonly windowPackets: number;
+  readonly payloadBytes: number;
+  readonly reachedEof: boolean;
+  readonly omitted: number;
+  readonly columns: readonly string[];
+  readonly rows: readonly (readonly number[])[];
 }
 
 export interface JsWorkflowOptions {

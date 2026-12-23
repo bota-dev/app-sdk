@@ -8,8 +8,8 @@ import { JsLocalWifiTransfer } from './localWifi';
 import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 
 export interface JsEncryptedUploadV2Options {
-  readonly core: Pick<RawJsCoreFactory, 'codec'>;
-  readonly ports: Pick<BotaJsHostPorts, 'persistence' | 'files'> & Partial<Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'localWifi' | 'lifecycle'>>;
+  readonly core: Pick<RawJsCoreFactory, 'codec' | 'tryReceiveData' | 'receiveWindow' | 'validateWindow'>;
+  readonly ports: Pick<BotaJsHostPorts, 'persistence' | 'files'> & Partial<Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'localWifi' | 'lifecycle' | 'onBleWindowTimings'>>;
   /** Validated, non-secret Rust EncryptedUploadV2BatchRequest metadata. */
   readonly request: JsValue;
   /** Stable scoped registration key; reconnects use the same key. */
@@ -41,6 +41,8 @@ export interface JsEncryptedUploadV2MarkerDocument {
 /** App-scoped HTTP/material registrations. These callbacks do not verify signatures or decrypt. */
 export interface JsEncryptedUploadV2Material {
   readonly transfer?: TransferOwner;
+  /** A durable prefix, after a successful clean ACK write on BLE. */
+  onDurableProgress?(bytes: string, context: JsHostContext): Promise<void>;
   authorization(context: JsHostContext): Promise<Uint8Array>;
   /** A correlated device RESULT expired the exact retained authorization on the current link. */
   retainedAuthorizationExpired?(context: JsHostContext): Promise<void>;
@@ -460,6 +462,74 @@ interface CheckpointJournal {
   readonly sinkRegistrationId?: string;
 }
 
+/** Monotonic SDK timestamps in milliseconds relative to this attempt. Never retains a frame. */
+const windowColumns = ['win','blocks','firstSdk','lastSdk','endSdk','endStarted','endDecoded','receiverReturned',
+  'prefixProved','saveStarted','readbackVerified','ackStarted','writeRequested','writeResolved','repair',
+  'saveEffectEntered','storeRequested','storeResolved','ackEffectEntered',
+  'nativePrepareMs','nativeFileMs','nativeRenameSyncMs','nativeReadbackMs'] as const;
+
+class WindowTrace {
+  private readonly startedAtMs = Date.now();
+  private readonly origin: number;
+  constructor(private readonly clock: { now(): number }, private readonly resumeOffset: number) { this.origin = clock.now(); }
+  private readonly arrivals = new WeakMap<Uint8Array, number>();
+  private readonly rows: number[][] = [];
+  private omitted = 0;
+  private replayedAcks = 0;
+  private confirmedSequence = 0;
+  replayed() { this.replayedAcks++; }
+  private current: number[] = [];
+  private emitted = false;
+  private time() { return Math.round((this.clock.now() - this.origin) * 100) / 100; }
+  enqueue(frame: Uint8Array) { this.arrivals.set(frame, this.time()); }
+  data(frame: Uint8Array) {
+    // The receiver has already validated this DATA. Exclude exact duplicates of
+    // committed packets from the next window's arrival times and packet count.
+    if (this.confirmedSequence && frame.length >= 16 &&
+      new DataView(frame.buffer, frame.byteOffset, frame.length).getUint32(12, true) <= this.confirmedSequence) return;
+    const at = this.arrivals.get(frame) ?? this.time();
+    this.current[1] = (this.current[1] ?? 0) + 1;
+    this.current[2] ??= at;
+    this.current[3] = at;
+  }
+  end(frame: Uint8Array, started: number, index: JsValue | undefined) {
+    this.current[0] = typeof index === 'number' ? index : -1;
+    this.current[4] = this.arrivals.get(frame) ?? this.time();
+    this.current[5] = started;
+    this.mark(6);
+  }
+  now() { return this.time(); }
+  mark(i: number) { this.current[i] = this.time(); }
+  commit(times: readonly number[]) {
+    if (times.length === 4 && times.every(ms => Number.isFinite(ms) && ms >= 0)) {
+      times.forEach((ms, i) => { this.current[19 + i] = Math.round(ms * 100) / 100; });
+    }
+  }
+  private snapshot() { return windowColumns.map((_, index) => this.current[index] ?? -1); }
+  finish(repair: boolean, sequence?: JsValue) {
+    if (!repair && typeof sequence === 'number') this.confirmedSequence = sequence;
+    this.mark(13);
+    this.current[14] = Number(repair);
+    if (this.rows.length < 2048) this.rows.push(this.snapshot());
+    else this.omitted++;
+    this.current = [];
+  }
+  publish(options: JsEncryptedUploadV2Options, reachedEof: boolean) {
+    if (this.emitted) return;
+    this.emitted = true;
+    try {
+      const request = object(options.request);
+      void Promise.resolve(options.ports.onBleWindowTimings?.({
+        windowPackets: Number(request.window_packets), payloadBytes: Number(request.data_payload_bytes),
+        startedAtMs: this.startedAtMs, finishedAtMs: Date.now(),
+        ciphertextBytes: Number(request.ciphertext_length), resumeOffset: this.resumeOffset,
+        reachedEof, omitted: this.omitted, replayedAcks: this.replayedAcks, rows: this.rows, columns: windowColumns,
+        ...(!reachedEof && this.current.length ? { partialRow: this.snapshot() } : {}),
+      })).catch(() => undefined);
+    } catch { /* Telemetry must never alter transfer or recovery. */ }
+  }
+}
+
 /** Non-secret durable host mechanics for the shared encrypted-v2 coordinator. */
 export class JsEncryptedUploadV2Host {
   readonly handle: JsEffectHandler;
@@ -478,6 +548,7 @@ export class JsEncryptedUploadV2Host {
   private subscriptionGeneration = 0;
   private queue: Uint8Array[] = [];
   private queuedBytes = 0;
+  private trace?: WindowTrace;
   private queueWake = deferred<void>();
   private queueFailure: unknown;
   private queueFailed = false;
@@ -488,6 +559,8 @@ export class JsEncryptedUploadV2Host {
   private pendingCheckpoint: { requestId: string; native: JsValue; core: JsValue } | null = null;
   private reconciledCheckpoint: { native: JsValue; core: JsValue } | null = null;
   private savedCheckpoint: JsValue | null = null;
+  private verifiedJournal: JsValue | null = null;
+  private lastAck: { boundary: JsValue; frame: Uint8Array } | null = null;
   private loadedReceiverCheckpoint: JsValue | null = null;
   private pendingRepair: { frame: Uint8Array; missing: JsValue } | null = null;
   private boundary: JsValue | null = null;
@@ -503,8 +576,9 @@ export class JsEncryptedUploadV2Host {
   private transferAttempted = false;
   private confirmationAttempted = false;
   private confirmed = false;
-  // A different owner cannot reuse a peer-acknowledged BLE revision. Keep
-  // its file and journal until the device accepts the new signed START.
+  // An opted-in successor proposes the prior prefix only after proving its
+  // lineage. All other replacements still wait for an accepted fresh START.
+  private migration: { prior: JsValue; candidate: JsValue } | null = null;
   private restartAfterOpen = false;
   private poison: unknown;
   private poisoned = false;
@@ -544,7 +618,27 @@ export class JsEncryptedUploadV2Host {
       if (canonical(options.priorCheckpoint ?? null) !== canonical(saved.checkpoint)) {
         throw new BotaJsHostError('checkpoint_scope_mismatch', 'TransferRecording');
       }
-      this.restartAfterOpen = true;
+      const owner = options.material?.transfer;
+      const previous = saved.checkpoint;
+      if (owner?.transport === 'ble' && !owner.published && owner.blePrefixResume === true
+          && previous.next_ciphertext_offset !== '0') {
+        const proof = object(handoffProof(owner, this.request));
+        const target = object(this.request);
+        const candidate = { ...previous, upload_session_uuid: target.upload_session_uuid!,
+          owner_revision: target.owner_revision!, transport_session_id: target.transport_session_id! };
+        const receiver = saved.journal.receiverCheckpoint;
+        if (!receiver || !sameJson(this.checkJournal(saved.journal)!, previous)
+            || !sameJson(proof.previous_upload_session_uuid!, previous.upload_session_uuid!)
+            || proof.previous_owner_revision !== previous.owner_revision
+            || number(candidate.owner_revision) <= number(previous.owner_revision)
+            || candidate.transport_session_id === previous.transport_session_id
+            || sameJson(candidate.upload_session_uuid, previous.upload_session_uuid!)
+            || !sameJson(candidate, this.coreCheckpoint(receiver))
+            || !sameJson(candidate, this.normalize(candidate))) {
+          throw new BotaJsHostError('BOTA_UPLOAD_IDENTITY_CONFLICT', 'TransferRecording');
+        }
+        this.migration = { prior: clone(saved.journal), candidate: clone(candidate) };
+      } else this.restartAfterOpen = true;
     }
     this.handle = (effect, context) => {
       const pending = this.tail.catch(() => undefined).then(() => this.execute(effect, context));
@@ -563,6 +657,7 @@ export class JsEncryptedUploadV2Host {
     this.boundaryGate?.resolve();
     this.closePromise = this.tail.catch(() => undefined).then(async () => {
       await this.pumpPromise?.catch(() => undefined);
+      this.trace?.publish(this.options, false);
       await this.exchange?.close();
       await this.cleanupTransfer(this.startContext);
       this.receipt?.bytes.fill(0);
@@ -580,16 +675,43 @@ export class JsEncryptedUploadV2Host {
     this.claim(context);
     const [kind, payload] = tagged(effect);
     this.requireOwner(context, kind === 'AbortV2' && !this.localWifi);
-    // Bota identities and checkpoint bounds remain validated in shared Rust.
-    this.options.core.codec('validateEncryptedUploadV2HostIdentity', { request: this.request, effect });
+    // Each effect retains its own owner and Rust identity checks. A validated
+    // checkpoint belongs to exactly this invocation, never to another window.
+    let validated: JsValue | undefined;
+    if (this.pendingCheckpoint && (kind === 'SaveCheckpoint' || kind === 'AcknowledgeWindow')) {
+      this.trace?.mark(kind === 'SaveCheckpoint' ? 15 : 18);
+      if (this.options.material && this.options.core.validateWindow) {
+        validated = this.options.core.validateWindow(this.request, effect);
+        if (!validated || !sameJson(validated, object(payload).checkpoint!)) {
+          throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+        }
+      }
+    }
+    if (validated === undefined) {
+      this.options.core.codec('validateEncryptedUploadV2HostIdentity', { request: this.request, effect });
+    }
     switch (kind) {
       case 'LoadCheckpoint': {
         if (this.restartAfterOpen) return event('CheckpointLoaded', null);
         const journal = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
+        if (this.migration) {
+          const { prior, candidate } = this.migration;
+          if (!sameJson(journal, prior)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+          this.loadedReceiverCheckpoint = object(prior).receiverCheckpoint!;
+          const point = object(candidate);
+          const offset = decimal(point.next_ciphertext_offset);
+          const proof = await this.inspectFile(this.options.sink, offset, false, context, false);
+          if (!sameJson(proof.sha256, point.prefix_sha256!) || (offset === object(this.request).ciphertext_length
+              && !sameJson(proof.sha256, object(this.request).ciphertext_sha256!))) {
+            throw new BotaJsHostError('integrity_failed', context.operation);
+          }
+          return event('CheckpointLoaded', clone(candidate));
+        }
         this.loadedReceiverCheckpoint = journal === null ? null : object(journal).receiverCheckpoint ?? null;
         return event('CheckpointLoaded', this.readCheckpoint(journal));
       }
       case 'DeleteCheckpoint':
+        if (this.migration) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
         if (this.localWifi) await this.localWifi.removeCheckpoint(context);
         else await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
         // This effect also runs on rejected checkpoints. Only a completed handoff
@@ -603,6 +725,14 @@ export class JsEncryptedUploadV2Host {
         return null;
       case 'TruncateSink': {
         const fields = object(payload);
+        if (this.migration) {
+          if (decimal(fields.next_ciphertext_offset) !== object(this.migration.candidate).next_ciphertext_offset) {
+            throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+          }
+          // Preserve the old file until the new owner is admitted and its
+          // prefix accepted. The receiver then inspects and trims excess bytes.
+          return event('SinkTruncated');
+        }
         if (this.restartAfterOpen) {
           // This attempt has an empty logical sink. No receiver may read it
           // or acknowledge data until the physical reset commits below.
@@ -615,25 +745,18 @@ export class JsEncryptedUploadV2Host {
         return event('SinkTruncated');
       }
       case 'SaveCheckpoint': {
-        const checkpoint = this.normalize(object(payload).checkpoint ?? null);
+        if (this.pendingCheckpoint) this.trace?.mark(9);
+        const checkpoint = validated ?? this.normalize(object(payload).checkpoint ?? null);
         if (checkpoint === null) throw new BotaJsHostError('invalid_core_checkpoint', context.operation);
         const pending = this.pendingCheckpoint ?? this.reconciledCheckpoint;
-        if (this.options.material && (!pending || canonical(pending.core) !== canonical(checkpoint))) {
+        if (this.options.material && (!pending || !sameJson(pending.core, checkpoint))) {
           throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
         }
-        const sinkRegistrationId = object(this.request).sink_id;
-        const journal: CheckpointJournal = { version: 1, scope: this.scope, checkpoint,
-          ...(typeof sinkRegistrationId === 'string' ? { sinkRegistrationId } : {}),
-          ...(pending ? { receiverCheckpoint: pending.native } : {}) };
-        const expected = clone(journal as unknown as JsValue);
-        await this.step(context, () => this.options.ports.persistence.save(this.key, clone(expected), context));
-        // An acknowledgement follows only after durable save and exact readable replacement.
-        const actual = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
-        if (canonical(this.readCheckpoint(actual)) !== canonical(checkpoint) || canonical(actual) !== canonical(expected)) {
-          throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
-        }
+        const expected = await this.commitJournal(checkpoint, pending?.native, context, validated !== undefined);
         if (pending === this.reconciledCheckpoint && pending) this.loadedReceiverCheckpoint = pending.native;
         this.savedCheckpoint = checkpoint;
+        if (this.pendingCheckpoint) this.verifiedJournal = expected;
+        if (this.pendingCheckpoint) this.trace?.mark(10);
         return event('CheckpointSaved');
       }
       case 'AbortV2':
@@ -656,6 +779,43 @@ export class JsEncryptedUploadV2Host {
         // A missing effect implementation cannot bypass the generated admission rules.
         throw new BotaJsHostError('encrypted_upload_v2_protected_host_unavailable', context.operation);
     }
+  }
+
+  private async commitJournal(checkpoint: JsValue, native: JsValue | undefined, context: JsEffectContext,
+    validated: boolean): Promise<JsValue> {
+    if (this.migration) {
+      const saved = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
+      if (!sameJson(saved, this.migration.prior)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+    }
+    const sinkRegistrationId = object(this.request).sink_id;
+    const journal: CheckpointJournal = { version: 1, scope: this.scope, checkpoint,
+      ...(typeof sinkRegistrationId === 'string' ? { sinkRegistrationId } : {}),
+      ...(native ? { receiverCheckpoint: native } : {}) };
+    // Detach both the expected snapshot and the object handed to storage.
+    const snapshot = JSON.stringify(journal);
+    const expected: JsValue = JSON.parse(snapshot);
+    const writeCopy: JsValue = JSON.parse(snapshot);
+    const store = this.options.ports.persistence;
+    const trace = this.pendingCheckpoint ? this.trace : undefined;
+    trace?.mark(16);
+    let actual: JsValue | null;
+    if (this.pendingCheckpoint && store.saveAndReadBack) {
+      actual = await this.step(context, () => store.saveAndReadBack!(this.key, writeCopy, context,
+        trace ? ms => trace.commit(ms) : undefined));
+    } else {
+      await this.step(context, () => store.save(this.key, writeCopy, context));
+      actual = await this.step(context, () => store.load(this.key, context));
+    }
+    trace?.mark(17);
+    // Equality with Rust's typed result proves the same checkpoint was read
+    // back. Untrusted loads and recovery still require separate normalization.
+    const read = this.checkJournal(actual);
+    if (!sameJson(!validated && read !== null ? this.normalize(read) : read, checkpoint)
+        || !sameJson(actual, expected)) {
+      throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+    }
+    this.migration = null;
+    return expected;
   }
 
   private claim(context: JsEffectContext): void {
@@ -688,6 +848,11 @@ export class JsEncryptedUploadV2Host {
   }
 
   private readCheckpoint(value: JsValue | null): JsValue | null {
+    const checkpoint = this.checkJournal(value);
+    return value === null ? null : this.normalize(checkpoint);
+  }
+
+  private checkJournal(value: JsValue | null): JsValue | null {
     if (value === null) return null;
     const journal = object(value);
     if (journal.version !== 1 || journal.scope !== this.scope || journal.checkpoint === undefined) {
@@ -696,7 +861,7 @@ export class JsEncryptedUploadV2Host {
     if (this.options.material && journal.sinkRegistrationId !== object(this.request).sink_id) {
       throw new BotaJsHostError('checkpoint_scope_mismatch', 'TransferRecording');
     }
-    return this.normalize(journal.checkpoint);
+    return journal.checkpoint;
   }
 
   private normalize(checkpoint: JsValue): JsValue {
@@ -741,6 +906,7 @@ export class JsEncryptedUploadV2Host {
         savedTransfer: this.options.savedTransfer, transfer: this.options.material!.transfer,
         allowHotspotJoin: this.options.allowHotspotJoin,
         onProgress: this.options.onLocalWifiProgress,
+        onDurableProgress: this.options.material?.onDurableProgress,
         request: this.request, sink: this.options.sink, journalKey: this.options.journalKey,
         peripheralId: this.options.peripheralId!, maximumWriteBytes: this.options.maximumWriteBytes!,
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,
@@ -758,7 +924,8 @@ export class JsEncryptedUploadV2Host {
     const authorization = await this.step(context, () => this.options.material!.authorization(context));
     try {
       const admitted = object(this.codec('validateEncryptedUploadV2Authorization', { request: this.request,
-        bytes: publicMetadataBytes(authorization), checkpoint: this.options.priorCheckpoint ?? null,
+        bytes: publicMetadataBytes(authorization),
+        checkpoint: this.migration ? object(this.migration.prior).checkpoint! : this.options.priorCheckpoint ?? null,
         ...(this.options.expectedMarkersRequired === undefined ? {} : { markersRequired: this.options.expectedMarkersRequired }) }));
       this.markersRequired = admitted.markersRequired === true;
       if (this.markersRequired && !this.options.material!.submitMarkers) throw new BotaJsHostError('missing_primitive:markers', context.operation);
@@ -850,6 +1017,11 @@ export class JsEncryptedUploadV2Host {
       native = this.loadedReceiverCheckpoint;
     }
     const capabilities = object(request.capabilities!);
+    const clock = (globalThis as { performance?: { now(): number } }).performance;
+    if (this.options.ports.onBleWindowTimings && typeof clock?.now === 'function') {
+      this.trace?.publish(this.options, false);
+      this.trace = new WindowTrace(clock, checkpoint === null ? 0 : Number(object(checkpoint).next_ciphertext_offset));
+    }
     const created = object(this.codec('createEncryptedUploadV2Receiver', { manifest_length: this.extendedManifestLength, config: {
       transport_session_id: request.transport_session_id!, expected_ciphertext_length: request.ciphertext_length!,
       expected_ciphertext_sha256: request.ciphertext_sha256!, maximum_data_payload_bytes: request.data_payload_bytes!,
@@ -858,7 +1030,7 @@ export class JsEncryptedUploadV2Host {
     } }));
     this.receiverId = number(created.receiverId);
     const startReceiver = () => this.applyAction(this.codec('startEncryptedUploadV2Receiver', { receiverId: this.receiverId }), context);
-    if (!this.restartAfterOpen) await startReceiver();
+    if (!this.restartAfterOpen && !this.migration) await startReceiver();
     const opened = deferred<JsValue>();
     void opened.promise.catch(() => undefined);
     let accepting = false;
@@ -870,7 +1042,8 @@ export class JsEncryptedUploadV2Host {
         if (this.confirmationListener) { this.confirmationListener(value); return; }
         try {
           this.requireOwner(context);
-          const bytes = Uint8Array.from(publicMetadataBytes(value));
+          // Notifications can be backed by reusable native buffers. Keep one owned copy.
+          const bytes = new Uint8Array(checkedNotification(value));
           if (opening) {
             const result = this.codec('acceptEncryptedUploadV2Opening', { request: this.request, checkpoint, includeRejectedCheckpoint: true,
               bytes: publicMetadataBytes(bytes) });
@@ -919,7 +1092,15 @@ export class JsEncryptedUploadV2Host {
         this.reconciledCheckpoint = { native, core };
         return event('ResumeReconciled', { checkpoint: core });
       }
-      if (this.restartAfterOpen) {
+      if (this.migration) {
+        // The signed replacement was admitted and Rust accepted the exact
+        // successor UUID, transport, offset, revision, prefix and sizes.
+        if (!checkpoint || !sameJson(this.migration.candidate, checkpoint)) {
+          throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+        }
+        await this.commitJournal(checkpoint, native, context, false);
+        await startReceiver();
+      } else if (this.restartAfterOpen) {
         const store = this.options.ports.persistence;
         const prior = this.options.savedTransfer!;
         const key = prior.transport === 'ble' ? this.key : this.key + '/local-wifi';
@@ -941,6 +1122,7 @@ export class JsEncryptedUploadV2Host {
 
   private enqueue(value: Uint8Array): void {
     if (this.queuedBytes + value.length > 1024 * 1024) throw new BotaJsHostError('payload_too_large', 'TransferRecording');
+    this.trace?.enqueue(value);
     this.queue.push(value);
     this.queuedBytes += value.length;
     this.queueWake.resolve();
@@ -957,8 +1139,34 @@ export class JsEncryptedUploadV2Host {
         if (!value) { await catalogResult(this.queueWake.promise.then(() => null), this.timeout(), context); this.queueWake = deferred<void>(); continue; }
         this.queuedBytes -= value.length;
         try {
+          // The shared core decides whether it owns this packet. Only unconsumed
+          // frames use the metadata path. Never retry on an exception.
+          const started = this.trace?.now();
+          const action = this.options.core.tryReceiveData?.(this.receiverId, value);
+          if (action !== undefined && action !== null) {
+            this.trace?.data(value);
+            if (action !== 'None') await this.applyAction(action, context);
+            if (this.evidence) return;
+            continue;
+          }
           const parsed = object(this.codec('decodeEncryptedUploadV2Transfer', { bytes: publicMetadataBytes(value) }));
-          if (parsed.kind === 'window_end') this.boundary = parsed;
+          if (parsed.kind === 'window_end') {
+            // A confirmed END can arrive while the next window is already in
+            // progress. Do not stage it again or overwrite the next window's trace.
+            if (this.lastAck && sameJson(parsed, this.lastAck.boundary)) {
+              await this.replayAck(value, this.lastAck.frame, context);
+              continue;
+            }
+            this.trace?.end(value, started ?? 0, parsed.windowIndex);
+            this.boundary = parsed; // repair needs the original revision, prefix and range
+            if (this.options.core.receiveWindow) {
+              const { action, ciphertext } = this.options.core.receiveWindow(this.receiverId, value);
+              this.trace?.mark(7);
+              try { await this.applyAction(action, context, false, ciphertext); }
+              finally { ciphertext?.fill(0); }
+              continue;
+            }
+          }
           await this.applyAction(this.codec('receiveEncryptedUploadV2Receiver', { receiverId: this.receiverId,
             bytes: publicMetadataBytes(value) }), context, parsed.kind === 'eof');
           if (this.evidence) return;
@@ -970,7 +1178,7 @@ export class JsEncryptedUploadV2Host {
     }
   }
 
-  private async applyAction(action: JsValue, context: JsEffectContext, final = false): Promise<void> {
+  private async applyAction(action: JsValue, context: JsEffectContext, final = false, binary?: Uint8Array): Promise<void> {
     // Only the immediately following inspection of this exact append can reuse its durable proof.
     let appended: ReturnType<typeof verifiedPrefix> | undefined;
     while (action !== 'None') {
@@ -994,7 +1202,8 @@ export class JsEncryptedUploadV2Host {
           response = { Applied: { request_id: fields.request_id! } };
           break;
         case 'AppendCiphertext': {
-          const bytes = wireBytes(fields.bytes!);
+          const bytes = binary ?? wireBytes(fields.bytes!);
+          binary = undefined; // later append actions are delivered by the normal apply RPC
           try {
             const offset = decimal(fields.offset);
             const files = this.options.ports.files!;
@@ -1019,6 +1228,7 @@ export class JsEncryptedUploadV2Host {
           break;
         }
         case 'PersistCheckpoint': {
+          this.trace?.mark(8);
           this.pendingCheckpoint = { requestId: decimal(fields.request_id), native: fields.checkpoint!, core: this.coreCheckpoint(fields.checkpoint!) };
           this.boundaryGate = deferred<void>();
           await context.emit(event('WindowStaged', { checkpoint: this.pendingCheckpoint.core, missing_sequences: [] }));
@@ -1036,6 +1246,7 @@ export class JsEncryptedUploadV2Host {
           return;
         }
         case 'Complete':
+          this.trace?.publish(this.options, true);
           this.manifest = wireBytes(fields.manifest!);
           this.evidence = fields.evidence!;
           await context.emit(event('TransferCompleted', this.evidence));
@@ -1056,14 +1267,41 @@ export class JsEncryptedUploadV2Host {
       window_packets: request.window_packets!, data_payload_bytes: request.data_payload_bytes! };
   }
 
+  private async replayAck(end: Uint8Array, previous: Uint8Array, context: JsEffectContext): Promise<void> {
+    this.protectedPorts(context);
+    // Only Rust can classify a duplicate and generate its wire response. Never
+    // acknowledge an offset from the peer or a cache without that decision.
+    const action = this.codec('receiveEncryptedUploadV2Receiver', {
+      receiverId: this.receiverId!, bytes: publicMetadataBytes(end),
+    });
+    const [kind, payload] = tagged(action);
+    if (kind !== 'Control' || !this.verifiedJournal || this.pendingCheckpoint || this.pendingRepair) {
+      throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+    }
+    const frame = wireBytes(object(payload).frame!);
+    try {
+      if (frame.length !== previous.length || !frame.every((b, i) => b === previous[i])) {
+        throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+      }
+      const journal = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
+      if (!sameJson(journal, this.verifiedJournal) || this.lastAck?.frame !== previous) {
+        throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+      }
+      await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context);
+      this.trace?.replayed();
+    } finally { frame.fill(0); }
+  }
+
   private async repairWindow(fields: Record<string, JsValue>, context: JsEffectContext): Promise<null> {
     this.protectedPorts(context);
     if (!this.pendingRepair || canonical(fields.missing_sequences!) !== canonical(this.pendingRepair.missing)) throw new BotaJsHostError('identity_mismatch', context.operation);
     const repair = this.pendingRepair;
     this.pendingRepair = null;
     this.targetContext = context;
+    this.trace?.mark(12);
     try { await this.write(repair.frame, 'CHAR_TRANSFER_CONTROL_V2', context); }
     finally { repair.frame.fill(0); }
+    this.trace?.finish(true);
     const gate = this.boundaryGate;
     this.boundaryGate = null;
     gate?.resolve();
@@ -1072,15 +1310,26 @@ export class JsEncryptedUploadV2Host {
 
   private async acknowledgeWindow(fields: Record<string, JsValue>, context: JsEffectContext): Promise<null> {
     this.protectedPorts(context);
-    if (!this.pendingCheckpoint || canonical(fields.checkpoint!) !== canonical(this.pendingCheckpoint.core)
-      || canonical(fields.checkpoint!) !== canonical(this.savedCheckpoint)) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+    this.trace?.mark(11);
+    if (!this.pendingCheckpoint || !sameJson(fields.checkpoint!, this.pendingCheckpoint.core)
+      || !sameJson(fields.checkpoint!, this.savedCheckpoint)) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
     const action = this.codec('applyEncryptedUploadV2Receiver', { receiverId: this.receiverId!,
       event: { Applied: { request_id: this.pendingCheckpoint.requestId } } });
     const [kind, payload] = tagged(action);
     if (kind !== 'Control') throw new BotaJsHostError('invalid_core_receiver_action', context.operation);
     const frame = wireBytes(object(payload).frame!);
-    try { await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context); }
-    finally { frame.fill(0); }
+    this.trace?.mark(12);
+    try {
+      await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context);
+      this.lastAck?.frame.fill(0);
+      this.lastAck = this.boundary ? { boundary: this.boundary, frame: frame.slice() } : null;
+    } finally { frame.fill(0); }
+    this.trace?.finish(false, this.boundary ? object(this.boundary).lastSequence : undefined);
+    const material = this.options.material;
+    if (material?.onDurableProgress) {
+      const offset = decimal(object(fields.checkpoint!).next_ciphertext_offset);
+      await this.step(context, () => material.onDurableProgress!(offset, context));
+    }
     await context.emit(event('WindowAcknowledged', { checkpoint: fields.checkpoint! }));
     this.pendingCheckpoint = null;
     this.savedCheckpoint = null;
@@ -1279,6 +1528,10 @@ export class JsEncryptedUploadV2Host {
 
   private async cleanupTransfer(context: JsHostContext | null): Promise<void> {
     this.subscriptionGeneration++;
+    this.lastAck?.frame.fill(0);
+    this.lastAck = null;
+    this.boundary = null;
+    this.verifiedJournal = null;
     if (this.localWifi) { await this.localWifi.close(); return; }
     let failed = false;
     let failure: unknown;
@@ -1364,12 +1617,29 @@ function clone(value: JsValue): JsValue {
   return JSON.parse(JSON.stringify(value)) as JsValue;
 }
 
-/** Generic JSON equality only; it does not interpret Bota checkpoint fields. */
+/** Compare every JSON field without sorting keys or converting decimal strings. */
+function sameJson(a: JsValue, b: JsValue): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameJson(a[i], b[i])) return false;
+    return true;
+  }
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  const left = a as Record<string, JsValue>, right = b as Record<string, JsValue>;
+  return keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && sameJson(left[key]!, right[key]!));
+}
 
-function publicMetadataBytes(value: JsGattValue): number[] {
+function checkedNotification(value: JsGattValue): Uint8Array {
   if (!(value instanceof Uint8Array)) throw new BotaJsHostError('public_metadata_unavailable', 'ListRecordings');
   if (value.length > 65536) throw new BotaJsHostError('payload_too_large', 'TransferRecording');
-  return Array.from(value);
+  return value;
+}
+
+function publicMetadataBytes(value: JsGattValue): number[] {
+  return Array.from(checkedNotification(value));
 }
 
 function wireBytes(value: JsValue): Uint8Array {
@@ -1420,17 +1690,16 @@ async function catalogResult<T>(promise: Promise<T>, timeoutMs: number, context:
   const interrupted = new Promise<never>((_, reject) => {
     abort = () => reject(new BotaJsHostError('operation_cancelled', context.operation));
     context.signal.addEventListener('abort', abort, { once: true });
-    // Only LIST can spend extra time waiting for the first authenticated
-    // entry. A large first file can take longer than one operation window.
-    // Borrow half of the final window, keeping the same three-window cap.
-    let remainingExtensions = 2;
-    const expire = () => {
-      if (remainingExtensions > 0 && consumeListProgress?.()) {
-        remainingExtensions--;
-        timer = setTimeout(expire, remainingExtensions === 0 ? timeoutMs / 2 : timeoutMs);
-      } else reject(new BotaJsHostError('operation_timeout', context.operation));
-    };
-    timer = setTimeout(expire, consumeListProgress ? timeoutMs * 1.5 : timeoutMs);
+    // BES builds the directory while hashing each file. On hardware a 30 MB
+    // first entry took 49 s before its first notification. Reserve 75 s for
+    // that first entry at the normal 30 s budget, within the same 90 s cap.
+    const expire = () => reject(new BotaJsHostError('operation_timeout', context.operation));
+    if (consumeListProgress) {
+      timer = setTimeout(() => {
+        if (consumeListProgress()) timer = setTimeout(expire, timeoutMs / 2);
+        else expire();
+      }, timeoutMs * 2.5);
+    } else timer = setTimeout(expire, timeoutMs);
   });
   try { return await Promise.race([promise, interrupted]); }
   finally { if (timer !== undefined) clearTimeout(timer); context.signal.removeEventListener('abort', abort); }

@@ -4,12 +4,24 @@ import type { ConnectedDevice } from './models/Device';
 import { requireUploadBackend } from './runtimeAdapter';
 import type { BotaUploadBackendAdapter } from './runtimeAdapter';
 
+declare const performance: { now(): number };
+
 const PREPARE_ERROR_CODES = new Set([
   'BOTA_UPLOAD_INVALID_INPUT', 'BOTA_UPLOAD_IDENTITY_CONFLICT', 'BOTA_UPLOAD_JOURNAL',
   'BOTA_UPLOAD_INVALID_DOCUMENT', 'BOTA_UPLOAD_PENDING', 'BOTA_UPLOAD_EXPIRED',
   'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED',
   'BOTA_UPLOAD_DIRECT_OWNER', 'BOTA_UPLOAD_STATE', 'BOTA_UPLOAD_TRANSPORT', 'BOTA_UPLOAD_RECORDING_DELETED', 'BOTA_UPLOAD_RECORDING_UNAVAILABLE',
 ]);
+type UploadOwner = { recordingId: string; sessionId: string; ownerRevision: number };
+type ManagedSelection = BotaEncryptedUploadV2ProfileDecision & { recordingId: string; authorizationExpiresAt?: string };
+
+class ActiveAuthorizationExpired extends Error {
+  readonly code = 'BOTA_UPLOAD_EXPIRED';
+  constructor(readonly owner: UploadOwner) {
+    super('The recording transfer reached its upload authorization deadline');
+  }
+}
+
 type PrepareDiagnostic = Error & { code: string; operation: string; status?: number };
 
 function prepareDiagnostic(error: unknown): PrepareDiagnostic | undefined {
@@ -120,6 +132,184 @@ export function createManagedEncryptedUploadV2Backend(
       plaintextLength: recording.plaintextLength, storageFormat: recording.storageFormat,
       ...(recording.markersRequired ? { markersRequired: true } : {}) },
   });
+  async function syncAttempt(device: ConnectedDevice, recording: BotaEncryptedUploadV2Recording,
+    target: EncryptedUploadV2SyncTarget, previous?: UploadOwner): Promise<{ recordingId: string }> {
+    requireUploadBackend(native, 'encryptedUploadBackend', ['prepare', 'cancel', 'complete',
+      'onCredentialsRequested', 'resolveCredentials', 'rejectCredentials']);
+    if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
+    const pending = target.pendingCreate && { ...target.pendingCreate };
+    const { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 } = target;
+    const importedNonce = priorAuthorizationNonceSha256 !== undefined || priorRecoveryNonceBase64 !== undefined;
+    if ((allowCreate !== undefined && typeof allowCreate !== 'boolean')
+      || (importedNonce && (!target.priorUpload?.sessionId || !target.priorUpload.ownerRevision || pending))) {
+      throw new Error('Invalid managed recovery evidence');
+    }
+    if ((pending || importedNonce || allowCreate === false || target.onRecoveryState) && !native.prepareWithRecovery) {
+      throw new Error('Managed capture recovery is unavailable on this adapter');
+    }
+    if (pending?.phase === 'session_create_unknown') {
+      if (!pending.recordingId || (target.priorUpload && target.priorUpload.recordingId !== pending.recordingId)) {
+        throw new Error('Conflicting pending upload identity');
+      }
+      target.priorUpload ??= { recordingId: pending.recordingId };
+    } else if (pending && (pending.phase !== 'recording_create_unknown' || target.priorUpload)) {
+      throw new Error('Invalid pending upload identity');
+    }
+    const signal = new AbortController();
+    let operationId: string | undefined;
+    let selected: ManagedSelection | undefined;
+    let deadline: number | undefined;
+    let expired: ActiveAuthorizationExpired | undefined;
+    let cancelTask: Promise<void> | undefined;
+    let completed = false;
+    let providerRevision = 0;
+    let preparationFailure: PrepareDiagnostic | undefined;
+    const check = () => {
+      if (disposed || signal.signal.aborted || config.signal.aborted || target.signal?.aborted) {
+        throw new Error('Encrypted upload cancelled');
+      }
+    };
+    const cancel = () => {
+      signal.abort();
+      if (operationId) cancelTask ??= Promise.resolve().then(() => native.cancel(operationId!));
+      return cancelTask ?? Promise.resolve();
+    };
+    // Event callbacks must not create unhandled rejections; disposal awaits the same task.
+    const abort = () => { void cancel().catch(() => {}); };
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
+    const attempt = { cancel, settled };
+    attempts.add(attempt);
+    let subscription: { remove(): void } | undefined;
+    try {
+      config.signal.addEventListener('abort', abort, { once: true });
+      target.signal?.addEventListener('abort', abort, { once: true });
+      subscription = native.onCredentialsRequested(event => {
+        if (!operationId || event.operationId !== operationId) return;
+        void (async () => {
+          try {
+            check();
+            const token = await config.getAccessToken(signal.signal);
+            check();
+            await native.resolveCredentials(event.requestId, token);
+          } catch { await native.rejectCredentials(event.requestId).catch(() => {}); }
+        })();
+      });
+      check();
+      await recordings.syncEncryptedRecordingV2(device, recording, async context => {
+        check();
+        if (!context.operationId || (operationId && operationId !== context.operationId)) {
+          throw new Error('Encrypted upload operation changed');
+        }
+        if (target.transport === 'local_wifi' && !context.capability.localWifiRawValueHex) {
+          throw new Error('Local WiFi capability is missing');
+        }
+        operationId = context.operationId;
+        const revision = ++providerRevision;
+        preparationFailure = undefined;
+        let prepared: string;
+        try {
+          const input = JSON.stringify({
+            operationId,
+            ...capture(device, context.recording, target),
+            capability: { rawValueHex: context.capability.rawValueHex, flags: context.capability.flags,
+              ...(target.transport === 'local_wifi' ? { localWifiRawValueHex: context.capability.localWifiRawValueHex } : {}) },
+            ...(context.checkpoint === undefined ? {} : { checkpoint: {
+              version: context.checkpoint.version, uploadSessionId: context.checkpoint.uploadSessionId,
+              ownerRevision: context.checkpoint.ownerRevision, revision: context.checkpoint.revision,
+              nextCiphertextOffset: context.checkpoint.nextCiphertextOffset, prefixSha256: context.checkpoint.prefixSha256,
+              highestContiguousSequence: context.checkpoint.highestContiguousSequence,
+              transportSessionId: context.checkpoint.transportSessionId, sinkRegistrationId: context.checkpoint.sinkRegistrationId,
+              windowPackets: context.checkpoint.windowPackets, dataPayloadBytes: context.checkpoint.dataPayloadBytes,
+            } }),
+            ...(target.priorUpload === undefined ? {} : { priorJournalEntry: {
+              recordingId: target.priorUpload.recordingId, sessionId: target.priorUpload.sessionId,
+              ownerRevision: target.priorUpload.ownerRevision } }),
+          });
+          prepared = native.prepareWithRecovery
+            ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState,
+              { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 })
+            : await native.prepare(input);
+        } catch (error) {
+          if (revision === providerRevision) preparationFailure = prepareDiagnostic(error);
+          throw error;
+        }
+        const value: unknown = JSON.parse(prepared);
+        check();
+        const result = value as NonNullable<typeof selected>;
+        if (!result || result.profile !== 'encrypted_upload_v2' ||
+          !/^rec_[A-Za-z0-9_-]+$/.test(result.recordingId) ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(result.uploadSessionId) ||
+          !Number.isSafeInteger(result.ownerRevision) || result.ownerRevision < 1 ||
+          !result.materialRegistrationId || !['legacy_allowed', 'v2_preferred', 'v2_required'].includes(result.securityPolicy)) {
+          throw new Error('Invalid encrypted upload backend response');
+        }
+        if (previous && (result.recordingId !== previous.recordingId ||
+            (result.authorizationExpiresAt !== undefined &&
+             (result.ownerRevision <= previous.ownerRevision || result.uploadSessionId === previous.sessionId)))) {
+          throw Object.assign(new Error('Renewal did not select the authorized successor'), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT', operation: 'PrepareEncryptedUploadV2' });
+        }
+        deadline = undefined;
+        if (result.authorizationExpiresAt !== undefined) {
+          const endsAt = typeof result.authorizationExpiresAt === 'string' ? Date.parse(result.authorizationExpiresAt) : NaN;
+          if (!Number.isFinite(endsAt)) throw new Error('Invalid upload authorization deadline');
+          deadline = performance.now() + Math.max(0, endsAt - Date.now());
+        }
+        selected = result;
+        return { profile: result.profile, uploadSessionId: result.uploadSessionId,
+          ownerRevision: result.ownerRevision, securityPolicy: result.securityPolicy,
+          materialRegistrationId: result.materialRegistrationId };
+      }, progress => {
+        if (signal.signal.aborted) return;
+        target.onProgress?.(progress);
+        // Both relay paths report a verified, persisted prefix. The generated
+        // adapter uses 'transfer' and native adapters may use 'transferring'.
+        const remaining = operationId && native.remainingRelayMs?.(operationId);
+        if (deadline === undefined || (typeof remaining === 'number' ? remaining > 0 : performance.now() < deadline) ||
+            !selected || !native.prepareWithRecovery ||
+            signal.signal.aborted || progress.recordingUuid !== recording.uuid ||
+            !['transfer', 'transferring'].includes(progress.phase) || progress.totalBytes !== recording.ciphertextLength ||
+            !/^[1-9][0-9]{0,19}$/.test(progress.completedBytes) || BigInt(progress.completedBytes) >= BigInt(progress.totalBytes)) return;
+        expired = new ActiveAuthorizationExpired({ recordingId: selected.recordingId,
+          sessionId: selected.uploadSessionId, ownerRevision: selected.ownerRevision });
+        abort();
+      }, { signal: signal.signal, transport: target.transport });
+      check();
+      if (!operationId || !selected) throw new Error('Encrypted upload confirmation is missing');
+      // The native sync only resolves after signed receipt/CONFIRM. Never infer this from HTTP 2xx.
+      await native.complete(operationId);
+      completed = true;
+      return { recordingId: selected.recordingId };
+    } catch (error) {
+      if (expired && !disposed && !config.signal.aborted && !target.signal?.aborted &&
+          (error as { code?: string } | null)?.code === 'operation_cancelled') throw expired;
+      if (selected && operationId && !completed && !disposed && !config.signal.aborted &&
+          !target.signal?.aborted && !signal.signal.aborted &&
+          (error as { code?: string } | null)?.code === 'BOTA_UPLOAD_EXPIRED' &&
+          (native.remainingRelayMs?.(operationId) ?? Infinity) <= 0) {
+        throw new ActiveAuthorizationExpired({ recordingId: selected.recordingId,
+          sessionId: selected.uploadSessionId, ownerRevision: selected.ownerRevision });
+      }
+      if (preparationFailure && isMaterialRejection(error)) {
+        // Reuse the existing joined cancellation; cleanup errors must stay visible.
+        await cancel();
+        if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
+        throw preparationFailure;
+      }
+      throw error;
+    } finally {
+      // Native complete already releases the operation. A later bridge cancellation
+      // failure must not turn confirmed device cleanup into a retryable sync failure.
+      try { if (completed) signal.abort(); else await cancel(); }
+      finally {
+        attempts.delete(attempt);
+        config.signal.removeEventListener('abort', abort);
+        target.signal?.removeEventListener('abort', abort);
+        subscription?.remove();
+        settle();
+      }
+    }
+  }
   const backend: EncryptedUploadV2Backend = {
     async inspectRecovery(device, recording, target) {
       const check = () => {
@@ -134,144 +324,16 @@ export function createManagedEncryptedUploadV2Backend(
       device = { ...device };
       recording = { ...recording };
       target = { ...target, priorUpload: target.priorUpload && { ...target.priorUpload } };
-      requireUploadBackend(native, 'encryptedUploadBackend', ['prepare', 'cancel', 'complete',
-        'onCredentialsRequested', 'resolveCredentials', 'rejectCredentials']);
-      if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
-      const pending = target.pendingCreate && { ...target.pendingCreate };
-      const { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 } = target;
-      const importedNonce = priorAuthorizationNonceSha256 !== undefined || priorRecoveryNonceBase64 !== undefined;
-      if ((allowCreate !== undefined && typeof allowCreate !== 'boolean')
-        || (importedNonce && (!target.priorUpload?.sessionId || !target.priorUpload.ownerRevision || pending))) {
-        throw new Error('Invalid managed recovery evidence');
-      }
-      if ((pending || importedNonce || allowCreate === false || target.onRecoveryState) && !native.prepareWithRecovery) {
-        throw new Error('Managed capture recovery is unavailable on this adapter');
-      }
-      if (pending?.phase === 'session_create_unknown') {
-        if (!pending.recordingId || (target.priorUpload && target.priorUpload.recordingId !== pending.recordingId)) {
-          throw new Error('Conflicting pending upload identity');
-        }
-        target.priorUpload ??= { recordingId: pending.recordingId };
-      } else if (pending && (pending.phase !== 'recording_create_unknown' || target.priorUpload)) {
-        throw new Error('Invalid pending upload identity');
-      }
-      const signal = new AbortController();
-      let operationId: string | undefined;
-      let selected: (BotaEncryptedUploadV2ProfileDecision & { recordingId: string }) | undefined;
-      let cancelTask: Promise<void> | undefined;
-      let completed = false;
-      let providerRevision = 0;
-      let preparationFailure: PrepareDiagnostic | undefined;
-      const check = () => {
-        if (disposed || signal.signal.aborted || config.signal.aborted || target.signal?.aborted) {
-          throw new Error('Encrypted upload cancelled');
-        }
-      };
-      const cancel = () => {
-        signal.abort();
-        if (operationId) cancelTask ??= Promise.resolve().then(() => native.cancel(operationId!));
-        return cancelTask ?? Promise.resolve();
-      };
-      // Event callbacks must not create unhandled rejections; disposal awaits the same task.
-      const abort = () => { void cancel().catch(() => {}); };
-      let settle!: () => void;
-      const settled = new Promise<void>(resolve => { settle = resolve; });
-      const attempt = { cancel, settled };
-      attempts.add(attempt);
-      let subscription: { remove(): void } | undefined;
       try {
-        config.signal.addEventListener('abort', abort, { once: true });
-        target.signal?.addEventListener('abort', abort, { once: true });
-        subscription = native.onCredentialsRequested(event => {
-          if (!operationId || event.operationId !== operationId) return;
-          void (async () => {
-            try {
-              check();
-              const token = await config.getAccessToken(signal.signal);
-              check();
-              await native.resolveCredentials(event.requestId, token);
-            } catch { await native.rejectCredentials(event.requestId).catch(() => {}); }
-          })();
-        });
-        check();
-        await recordings.syncEncryptedRecordingV2(device, recording, async context => {
-          check();
-          if (!context.operationId || (operationId && operationId !== context.operationId)) {
-            throw new Error('Encrypted upload operation changed');
-          }
-          if (target.transport === 'local_wifi' && !context.capability.localWifiRawValueHex) {
-            throw new Error('Local WiFi capability is missing');
-          }
-          operationId = context.operationId;
-          const revision = ++providerRevision;
-          preparationFailure = undefined;
-          let prepared: string;
-          try {
-            const input = JSON.stringify({
-              operationId,
-              ...capture(device, context.recording, target),
-              capability: { rawValueHex: context.capability.rawValueHex, flags: context.capability.flags,
-                ...(target.transport === 'local_wifi' ? { localWifiRawValueHex: context.capability.localWifiRawValueHex } : {}) },
-              ...(context.checkpoint === undefined ? {} : { checkpoint: {
-                version: context.checkpoint.version, uploadSessionId: context.checkpoint.uploadSessionId,
-                ownerRevision: context.checkpoint.ownerRevision, revision: context.checkpoint.revision,
-                nextCiphertextOffset: context.checkpoint.nextCiphertextOffset, prefixSha256: context.checkpoint.prefixSha256,
-                highestContiguousSequence: context.checkpoint.highestContiguousSequence,
-                transportSessionId: context.checkpoint.transportSessionId, sinkRegistrationId: context.checkpoint.sinkRegistrationId,
-                windowPackets: context.checkpoint.windowPackets, dataPayloadBytes: context.checkpoint.dataPayloadBytes,
-              } }),
-              ...(target.priorUpload === undefined ? {} : { priorJournalEntry: {
-                recordingId: target.priorUpload.recordingId, sessionId: target.priorUpload.sessionId,
-                ownerRevision: target.priorUpload.ownerRevision } }),
-            });
-            prepared = native.prepareWithRecovery
-              ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState,
-                { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 })
-              : await native.prepare(input);
-          } catch (error) {
-            if (revision === providerRevision) preparationFailure = prepareDiagnostic(error);
-            throw error;
-          }
-          const value: unknown = JSON.parse(prepared);
-          check();
-          const result = value as NonNullable<typeof selected>;
-          if (!result || result.profile !== 'encrypted_upload_v2' ||
-            !/^rec_[A-Za-z0-9_-]+$/.test(result.recordingId) ||
-            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(result.uploadSessionId) ||
-            !Number.isSafeInteger(result.ownerRevision) || result.ownerRevision < 1 ||
-            !result.materialRegistrationId || !['legacy_allowed', 'v2_preferred', 'v2_required'].includes(result.securityPolicy)) {
-            throw new Error('Invalid encrypted upload backend response');
-          }
-          selected = result;
-          return { profile: result.profile, uploadSessionId: result.uploadSessionId,
-            ownerRevision: result.ownerRevision, securityPolicy: result.securityPolicy,
-            materialRegistrationId: result.materialRegistrationId };
-        }, progress => { if (!signal.signal.aborted) target.onProgress?.(progress); }, { signal: signal.signal, transport: target.transport });
-        check();
-        if (!operationId || !selected) throw new Error('Encrypted upload confirmation is missing');
-        // The native sync only resolves after signed receipt/CONFIRM. Never infer this from HTTP 2xx.
-        await native.complete(operationId);
-        completed = true;
-        return { recordingId: selected.recordingId };
+        return await syncAttempt(device, recording, target);
       } catch (error) {
-        if (preparationFailure && isMaterialRejection(error)) {
-          // Reuse the existing joined cancellation; cleanup errors must stay visible.
-          await cancel();
-          if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
-          throw preparationFailure;
-        }
-        throw error;
-      } finally {
-        // Native complete already releases the operation. A later bridge cancellation
-        // failure must not turn confirmed device cleanup into a retryable sync failure.
-        try { if (completed) signal.abort(); else await cancel(); }
-        finally {
-          attempts.delete(attempt);
-          config.signal.removeEventListener('abort', abort);
-          target.signal?.removeEventListener('abort', abort);
-          subscription?.remove();
-          settle();
-        }
+        if (!(error instanceof ActiveAuthorizationExpired) || disposed || config.signal.aborted || target.signal?.aborted) throw error;
+        // One new grant per invocation. Never loop a slow BLE source back to
+        // zero, manufacture a successor checkpoint, or replay a cloud create.
+        return syncAttempt(device, recording, {
+          ...target, priorUpload: error.owner, allowCreate: false,
+          pendingCreate: undefined, priorAuthorizationNonceSha256: undefined, priorRecoveryNonceBase64: undefined,
+        }, error.owner);
       }
     },
     async dispose() {
