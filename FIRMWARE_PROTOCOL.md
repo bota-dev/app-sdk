@@ -608,6 +608,80 @@ commits. At exact EOF regenerate the successor-bound manifest and EOF with
 final sequence zero. Generate fresh completion evidence. A previous receipt
 or a completed HTTP request never permits deletion under the new owner.
 
+### Local Wi-Fi prefix proposal on BES (qualification only)
+
+This optional behavior uses the existing frames on a paired integration
+build. It has no advertised capability bit. Keep it disabled until the
+specific firmware build has passed qualification. Lease support and ordinary
+BLE checkpoint migration do not establish support for this behavior.
+
+After admitting the signed BLE replacement for the same sealed recording,
+the device may receive a 0x22 with a verified, partial Wi-Fi ciphertext
+prefix. The offset P counts exact bytes and can fall between BLE windows.
+The App uses the revision of a proven BLE point at P when available.
+Otherwise the first proposal uses revision 1 with no acknowledged packets.
+The proposal carries SHA-256 over bytes [0, P) and the new BLE parameters.
+
+* Admit the signed authorization before opening, including after reboot.
+  Check its lifetime, BLE channel, binding, recording, generation, sealed
+  length and digest, and upload session. For a marked successor require
+  kind 5 bound to the successor's audio authorization. The host waits for
+  SIGNED_BLOB_V2 RESULT with the same kind and write ID and result 0 before
+  0x22. The device must use the matching admitted authorization for 0x22,
+  which carries no authorization digest. With no prior checkpoint, verify the bounds
+  and prefix and persist the accepted nonzero point before returning 0x45.
+  Echo all fields including the revision.
+* Existing builds with a device checkpoint require an exact match or
+  report the actual durable tuple in 0x46. For this proposal only, the App may retry once
+  after a 0x000F reply on the active transport. Require a different tuple
+  with a usable positive revision, offset D in (0, P] and a locally verified
+  digest. A device revision can exceed the proposal revision. Require 0x45
+  for the second request before changing the sink.
+* Proposed BES forward resume needs no source-channel indicator. Require
+  a valid signed BLE REPLACEMENT for the same binding and immutable
+  recording, a higher owner revision and a new upload session matching
+  the request. Compare against the owner of the stored checkpoint. For
+  D < P < ciphertext length, verify the exact prefix from the sealed file,
+  fence the old writer and persist the new owner, P, digest and revision 1
+  atomically before echoing 0x45. The first clean window advances to 2.
+  The legacy 80-byte checkpoint has a session UUID but no owner revision.
+  Never infer it from the checkpoint revision or assume zero. Without
+  trusted predecessor evidence forbid forward movement. Reconcile at D
+  only if the current owner is authorized for that exact point. Never
+  reset the cloud owner revision.
+* At P = D keep the device revision, including across an owner change.
+  Report a revision mismatch in 0x46. A lease extension, reconnect or
+  duplicate request never starts a new sequence. After a lost reply,
+  replaying the exact accepted point on a fresh transport under the same
+  owner must return the same revision until another window commits.
+  The App reuses the saved window and payload sizes for this replay.
+  If either exceeds the current link limits, keep the checkpoint and stop.
+  A late request cannot rewind a newer checkpoint. Failed admission
+  preserves D, including file-open and storage failures. Report a checkpoint
+  only for the authorized recording selected by this request.
+* Start DATA at the accepted offset with sequence 1 and window index 0.
+  For a nonzero resume, load the echoed revision R and propose R+1 for
+  the first window. The generated React Native receiver also accepts
+  the earlier BES R+2 proposal. Commit only a complete WINDOW_ACK that
+  matches the outstanding transport, window, sequence boundary, offset,
+  revision and prefix digest. Repeated acknowledgements cannot advance it.
+  Validate the active session on ABORT and CONFIRM as well as WINDOW_ACK.
+  Reject stale work before committing a delayed prefix verification.
+* For this trial, reject START at zero when a nonempty D exists. Preserve D
+  and its owner. A 0x46 in response to START ends the current App attempt.
+  A phone missing its local prefix cannot use D. This blocks general rollout
+  until authorized full rereads can preserve the prior durable evidence.
+* Stop on zero, a conflicting or repeated rejection, a lost response or
+  invalid proof. Preserve recovery evidence. Never use destructive ABORT
+  to force acceptance. Ordinary BLE lost-ACK recovery remains unchanged.
+
+The generated React Native host allows 90 seconds after a successful GATT
+write for each Wi-Fi prefix proposal and for ordinary BLE RESUME when
+ciphertext length is at least 16 MiB. Smaller ordinary resumes, START and
+mid-transfer idle waits keep 30 seconds. The 90-second first-manifest wait
+at EOF is independent. Measure GATT write latency, cold and warm prefix
+verification and first DATA separately before finalizing the size threshold.
+
 ## Ordinary direct WS encryption
 
 This is an unreleased device-to-cloud firmware contract. It does not add an App
@@ -1313,6 +1387,27 @@ CONFIRM (`0x23`, 84 bytes) uses the common header followed by:
 | 52 | 32 | SHA-256 of the 336-byte audio receipt prefix |
 
 Subscribe to completion STATUS_V2 and ERROR on TRANSFER_V2 before CONFIRM.
+Storage STATUS_V2 (000A, Read and Notify) returns exactly 24 bytes. After
+successful receipt verification and device cleanup, retain the same terminal
+snapshot for a read on this connection even after releasing transfer state.
+Never relabel an old snapshot for another session. A failed or pending
+cleanup cannot publish this successful result.
+
+| Offset | Width | Successful completion |
+| --- | ---: | --- |
+| 0 | 1 | Version 2 |
+| 1 | 1 | Phase 9 (COMPLETE) |
+| 2 | 2 | Result 0, u16LE |
+| 4 | 8 | Original transport session ID from CONFIRM, u64LE |
+| 12 | 8 | Durable ciphertext bytes equal to the full sealed length, u64LE |
+| 20 | 1 | Progress 100 |
+| 21 | 1 | Transport profile 3 |
+| 22 | 2 | Reserved, both zero |
+
+For marked captures over BLE or local Wi-Fi, the generated React Native
+host requires phase 9, result 0, profile 3, the active transport ID,
+100% progress and the exact durable ciphertext length. After two seconds
+without a terminal notification, the host reads STATUS_V2 once on that link.
 Uncertain confirmation retains the checkpoint and both receipts for recovery;
 never send legacy `0x07`, discard evidence or assume an error proves no deletion
 occurred. A changed binding/connection/account invalidates stale callbacks.

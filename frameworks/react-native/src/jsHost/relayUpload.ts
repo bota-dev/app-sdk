@@ -75,23 +75,31 @@ export async function uploadRelayParts(
   acknowledged: (offset: number) => Promise<void>,
 ): Promise<void> {
   if (!Number.isSafeInteger(length) || length < 1 || length > 512 * CHUNK_BYTES) throw conflict();
-  let offset = 0;
-  let text = await request();
-  let status = true;
-  for (;;) {
+  function checkpoint(text: string) {
     const reply = response(text);
     const next = reply.current_offset;
     if (reply.upload_id !== sessionId || reply.writer_epoch !== 1 || typeof next !== 'number' ||
         !Number.isSafeInteger(next) || next < 0 || next > length || reply.complete !== (next === length) ||
-        (next !== length && next % CHUNK_BYTES !== 0) ||
-        (!status && (next !== Math.min(offset + CHUNK_BYTES, length) ||
-          (reply.complete ? reply.result !== 'staged' : reply.result !== 'accepted' && reply.result !== 'replayed')))) {
+        (next !== length && next % CHUNK_BYTES !== 0)) {
       throw conflict();
     }
-    offset = next;
+    return { offset: next, result: reply.result };
+  }
+  let { offset } = checkpoint(await request());
+  await acknowledged(offset);
+  while (offset < length) {
+    const count = Math.min(CHUNK_BYTES, length - offset);
+    const ack = checkpoint(await request(offset, count));
+    const expected = offset + count;
+    if (ack.offset < expected || (ack.offset === length ? ack.result !== 'staged'
+      : ack.result !== 'accepted' && ack.result !== 'replayed')) throw conflict();
+    if (ack.offset > expected) {
+      // A replay can report later committed parts. Confirm that position
+      // independently before skipping bytes or reporting lease progress.
+      if (ack.result === 'accepted') throw conflict();
+      offset = checkpoint(await request()).offset;
+      if (offset < ack.offset) throw conflict();
+    } else offset = ack.offset;
     await acknowledged(offset);
-    if (reply.complete) return;
-    status = false;
-    text = await request(offset, Math.min(CHUNK_BYTES, length - offset));
   }
 }

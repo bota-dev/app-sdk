@@ -337,12 +337,16 @@ export class JsLocalWifiTransfer {
     // Commit only after Rust verifies the retained prefix against actual bytes.
     // A crash before or after this write retains the provider's recovery lineage.
     if (rebased) await this.saveCheckpoint(checkpoint, context);
-    if (prior?.transport === 'ble' || prior?.staleKey) {
-      // Recovery after a crash between save and remove sees both journals.
-      // The verified successor is durable before the old BLE route is retired.
-      await this.step(context, () => retireCheckpoint(this.options.ports.persistence, bleKey, context));
-    }
+    // Keep the last peer-confirmed window available across partial Wi-Fi
+    // downloads, including a reconnect or a rotation of the Wi-Fi grant.
+    const ble = prior?.transport === 'ble' ? prior : prior?.priorBle;
+    const deferRetirement = ble && this.options.transfer?.blePrefixResume === true
+      && !this.options.transfer.published && ble.checkpoint.next_ciphertext_offset !== '0';
+    const retire = () => this.step(context, () =>
+      retireCheckpoint(this.options.ports.persistence, bleKey, context, ble!.journal));
+    if (ble && !deferRetirement) await retire();
     if (plan.download === true) await this.download(plan, context);
+    if (deferRetirement) await retire();
     await this.write(bytes(this.rpc('Finish', { id: this.receiverId })), context);
     const result = obj(this.rpc('Eof', { id: this.receiverId, bytes: Array.from(await this.next('eof', context)) }));
     this.transferred = true;

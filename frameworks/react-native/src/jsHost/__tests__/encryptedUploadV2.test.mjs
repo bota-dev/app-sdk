@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { markerDocs, markerDocument, markerFiles, markerFrames } from './markerFixtures.mjs';
 import { loadSource } from './loadSource.mjs';
 
 const { JsEncryptedUploadV2Host, JsEncryptedUploadV2Catalog, JsUploadContextExchange } = loadSource('encryptedUploadV2.ts');
@@ -622,6 +623,44 @@ test('manifest reconciliation prevents an unnecessary ciphertext PUT before subm
   await f.host.close();
 });
 
+for (const [length, resume, deadline] of [
+  [16_777_215, true, 30_000], [16_777_216, true, 90_000],
+  [30_025_365, true, 90_000], [30_025_365, false, 30_000],
+]) test(`BLE opening deadline for ${resume ? 'RESUME' : 'START'} at ${length} bytes`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = protectedFixture({ timeout: 30_000, requestFields: { ciphertext_length: String(length) } });
+  const checkpoint = resume ? f.host.coreCheckpoint(f.native) : null;
+  const journal = checkpoint && { version: 1, scope: f.ports.persistence.namespace, sinkRegistrationId: 'sink',
+    checkpoint, receiverCheckpoint: f.native };
+  f.setJournal(journal);
+  if (resume) f.buffers.set('sink', Buffer.from('abcd'));
+  const write = f.ports.ble.write;
+  const sent = deferred();
+  f.ports.ble.write = async (address, bytes, ...args) => {
+    if (bytes[0] !== (resume ? 22 : 20)) return write(address, bytes, ...args);
+    sent.resolve();
+  };
+  try {
+    await f.host.handle({ LoadCheckpoint: {} }, f.context);
+    const prepared = await f.host.handle({ PrepareSession: { material_id: 'material' } }, f.context);
+    const operation = f.host.handle({ StartTransfer: { request: f.request, checkpoint,
+      authorization_sha256: prepared.EncryptedUploadV2.SessionPrepared.authorization_sha256 } }, f.context);
+    let ended = false;
+    const observed = operation.catch(error => { ended = true; return error; });
+    await Promise.race([sent.promise, operation]);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(deadline - 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ended, false);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ended, true);
+    assert.equal((await observed).code, 'operation_timeout');
+    assert.deepEqual(await f.ports.persistence.load(), journal);
+    assert.equal(f.buffers.get('sink').length, resume ? 4 : 0);
+  } finally { await f.host.close(); }
+});
+
 test('BLE retries revision 45 at 330928 with revision 44 at 323232 on transport 0x16', async () => {
   const generated = loadSource('core.ts').createGeneratedJsCore();
   const vectors = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/encrypted-upload-v2.json', import.meta.url), 'utf8'));
@@ -713,7 +752,39 @@ for (const failure of ['disconnect while reading', 'old journal on readback']) {
   });
 }
 
-for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native, duplicate, successor, width = 16, controlWindow } of [
+for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native, duplicate, successor, wifiFallback, roundTrip, proposal, deviceOffset, marked, wait, width = 16, controlWindow } of [
+  { name: 'a new owner advances past revision 2185 with revision 1', proposal: 'accepted', deviceOffset: 108, native: 'proposal' },
+  { name: 'a matching BLE point keeps revision 2185 on the new owner', proposal: 'accepted', deviceOffset: 208, native: 'proposal' },
+  { name: 'a strict device retains revision 2185 on the reconciled retry', proposal: 'older', deviceOffset: 108, native: 'proposal' },
+  { name: 'foreign blob successes cannot open ordinary BLE', proposal: 'uncorrelated-auth' },
+  { name: 'foreign blob successes cannot open marked BLE', proposal: 'uncorrelated-auth', marked: 'complete' },
+  ...['complete', 'audio-only', 'rejected-receipt', 'wrong-session', 'lost-notification', 'no-terminal',
+    'wrong-version', 'wrong-result', 'wrong-length', 'wrong-progress', 'wrong-profile', 'reserved', 'truncated'].map(marked => ({
+    name: 'marked Wi-Fi to BLE confirmation ' + marked, proposal: 'accepted', marked,
+  })),
+  ...[16, 64].flatMap(width => ['accepted', 'older', 'same-offset'].map(proposal => ({
+    name: 'D' + width + ' Wi-Fi proposal ' + proposal, width, proposal, native: 'proposal',
+  }))),
+  ...['identical', 'zero', 'initial', 'ahead', 'wrong-reason', 'wrong-transport', 'bad-hash', 'repeat',
+    'lost', 'failed-readback', 'bad-source', 'not-replacement', 'stale-accept', 'before-first-window',
+    'lost-first-ack', 'failed-first-save', 'opening-timeout', 'lost-offer-reply', 'damaged-offer'].map(proposal => ({
+    name: 'Wi-Fi proposal retains source on ' + proposal, proposal,
+  })),
+  ...[16, 64].flatMap(width => [undefined, 'valid', 'zero'].map(rollback => ({
+    name: 'D' + width + ' round trip via retained BLE window ' + (rollback ?? 'accepted'),
+    width, roundTrip: true, successor: 'resume', rollback,
+  }))),
+  ...['missing-result', 'bad-wifi-tail', 'save-failure', 'retire-failure', 'stage-failure'].map(successor => ({
+    name: 'round trip preserves data on ' + successor, width: 64, roundTrip: true, successor,
+  })),
+  ...['slow manifest', 'slow manifest on EOF resume', 'partial transfer idle', 'manifest deadline',
+    'stalled manifest chunks', 'cancel during preparation'].map(wait => ({
+      name: wait, wait, wifiFallback: wait === 'slow manifest' || wait === 'manifest deadline',
+    })),
+  ...[16, 64].map(width => ({
+    name: 'D' + width + ' Wi-Fi fallback starts at zero then resumes the first durable BLE window',
+    width, wifiFallback: true, interrupt: true,
+  })),
   ...[16, 64].flatMap(width => ['resume', 'complete'].map(successor => ({
     name: 'D' + width + ' successor ' + successor, width, successor,
   }))),
@@ -747,7 +818,16 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   { name: 'retain the checkpoint when the device rejects the old authorization', interrupt: true, rejectedStatus: 13 },
   { name: 'report correlated expiry before opening the old transfer', interrupt: true, rejectedStatus: 6 },
   { name: 'ignore expiry-shaped GATT failure without a matching device RESULT', interrupt: true, rejectedStatus: 6, transportFailure: true },
-]) test('generated Rust BLE transfer: ' + name, { timeout: 30000 }, async () => {
+]) test('generated Rust BLE transfer: ' + name, { timeout: 30000 }, async t => {
+  const resumedAtEnd = wait === 'slow manifest on EOF resume';
+  const lostOffer = proposal === 'lost-offer-reply' || proposal === 'damaged-offer';
+  const completeCheckpoint = resumedAtEnd || successor === 'complete';
+  const retryAtEnd = wait === 'manifest deadline' ? deferred() : undefined;
+  let clockMs = 0;
+  if (wait || proposal === 'opening-timeout' || proposal === 'uncorrelated-auth') {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(performance, 'now', () => clockMs);
+  }
   const firstAck = deferred(), openWindow = deferred();
   let finishWindow, recorderActive = false;
   const { createGeneratedJsCore } = loadSource('core.ts');
@@ -759,7 +839,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   const ciphertext = vector('storage-partial-block'), manifest = vector('manifest-hpke');
   const digest = value => createHash('sha256').update(value).digest();
   const session = 18838586676582n;
-  const capability = vector('capability'); capability.writeUInt32LE(successor ? 895 : 383, 4);
+  const capability = vector('capability'); capability.writeUInt32LE(successor || wifiFallback || proposal ? 895 : 383, 4);
   capability.writeUInt16LE(width, 14);
   capability.writeUInt16LE(width, 20);
   const request = { device: 'C8SU2XXWHI', recording: [...Buffer.from('00112233445566778899aabbccddeeff', 'hex')],
@@ -770,14 +850,37 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   const scope = 'account/project/user/production';
   const local = { scope, serialNumber: request.device, recording: { uuid: '00112233-4455-6677-8899-aabbccddeeff',
     generation: request.recording_generation, ciphertextLength: request.ciphertext_length, ciphertextSha256: digest(ciphertext).toString('hex') } };
-  const sink = { id: core.codec('encryptedUploadV2LocalIdentity', local).sinkId, kind: 'file', scope };
-  request.sink_id = sink.id;
+  request.sink_id = core.codec('encryptedUploadV2LocalIdentity', local).sinkId;
+  const sink = { id: successor === 'retire-failure' ? 'opaque-file-handle' : request.sink_id, kind: 'file', scope };
   const calls = [], saved = new Map(), listeners = new Map(), buffers = new Map([[sink.id, Buffer.alloc(0)]]);
+  const wifiKey = 'encrypted-upload-v2/canonical-transfer/local-wifi';
+  const admittedProgress = [];
+  let retryFirstWindow = false;
+  const { readTransferCheckpoint, bleSource, planBleCheckpoint } = loadSource('transferCheckpoint.ts');
+  const readSaved = finish => readTransferCheckpoint({ codec: (name, value) =>
+    name === 'encryptedUploadV2LocalIdentity' ? { journalKey: 'canonical-transfer', sinkId: request.sink_id } : core.codec(name, value) },
+    ports.persistence, local, { signal: new AbortController().signal, operation: 'TransferRecording' }, finish);
   const transferListeners = [];
   let attempt = 0, contextState = 0, connectedGeneration = 1;
   let interruptedTruncate = false;
   // This is a simulated firmware producer. Production parses and frames only through Rust.
   const frame = (type, size) => { const value = Buffer.alloc(size); value[0] = type; value[1] = 2; value.writeBigUInt64LE(session, 4); return value; };
+  const status = () => {
+    const bytes = frame(2, 24);
+    bytes[1] = marked === 'no-terminal' ? 8 : 9;
+    if (marked === 'wrong-session') bytes[4] ^= 1;
+    bytes.writeBigUInt64LE(BigInt(ciphertext.length), 12);
+    bytes[20] = 100;
+    bytes[21] = 3;
+    if (marked === 'wrong-version') bytes[0] = 1;
+    if (marked === 'wrong-result') bytes.writeUInt16LE(1, 2);
+    if (marked === 'wrong-length') bytes[12] ^= 1;
+    if (marked === 'wrong-progress') bytes[20] = 99;
+    if (marked === 'wrong-profile') bytes[21] = 2;
+    if (marked === 'reserved') bytes[22] = 1;
+    if (marked === 'truncated') return bytes.subarray(0, 23);
+    return bytes;
+  };
   const notify = value => listeners.get(metadata.CHAR_RECORDING_TRANSFER_V2)(Uint8Array.from(value));
   const durableProgress = [];
   let lastEnd, originalAck, report;
@@ -796,15 +899,17 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       openWindow.resolve();
     } else notify(end);
   };
-  const streamManifest = () => {
+  const streamManifest = (firstChunkOnly = false) => {
     for (let offset = 0; offset < manifest.length; offset += 128) {
       const chunk = manifest.subarray(offset, offset + 128), data = frame(0x43, 52 + chunk.length);
       data.writeUInt16LE(manifest.length, 12); data.writeUInt16LE(offset, 14); data.writeUInt16LE(chunk.length, 16);
       digest(manifest).copy(data, 20); chunk.copy(data, 52); notify(data);
+      if (firstChunkOnly) return;
     }
+    if (marked) markerFrames(frame(0x4a, 12), markerDocs).forEach(notify);
     const eof = frame(0x44, 92);
-    const finalSequence = successor === 'complete' ? 0 : duplicate ? width + Math.ceil(10 / (320 / width))
-      : interrupt || (successor && !rollback) ? 1 : 2;
+    const finalSequence = completeCheckpoint || retryAtEnd ? 0 : duplicate ? width + Math.ceil(10 / (320 / width))
+      : interrupt || (proposal && proposal !== 'older' && !lostOffer) || (successor && !rollback) ? 1 : 2;
     eof.writeUInt32LE(finalSequence, 12); eof.writeUInt32LE(1, 16); eof.writeBigUInt64LE(330n, 20);
     digest(ciphertext).copy(eof, 28); digest(manifest).copy(eof, 60); notify(eof);
   };
@@ -812,7 +917,14 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   const ports = { platform: 'test', randomBytes: length => new Uint8Array(length).fill(1),
     persistence: { namespace: scope, async load(key) { return saved.get(key) ?? null; },
       async save(key, value) {
+        if (key === wifiKey && successor === 'stage-failure') return;
+        if (key === wifiKey && proposal === 'failed-readback' && value.bleProposal.accepted) return;
         if (key === 'encrypted-upload-v2/canonical-transfer') {
+          if (deviceOffset) {
+            assert.equal(saved.get(key).checkpoint.checkpoint_revision, 2185);
+            assert.equal(value.checkpoint.checkpoint_revision, proposal === 'older' || deviceOffset === 208 ? 2186 : 2);
+          }
+          if (proposal === 'failed-first-save' && !retryFirstWindow) throw new Error('failed first window save');
           if (successor === 'save-failure') throw new Error('failed before commit');
           if (successor === 'stale-readback') return;
           if (successor) {
@@ -824,10 +936,20 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
           calls.push('durable-checkpoint');
         }
         saved.set(key, value);
-      }, async remove(key) { saved.delete(key); } },
+      }, async remove(key) {
+        if (key === wifiKey && successor === 'retire-failure') return;
+        saved.delete(key);
+      } },
     files: { async open(id) { return { id, scope, kind: 'file' }; }, async flush() {},
       async truncate(handle, length) {
         if (successor) assert(calls.includes('durable-checkpoint'), 'no early truncation of a prior owner');
+        if (roundTrip) assert(!saved.has(wifiKey), 'commit both journals before truncation');
+        if (proposal && !retryFirstWindow) {
+          const journal = saved.get(wifiKey);
+          assert.equal(journal.bleProposal.accepted, true);
+          assert.equal(journal.checkpoint.next_ciphertext_offset, length);
+          assert.equal(saved.has('encrypted-upload-v2/canonical-transfer'), !!deviceOffset);
+        }
         if (rollback && length === '108') {
           const entry = saved.get('encrypted-upload-v2/canonical-transfer');
           assert.equal(entry.checkpoint.next_ciphertext_offset, length);
@@ -852,6 +974,10 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       async read(address) {
         if (address.characteristicUuid === metadata.CHAR_SERIAL_NUMBER) return Buffer.from(request.device);
         if (address.characteristicUuid === metadata.CHAR_FIND_CAPABILITIES) return Uint8Array.of(2, 31, 30, 10, 1, 0, 0, 0);
+        if (address.characteristicUuid === metadata.CHAR_TRANSFER_STATUS_V2) {
+          calls.push('status-read');
+          return status();
+        }
         const payload = contextState === 1 ? Buffer.alloc(16, connectedGeneration) : contextState === 2 ? Buffer.alloc(116, 8) : Buffer.alloc(0);
         const bytes = Buffer.alloc(12 + payload.length); bytes[0] = 0x66; bytes[1] = 2; bytes[2] = contextState;
         bytes.writeUInt32LE(attempt, 4); bytes.writeUInt16LE(payload.length, 10); payload.copy(bytes, 12); return bytes; },
@@ -875,7 +1001,17 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
             const result = vector('ble-blob-result'); result[2] = bytes[2]; Buffer.from(bytes).copy(result, 4, 4, 8); result.writeUInt16LE(0, 8);
             if (bytes[2] === 3) contextState = 2; if (bytes[2] === 4) contextState = 3;
             const notifyBlob = value => listeners.get(metadata.CHAR_TRANSFER_SIGNED_BLOB_V2)(Uint8Array.from(value));
+            if (proposal === 'uncorrelated-auth' && bytes[2] === (marked ? 5 : 1)) {
+              const wrongKind = Buffer.from(result);
+              wrongKind[2] = marked ? 1 : 5;
+              notifyBlob(wrongKind);
+              result[4] ^= 1;
+              notifyBlob(result);
+              firstAck.resolve();
+              return;
+            }
             if (bytes[2] === 1 && successor === 'device-rejected') result.writeUInt16LE(13, 8);
+            if (bytes[2] === 6 && marked === 'rejected-receipt') result.writeUInt16LE(6, 8);
             if (bytes[2] === 1 && connectedGeneration === 2) {
               if (transportFailure) throw Object.assign(new Error('GATT write failed'), { code: 'protocol_rejected', protocolStatus: 6 });
               // Stale notifications cannot authorize either the resume or fallback.
@@ -892,18 +1028,104 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
         }
         const parsed = core.codec('decodeEncryptedUploadV2Transfer', { bytes: [...bytes] });
         calls.push(parsed.kind);
+        if (marked && parsed.kind === 'confirm') {
+          const listener = listeners.get(metadata.CHAR_TRANSFER_STATUS_V2);
+          if (listener && !['lost-notification', 'no-terminal'].includes(marked)) setImmediate(() => {
+            calls.push('status-notification');
+            listener(status());
+          });
+        }
         if (parsed.kind === 'start') {
+          assert(!proposal);
+          if (wifiFallback) {
+            // A Wi-Fi readback is not a peer-acknowledged BLE window.
+            assert.equal(parsed.checkpointRevision, 0);
+            assert.equal(parsed.nextCiphertextOffset, '0');
+            assert.deepEqual(Buffer.from(parsed.prefixSha256), digest(Buffer.alloc(0)));
+            assert.equal(parsed.windowPackets, width);
+            assert.deepEqual([...bytes.slice(12, 28)], request.upload_session_uuid);
+            assert.deepEqual(saved.get(wifiKey), savedTransfer.journal);
+            assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, 208));
+          }
           assert(!rollback || rollback === 'zero', 'a nonzero resume rejection cannot authorize START from zero');
           if (rollback === 'zero') {
             assert.equal(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint.next_ciphertext_offset, '0');
             assert.equal(buffers.get(sink.id).length, 0);
           }
           const ack = vector('ble-start-ack'); ack.writeUInt16LE(width, 88); ack.writeUInt16LE(216, 90); notify(ack);
-          streamWindow(0, duplicate ? 320 : interrupt ? 216 : ciphertext.length, 1, 1);
+          const partial = interrupt || wait === 'partial transfer idle';
+          streamWindow(0, duplicate ? 320 : partial ? 216 : ciphertext.length, 1, 1);
         }
         if (parsed.kind === 'resume_request') {
+          if (proposal) {
+            if (proposal === 'opening-timeout') { firstAck.resolve(); return; }
+            if (retryFirstWindow && proposal === 'lost-first-ack') {
+              if (parsed.nextCiphertextOffset === '270') {
+                assert.equal(parsed.checkpointRevision, 2);
+                const reject = frame(0x46, 60);
+                reject.writeUInt16LE(15, 12);
+                reject.writeUInt32LE(1, 16);
+                reject.writeBigUInt64LE(208n, 20);
+                digest(ciphertext.subarray(0, 208)).copy(reject, 28);
+                notify(reject);
+                return;
+              }
+              assert.equal(parsed.nextCiphertextOffset, '208');
+              assert.equal(parsed.checkpointRevision, 1);
+              const ack = Buffer.from(bytes); ack[0] = 0x45; notify(ack);
+              streamWindow(208, ciphertext.length, 2, 1);
+              return;
+            }
+            const first = retryFirstWindow || calls.filter(call => call === 'resume_request').length === 1;
+            const offset = first || proposal === 'same-offset' ? 208 : 108;
+            const revision = first && deviceOffset !== 208 ? 1 : 2185;
+            const journal = saved.get(wifiKey);
+            assert.equal(journal.bleProposal.accepted, false);
+            assert.equal(journal.bleProposal.point.next_ciphertext_offset, String(offset));
+            assert.equal(saved.has('encrypted-upload-v2/canonical-transfer'), !!deviceOffset);
+            assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, retryFirstWindow ? 270 : 208));
+            assert.equal(parsed.nextCiphertextOffset, String(offset));
+            assert.equal(parsed.checkpointRevision, revision);
+            assert.deepEqual(Buffer.from(parsed.prefixSha256), digest(ciphertext.subarray(0, offset)));
+            if (proposal === 'lost') throw new Error('lost before acceptance');
+            if (lostOffer && calls.filter(call => call === 'resume_request').length === 2) throw new Error('lost second reply');
+            if (proposal === 'repeat' || (first && (lostOffer || ['older', 'same-offset', 'identical', 'zero', 'initial',
+              'ahead', 'wrong-reason', 'wrong-transport', 'bad-hash'].includes(proposal)))) {
+              const reject = frame(0x46, 60);
+              const position = ['identical', 'same-offset'].includes(proposal) ? 208 : proposal === 'ahead' ? 209
+                : ['zero', 'initial'].includes(proposal) ? 0 : first ? 108 : 54;
+              reject.writeUInt16LE(proposal === 'wrong-reason' ? 14 : 15, 12);
+              reject.writeUInt32LE(['identical', 'initial'].includes(proposal) ? 1 : proposal === 'zero' ? 0 : first ? 2185 : 2184, 16);
+              reject.writeBigUInt64LE(BigInt(position), 20);
+              digest(ciphertext.subarray(0, position)).copy(reject, 28);
+              if (proposal === 'wrong-transport') reject[4] ^= 1;
+              if (proposal === 'bad-hash') reject[28] ^= 1;
+              notify(reject);
+              return;
+            }
+            const ack = Buffer.from(bytes);
+            ack[0] = 0x45;
+            if (proposal === 'stale-accept') ack[48] ^= 1;
+            notify(ack);
+            if (proposal === 'before-first-window') notify(Buffer.from([0xff]));
+            else if (!retryFirstWindow && ['failed-first-save', 'lost-first-ack'].includes(proposal)) streamWindow(offset, 270, 2, 1);
+            else streamWindow(offset, ciphertext.length, revision + 1, 1);
+            return;
+          }
+          if (roundTrip && !calls.includes('durable-checkpoint')) {
+            assert.deepEqual(saved.get(wifiKey), savedTransfer.journal);
+            assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, 280));
+            assert.equal(parsed.nextCiphertextOffset, '216');
+          }
           assert.equal(Buffer.from(bytes).readBigUInt64LE(4), session);
           assert.deepEqual([...Buffer.from(bytes).subarray(12, 28)], request.upload_session_uuid);
+          if (resumedAtEnd || retryAtEnd) {
+            assert.equal(parsed.nextCiphertextOffset, String(ciphertext.length));
+            assert.deepEqual(parsed.prefixSha256, [...digest(ciphertext)]);
+            const ack = Buffer.from(bytes); ack[0] = 0x45; notify(ack);
+            (retryAtEnd ?? firstAck).resolve();
+            return;
+          }
           if (successor && !rollback) {
             assert.deepEqual(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint, prior);
             assert.equal(parsed.nextCiphertextOffset, prior.next_ciphertext_offset);
@@ -954,6 +1176,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
         }
         if (parsed.kind === 'window_ack') {
           assert(saved.has('encrypted-upload-v2/canonical-transfer')); assert.equal(parsed.missingSequences.length, 0);
+          if (proposal === 'lost-first-ack' && !retryFirstWindow) throw new Error('lost first ACK');
           if (duplicate && parsed.checkpointRevision === 1) {
             if (!originalAck) {
               originalAck = Buffer.from(bytes);
@@ -968,11 +1191,13 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
             }
             return;
           }
-          if (interrupt && !calls.includes('resume_request')) firstAck.resolve(); else streamManifest();
+          if (wait || (interrupt && !calls.includes('resume_request'))) firstAck.resolve();
+          else streamManifest();
         }
       },
     } };
   if (duplicate) ports.onBleWindowTimings = value => { report = value; };
+  const documents = marked && markerFiles(ports.files, calls, marked);
   const proofs = [];
   if (native) {
     ports.files.metadata = async () => assert.fail('full metadata scan');
@@ -999,8 +1224,10 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   const material = { async authorization() {
       const bytes = vector('authorization-development');
       // Simulated admission only. Firmware verifies signed replacement documents on real devices.
-      if (successor && successor !== 'not-replacement') bytes.writeUInt16LE(bytes.readUInt16LE(30) | 8, 30);
-      return Uint8Array.from(bytes);
+      if (wifiFallback || (successor && successor !== 'not-replacement') || (proposal && proposal !== 'not-replacement')) {
+        bytes.writeUInt16LE(bytes.readUInt16LE(30) | 8, 30);
+      }
+      return marked ? Buffer.concat([bytes, Buffer.alloc(176, 4), markerDocument(0x1003, 280, 4)]) : Uint8Array.from(bytes);
     },
     async onDurableProgress(bytes, context) {
       assert(!context.signal.aborted);
@@ -1017,11 +1244,23 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     async submitManifest(bytes) { assert.deepEqual(Buffer.from(bytes), manifest); calls.push('manifest-submit'); },
     async finalize() { calls.push('finalize'); }, async completionReceipt() { calls.push('receipt'); return Uint8Array.from(vector('completion-receipt')); },
     async confirmed() { calls.push('confirmed'); }, async cancel() { calls.push('cancel'); } };
+  if (marked) {
+    material.submitMarkers = async handles => {
+      assert.deepEqual(handles.map(({ handle }) => documents.get(handle.id)), markerDocs);
+      calls.push('submit-markers');
+    };
+    material.completionReceipt = async () => {
+      calls.push('receipt');
+      const audio = vector('completion-receipt');
+      return marked === 'audio-only' ? audio : Buffer.concat([audio, markerDocument(0x1002, 296, 5)]);
+    };
+  }
   const executor = new BotaJsHostExecutor(core, ports);
   const makeHost = (generation, priorCheckpoint) => new JsEncryptedUploadV2Host({ core, ports, request, sink, journalKey: 'canonical-transfer', material,
-    priorCheckpoint, savedTransfer,
+    priorCheckpoint, savedTransfer, expectedMarkersRequired: !!marked,
+    onTransferProgress: (completed, total) => admittedProgress.push([completed, total]),
     isLinkRetired: () => connectedGeneration !== generation,
-    peripheralId: 'physical', maximumWriteBytes: 244, gatt: (context, body) => executor.gatt(context, body),
+    peripheralId: 'physical', maximumWriteBytes: wifiFallback ? 509 : 244, gatt: (context, body) => executor.gatt(context, body),
     checkOwner(context) {
       executor.check(context);
       if (generation !== connectedGeneration) throw new Error('old physical connection');
@@ -1029,20 +1268,45 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     onCleanupFailure: error => executor.markCleanupFailed(error),
   });
   let prior, savedTransfer;
-  if (rollback || successor) {
+  if (wifiFallback || proposal) {
+    const prefix = ciphertext.subarray(0, 208);
+    const checkpoint = { version: 1, upload_session_uuid: Array(16).fill(3), owner_revision: 2,
+      recording_uuid: request.recording, recording_generation: request.recording_generation,
+      ciphertext_length: request.ciphertext_length, ciphertext_sha256: request.ciphertext_sha256,
+      manifest_sha256: Array(32).fill(7), next_ciphertext_offset: String(prefix.length), prefix_sha256: [...digest(prefix)] };
+    const journal = { scope, sinkId: sink.id, checkpoint };
+    saved.set(wifiKey, journal);
+    buffers.set(sink.id, Buffer.from(prefix));
+    savedTransfer = { transport: 'local_wifi', journal, checkpoint, native: null };
+    material.transfer = { transport: 'ble', published: false, blePrefixResume: true,
+      previousOwner: { sessionId: '03030303-0303-0303-0303-030303030303', ownerRevision: 2 } };
+    if (proposal) material.transfer.wifiPrefixResume = true;
+    if (deviceOffset) {
+      const prefix = { next_ciphertext_offset: String(deviceOffset), prefix_sha256: [...digest(ciphertext.subarray(0, deviceOffset))] };
+      saved.set('encrypted-upload-v2/canonical-transfer', { version: 1, scope, sinkRegistrationId: sink.id,
+        checkpoint: { ...prefix, device: request.device, recording: request.recording, recording_generation: request.recording_generation,
+          upload_session_uuid: Array(16).fill(2), owner_revision: 1, transport_session_id: '17', checkpoint_revision: 2185,
+          window_packets: width, data_payload_bytes: 216 },
+        receiverCheckpoint: { ...prefix, revision: 2185, highest_contiguous_sequence: 1 } });
+      material.transfer.previousBleOwner = { sessionId: '02020202-0202-0202-0202-020202020202', ownerRevision: 1 };
+      savedTransfer = await readSaved(true);
+    }
+    if (proposal === 'bad-source') buffers.get(sink.id)[0] ^= 1;
+  }
+  if (rollback || successor || resumedAtEnd) {
     const { device, recording, recording_generation, upload_session_uuid, owner_revision, transport_session_id, window_packets, data_payload_bytes } = request;
     prior = { device, recording, recording_generation, upload_session_uuid, owner_revision, transport_session_id, window_packets, data_payload_bytes,
       checkpoint_revision: 45, next_ciphertext_offset: '216', prefix_sha256: [...digest(ciphertext.subarray(0, 216))] };
     if (successor) {
       prior.upload_session_uuid = Array(16).fill(3);
-      prior.owner_revision = 2;
+      prior.owner_revision = roundTrip ? 1 : 2;
       prior.transport_session_id = '17';
-      if (successor === 'complete') {
-        prior.next_ciphertext_offset = String(ciphertext.length);
-        prior.prefix_sha256 = [...digest(ciphertext)];
-      }
     }
-    const journal = { version: 1, scope, sinkRegistrationId: sink.id,
+    if (completeCheckpoint) {
+      prior.next_ciphertext_offset = String(ciphertext.length);
+      prior.prefix_sha256 = [...digest(ciphertext)];
+    }
+    const journal = { version: 1, scope, sinkRegistrationId: request.sink_id,
       checkpoint: prior, receiverCheckpoint: { revision: 45, next_ciphertext_offset: prior.next_ciphertext_offset,
         prefix_sha256: prior.prefix_sha256, highest_contiguous_sequence: 16 } };
     saved.set('encrypted-upload-v2/canonical-transfer', journal);
@@ -1054,6 +1318,29 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       material.transfer = { transport: 'ble', published: false, blePrefixResume: true,
         previousOwner: { sessionId: '03030303-0303-0303-0303-030303030303', ownerRevision: 2 } };
     }
+  }
+  if (roundTrip) {
+    const prefix = Buffer.from(ciphertext.subarray(0, 280));
+    const checkpoint = { version: 1, upload_session_uuid: Array(16).fill(4), owner_revision: 2,
+      recording_uuid: request.recording, recording_generation: request.recording_generation,
+      ciphertext_length: request.ciphertext_length, ciphertext_sha256: request.ciphertext_sha256,
+      manifest_sha256: Array(32).fill(7), next_ciphertext_offset: '280', prefix_sha256: [...digest(prefix)] };
+    saved.set(wifiKey, { scope, sinkId: sink.id, checkpoint });
+    if (successor === 'bad-wifi-tail') prefix[279] ^= 1;
+    buffers.set(sink.id, prefix);
+    savedTransfer = await readSaved(false);
+    const transfer = material.transfer;
+    transfer.previousOwner = { sessionId: '04040404-0404-0404-0404-040404040404', ownerRevision: 2 };
+    assert.throws(() => bleSource(savedTransfer, transfer), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    transfer.previousBleOwner = { sessionId: '03030303-0303-0303-0303-030303030303', ownerRevision: 1 };
+    assert.equal(bleSource(savedTransfer, { ...transfer, blePrefixResume: false }), undefined);
+    const source = bleSource(savedTransfer, transfer);
+    const plan = planBleCheckpoint(source.native, transfer, {
+      uploadSessionId: '10111213-1415-1617-1819-1a1b1c1d1e1f', ownerRevision: 3,
+    }, request.transport_session_id);
+    assert.equal(plan.nextCiphertextOffset, '216');
+    assert.equal(plan.ownerRevision, 3);
+    prior = source.checkpoint;
   }
   let host = makeHost(connectedGeneration, prior);
   executor.registerHandler('EncryptedUploadV2', (effect, context) => host.handle(effect, context));
@@ -1093,11 +1380,204 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     await controls.close();
     finishWindow();
   }
+  if (proposal === 'uncorrelated-auth') {
+    await Promise.race([firstAck.promise, operation]);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(metadata.operationTimeoutMs);
+    await assert.rejects(operation);
+    assert.ok(!calls.some(item => ['start', 'resume_request', 'window_ack', 'confirm'].includes(item)));
+    assert.deepEqual(buffers.get(sink.id), retained);
+    assert.deepEqual(saved.get(wifiKey), savedTransfer.journal);
+    assert.equal(listeners.size, 0);
+    await executor.destroy();
+    return;
+  }
+  if (marked) {
+    const success = ['complete', 'lost-notification'].includes(marked);
+    if (success) assert.ok((await operation).notifications.some(value => value.Completed));
+    else await assert.rejects(operation);
+    const expected = ['blob-result-5', 'resume_request', 'window_ack', 'manifest-submit', 'submit-markers', 'finalize', 'receipt'];
+    if (marked !== 'audio-only') expected.push('blob-result-6');
+    if (!['audio-only', 'rejected-receipt'].includes(marked)) {
+      expected.push('confirm', ['lost-notification', 'no-terminal'].includes(marked) ? 'status-read' : 'status-notification');
+    }
+    if (success) expected.push('confirmed', ...markerDocs.map(() => 'marker-remove'));
+    const observed = new Set([...expected, 'start', 'blob-result-6', 'confirm', 'confirmed', 'marker-remove', 'status-read', 'status-notification']);
+    assert.deepEqual(calls.filter(value => observed.has(value)), expected);
+    assert.equal(documents.size, success ? 0 : markerDocs.length);
+    assert.equal(saved.has('encrypted-upload-v2/canonical-transfer'), !success);
+    assert.deepEqual(buffers.get(sink.id), ciphertext);
+    assert.equal(listeners.size, 0);
+    await executor.destroy();
+    return;
+  }
+  if (wait) {
+    let finished = false;
+    const observed = operation.then(() => { finished = true; }, () => { finished = true; });
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const advance = async ms => {
+      clockMs += ms;
+      t.mock.timers.tick(ms);
+      await settle();
+    };
+    await Promise.race([firstAck.promise, operation]);
+    await settle();
+    const incomplete = wait === 'partial transfer idle';
+    const key = 'encrypted-upload-v2/canonical-transfer';
+    const expected = incomplete ? ciphertext.subarray(0, 216) : ciphertext;
+    assert.equal(saved.get(key).checkpoint.next_ciphertext_offset, String(expected.length));
+    if (wait === 'slow manifest' || resumedAtEnd) {
+      // The device needed 55.419 seconds to prepare the manifest on a 30 MB capture.
+      await advance(55_419);
+      assert.equal(finished, false);
+      streamManifest();
+    } else {
+      if (wait === 'stalled manifest chunks') {
+        await advance(55_419);
+        assert.equal(finished, false);
+        streamManifest(true);
+        await settle();
+      }
+      if (wait === 'cancel during preparation') {
+        await advance(1_000);
+        await executor.cancel('canonical');
+        await assert.rejects(operation, error => ['cancelled', 'operation_cancelled'].includes(error.code));
+      } else {
+        if (retryAtEnd) {
+          await advance(60_000);
+          assert.equal(finished, false);
+          notify(lastEnd);
+          await settle();
+          assert.equal(calls.filter(call => call === 'window_ack').length, 2);
+        }
+        // The duplicate final ACK cannot extend the absolute 90-second budget.
+        await advance(29_999);
+        assert.equal(finished, false);
+        await advance(1);
+        assert.equal(finished, true);
+        await assert.rejects(operation, { code: 'timeout', retryable: true });
+      }
+      await observed;
+      assert.ok(!calls.some(call => ['ciphertext-put', 'receipt', 'confirm'].includes(call)));
+      assert.equal(saved.get(key).checkpoint.next_ciphertext_offset, String(expected.length));
+      assert.deepEqual(buffers.get(sink.id), expected);
+      assert.equal(listeners.size, 0);
+      if (retryAtEnd) {
+        // Use the journal from this exact timeout. No new audio or START is needed.
+        const journal = saved.get(key);
+        savedTransfer = { transport: 'ble', journal, checkpoint: journal.checkpoint,
+          native: core.codec('nativeEncryptedUploadV2Checkpoint', { ...local, journal }) };
+        host = makeHost(connectedGeneration, journal.checkpoint);
+        const next = sync('retry-after-manifest-timeout');
+        await Promise.race([retryAtEnd.promise, next]);
+        await settle();
+        await advance(55_419);
+        streamManifest();
+        assert.ok((await next).notifications.some(value => value.Completed));
+        assert.deepEqual(calls.filter(value => ['start', 'resume_request', 'window_ack', 'receipt', 'confirm', 'confirmed'].includes(value)),
+          ['start', 'window_ack', 'window_ack', 'resume_request', 'receipt', 'confirm', 'confirmed']);
+        assert.equal(saved.has(key) || saved.has(wifiKey), false);
+        assert.equal(listeners.size, 0);
+      }
+      await executor.destroy();
+      return;
+    }
+  }
+  if (proposal === 'opening-timeout') {
+    let ended = false;
+    const observed = operation.catch(() => { ended = true; });
+    await Promise.race([firstAck.promise, observed]);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(89_999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ended, false);
+    t.mock.timers.tick(1);
+    await observed;
+  }
+  if (lostOffer) {
+    await assert.rejects(operation);
+    savedTransfer = await readSaved(true);
+    const pending = savedTransfer.journal.bleProposal;
+    assert.equal(pending.accepted, false);
+    assert.equal(pending.point.next_ciphertext_offset, '108');
+    assert.equal(savedTransfer.checkpoint.next_ciphertext_offset, '208');
+    assert.deepEqual(buffers.get(sink.id), retained);
+    if (proposal === 'damaged-offer') pending.point.prefix_sha256[0] ^= 1;
+    host = makeHost(connectedGeneration, null);
+    const retry = sync('resume-pending-offer');
+    if (proposal === 'damaged-offer') {
+      await assert.rejects(retry);
+      assert.equal(calls.filter(c => c === 'resume_request').length, 2);
+      assert.deepEqual(buffers.get(sink.id), retained);
+    } else {
+      assert.ok((await retry).notifications.some(value => value.Completed));
+      assert.equal(calls.filter(c => c === 'resume_request').length, 3);
+      assert.deepEqual(admittedProgress, [['108', '330']]);
+      assert.deepEqual(buffers.get(sink.id), ciphertext);
+    }
+    assert.equal(calls.includes('start'), false);
+    await executor.destroy();
+    return;
+  }
+  if (['failed-first-save', 'lost-first-ack'].includes(proposal)) {
+    await assert.rejects(operation);
+    assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, 270));
+    assert.deepEqual(durableProgress, []);
+    savedTransfer = await readSaved(true);
+    const savedWindow = proposal === 'lost-first-ack';
+    assert.equal(savedTransfer.transport, savedWindow ? 'ble' : 'local_wifi');
+    assert.equal(savedTransfer.checkpoint.next_ciphertext_offset, savedWindow ? '270' : '208');
+    retryFirstWindow = true;
+    host = makeHost(connectedGeneration, savedWindow ? savedTransfer.checkpoint : null);
+    const result = await sync('retry-first-window');
+    assert.ok(result.notifications.some(value => value.Completed));
+    assert.equal(calls.includes('start'), false);
+    assert.deepEqual(durableProgress, ['330']);
+    assert.deepEqual(buffers.get(sink.id), ciphertext);
+    await executor.destroy();
+    return;
+  }
+  if (proposal && !['accepted', 'older', 'same-offset'].includes(proposal)) {
+    await assert.rejects(operation);
+    const recovered = await readSaved(false);
+    assert.deepEqual(recovered.checkpoint, savedTransfer.checkpoint);
+    assert.deepEqual(buffers.get(sink.id), retained);
+    assert(!calls.some(value => ['start', 'window_ack', 'durable-checkpoint', 'confirm'].includes(value)));
+    assert.equal(calls.filter(value => value === 'resume_request').length, ['not-replacement', 'bad-source'].includes(proposal)
+      ? 0 : proposal === 'repeat' ? 2 : 1);
+    if (proposal === 'before-first-window') assert.equal(recovered.journal.bleProposal.accepted, true);
+    if (recovered.journal.bleProposal) {
+      assert.throws(() => bleSource(recovered, { ...material.transfer, wifiPrefixResume: false }), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    }
+    await executor.destroy();
+    return;
+  }
+  if (successor === 'retire-failure') {
+    await assert.rejects(operation);
+    assert.deepEqual(buffers.get(sink.id), retained);
+    assert(!calls.some(value => ['start', 'window_ack', 'confirm'].includes(value)));
+    const staged = saved.get(wifiKey);
+    saved.set(wifiKey, savedTransfer.journal);
+    await assert.rejects(readSaved(true), { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+    saved.set(wifiKey, staged);
+    assert.equal((await readSaved(false)).transport, 'ble');
+    assert(saved.has(wifiKey));
+    ports.persistence.remove = async key => saved.delete(key);
+    assert.equal((await readSaved(true)).checkpoint.owner_revision, 3);
+    assert(!saved.has(wifiKey));
+    await executor.destroy();
+    return;
+  }
   if (successor && !['resume', 'complete'].includes(successor)) {
     await assert.rejects(operation);
+    if (roundTrip) {
+      const recovered = await readSaved(true);
+      assert.deepEqual(recovered.checkpoint, savedTransfer.checkpoint);
+      assert.deepEqual(recovered.priorBle.checkpoint, prior);
+    }
     assert.deepEqual(saved.get('encrypted-upload-v2/canonical-transfer').checkpoint, prior);
     assert.deepEqual(buffers.get(sink.id), retained);
-    assert.equal(calls.includes('resume_request'), !['not-replacement', 'device-rejected', 'bad-prefix'].includes(successor));
+    assert.equal(calls.includes('resume_request'), !['not-replacement', 'device-rejected', 'bad-prefix', 'bad-wifi-tail'].includes(successor));
     assert(!calls.some(value => ['start', 'durable-checkpoint', 'window_ack', 'confirm'].includes(value)));
     assert.deepEqual(durableProgress, []);
     await executor.destroy();
@@ -1111,6 +1591,14 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     await stopped;
     const savedCheckpoint = saved.get('encrypted-upload-v2/canonical-transfer').checkpoint;
     assert.equal(savedCheckpoint.next_ciphertext_offset, '216');
+    if (wifiFallback) {
+      assert.equal(saved.has(wifiKey), false);
+      assert.equal(savedCheckpoint.owner_revision, request.owner_revision);
+      assert.deepEqual(savedCheckpoint.upload_session_uuid, request.upload_session_uuid);
+      const journal = saved.get('encrypted-upload-v2/canonical-transfer');
+      savedTransfer = { transport: 'ble', journal, checkpoint: savedCheckpoint,
+        native: core.codec('nativeEncryptedUploadV2Checkpoint', { ...local, journal }) };
+    }
     assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, 216));
     assert.equal(listeners.size, 0);
     assert.equal(calls.includes('abort'), false);
@@ -1174,6 +1662,12 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   }
   const result = await operation;
   assert.ok(result.notifications.some(value => value.Completed));
+  if (wifiFallback) {
+    assert.deepEqual(calls.filter(value => ['start', 'resume_request'].includes(value)),
+      interrupt ? ['start', 'resume_request'] : ['start']);
+    assert.equal(saved.has(wifiKey), false);
+    assert.equal(saved.has('encrypted-upload-v2/canonical-transfer'), false);
+  }
   if (native === 'fresh') assert.deepEqual(proofs, [['inspect', 0, 0], ['append', 0, 330], ['inspect', 330, 330]]);
   if (native === 'resume') assert.deepEqual(proofs, [
     ['inspect', 0, 0], ['append', 0, 216], ['inspect', 216, 216], ['append', 216, 330], ['inspect', 330, 330],
@@ -1181,25 +1675,33 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   if (native === 'rollback') assert.deepEqual(proofs, [
     ['inspect', 216, 216], ['inspect', 108, 216], ['inspect', 108, 108], ['append', 108, 330], ['inspect', 330, 330],
   ]);
-  const opening = interrupt || rollback || successor ? 'resume_request' : 'start';
+  if (proposal) {
+    assert.deepEqual(admittedProgress, [[proposal === 'older' ? '108' : '208', '330']]);
+    assert.equal(saved.has(wifiKey) || saved.has('encrypted-upload-v2/canonical-transfer'), false);
+    assert.equal(calls.includes('start'), false);
+    assert.deepEqual(proofs.filter(row => row[0] === 'append'), [['append', proposal === 'older' ? 108 : 208, 330]]);
+  }
+  const opening = interrupt || rollback || successor || resumedAtEnd || proposal ? 'resume_request' : 'start';
   const beforeOpening = calls.slice(0, calls.indexOf(opening));
   assert.deepEqual(beforeOpening.filter(call => call.startsWith('blob-result-')).slice(-3),
     ['blob-result-3', 'blob-result-4', 'blob-result-1']);
   assert.equal(calls.includes('expired-retained-authorization'), false);
   const resumedOpening = rollback === 'zero' ? 'start' : 'resume_request';
   const expected = [
+    ...(proposal ? Array(proposal === 'accepted' ? 1 : 2).fill('resume_request') : []),
     ...(successor && !rollback ? ['resume_request', 'durable-checkpoint'] : []),
     ...(rollback ? ['resume_request', 'durable-checkpoint', resumedOpening] : []),
     ...(interrupt ? ['durable-checkpoint', 'window_ack', 'resume_request'] : []),
     ...(duplicate ? ['durable-checkpoint', 'window_ack', 'window_ack'] : []),
-    ...(successor === 'complete' ? [] : ['durable-checkpoint', 'window_ack']),
+    ...(completeCheckpoint ? [] : ['durable-checkpoint', 'window_ack']),
     'reconcile-manifest', 'ciphertext-put', 'manifest-submit', 'finalize', 'receipt', 'confirm', 'confirmed',
   ];
   assert.deepEqual(calls.filter(value => expected.includes(value)), expected);
   // Interrupted writes retire their GATT generation before the write callback.
   // Neither these nor a duplicate ACK can renew a lease.
-  assert.deepEqual(durableProgress, successor === 'complete' ? [] : duplicate ? ['320', '330'] : ['330']);
-  if (successor) assert(!calls.includes('start'));
+  assert.deepEqual(durableProgress, completeCheckpoint ? [] : duplicate ? ['320', '330'] : ['330']);
+  if (successor) assert.equal(calls.includes('start'), rollback === 'zero');
+  if (roundTrip) assert.equal(saved.has(wifiKey), false);
   if (duplicate) {
     assert.equal(report.replayedAcks, 1);
     assert.deepEqual(report.rows.map(row => row[1]), [width, Math.ceil(10 / (320 / width))]);
@@ -1460,6 +1962,45 @@ test('typed window validation agrees with Rust identity and normalization for sa
       }
     }
     assert.throws(() => core.validateWindow(request, { PrepareSession: { material_id: 'material' } }));
+  } finally { core.dispose(); }
+});
+
+test('an uncertain Wi-Fi proposal keeps its BLE sizes across policy and MTU changes', async () => {
+  const { planWifiProposal, bleResumeWriteBytes } = loadSource('transferCheckpoint.ts');
+  const core = loadSource('core.ts').createGeneratedJsCore();
+  try {
+    const vectors = JSON.parse(readFileSync(new URL('../../../../../protocol/vectors/encrypted-upload-v2.json', import.meta.url), 'utf8'));
+    const capability = Buffer.from(vectors.cases.find(v => v.name === 'capability').inputHex, 'hex');
+    capability.writeUInt32LE(383, 4);
+    capability.writeUInt16LE(481, 12);
+    capability.writeUInt16LE(64, 14);
+    capability.writeUInt16LE(64, 20);
+    const meta = core.codec('nativeEncryptedUploadV2Capability', { bytes: [...capability] });
+    const decision = { profile: 'encrypted_upload_v2', uploadSessionId: '11111111-1111-1111-1111-111111111111',
+      ownerRevision: 3, securityPolicy: 'v2_preferred', materialRegistrationId: 'material' };
+    const local = { scope: 'account', serialNumber: 'C8SU2XXWHI',
+      recording: { uuid: '22222222-2222-2222-2222-222222222222', generation: 9, ciphertextLength: '5000000',
+        ciphertextSha256: '33'.repeat(32) } };
+    for (const [width, payload, limit] of [[16, 216, 64], [64, 481, 16]]) {
+      const proposal = { accepted: false, point: {
+        device: local.serialNumber, recording: Array(16).fill(34), recording_generation: 9,
+        upload_session_uuid: Array(16).fill(17), owner_revision: 3, transport_session_id: '42',
+        checkpoint_revision: 1, next_ciphertext_offset: '108', prefix_sha256: Array(32).fill(77),
+        window_packets: width, data_payload_bytes: payload,
+      } };
+      const checkpoint = planWifiProposal(core, local, proposal, decision, '43');
+      const plan = core.codec('planEncryptedUploadV2Request', { serialNumber: local.serialNumber, recording: local.recording,
+        capabilityBytes: [...capability], decision, transportSessionId: '43', sinkId: checkpoint.sinkRegistrationId,
+        maximumWriteBytes: await bleResumeWriteBytes(checkpoint, meta, decision, 512), bleWindowLimit: limit, checkpoint });
+      assert.equal(plan.window_packets, width);
+      assert.equal(plan.data_payload_bytes, payload);
+      assert.equal(plan.transport_session_id, '43');
+      assert.equal(proposal.point.transport_session_id, '42');
+      assert.throws(() => planWifiProposal(core, local, proposal, decision, '42'));
+      assert.throws(() => planWifiProposal(core, local, proposal, { ...decision, uploadSessionId: local.recording.uuid }, '43'));
+      assert.equal(planWifiProposal(core, local, proposal, { ...decision, ownerRevision: 4 }, '43'), null);
+      await assert.rejects(bleResumeWriteBytes(checkpoint, meta, decision, 100), { code: 'BOTA_UPLOAD_BLE_RESUME_MTU' });
+    }
   } finally { core.dispose(); }
 });
 

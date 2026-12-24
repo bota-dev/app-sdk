@@ -296,6 +296,60 @@ fn start_with_checkpoint(value: EncryptedUploadV2Checkpoint) -> EncryptedUploadV
 }
 
 #[test]
+fn wifi_proposal_can_retry_one_proven_device_point_before_any_save_or_truncate() {
+    for (offset, revision, accept) in [
+        (64, 2185, true),
+        (128, 2185, true),
+        (128, 1, false),
+        (129, 2, false),
+        (0, 0, false),
+        (0, 1, false),
+        (64, 0, false),
+    ] {
+        let mut coordinator = EncryptedUploadV2BatchCoordinator::new(request()).unwrap();
+        coordinator.start().unwrap();
+        let mut prefix = checkpoint();
+        prefix.checkpoint_revision = 1;
+        assert_eq!(
+            coordinator
+                .dispatch(EncryptedUploadV2BatchEvent::WifiPrefixProposed(
+                    prefix.clone()
+                ))
+                .unwrap(),
+            vec![EncryptedUploadV2Action::PrepareSession]
+        );
+        let prepared = EncryptedUploadV2BatchEvent::SessionPrepared {
+            authorization_sha256: [0x66; 32],
+        };
+        assert_eq!(
+            coordinator.dispatch(prepared).unwrap(),
+            vec![EncryptedUploadV2Action::StartTransfer {
+                checkpoint: Some(prefix.clone()),
+                authorization_sha256: [0x66; 32]
+            }]
+        );
+        let mut point = prefix;
+        point.next_ciphertext_offset = offset;
+        point.checkpoint_revision = revision;
+        let offer = EncryptedUploadV2BatchEvent::ResumeReconciled {
+            checkpoint: point.clone(),
+        };
+        let actions = coordinator.dispatch(offer.clone()).unwrap();
+        if accept {
+            assert_eq!(
+                actions,
+                vec![EncryptedUploadV2Action::StartTransfer {
+                    checkpoint: Some(point),
+                    authorization_sha256: [0x66; 32]
+                }]
+            );
+            coordinator.dispatch(offer).unwrap();
+        }
+        assert_eq!(coordinator.status(), EncryptedUploadV2BatchStatus::Failed);
+    }
+}
+
+#[test]
 fn proved_lower_checkpoint_is_saved_then_truncated_and_retried_once() {
     let mut lower = checkpoint();
     lower.checkpoint_revision = 2;

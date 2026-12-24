@@ -12,13 +12,14 @@ export interface SavedTransfer {
   checkpoint: Fields;
   journal: Fields;
   native: JsValue | null;
-  staleKey?: string;
+  priorBle?: SavedTransfer;
 }
 
-/** Both transports open the same immutable, scoped file. During a BLE to WiFi
- * commit the replacement is durable before we retire the BLE journal. */
+/** Both transports open the same scoped file. Wi-Fi owns partial downloads
+ * until a peer-approved BLE replacement has been written and read back. */
 export async function readTransferCheckpoint(core: Pick<RawJsCoreFactory, 'codec'>,
-  persistence: JsPersistencePort, local: JsValue, context: JsHostContext): Promise<SavedTransfer | undefined> {
+  persistence: JsPersistencePort, local: JsValue, context: JsHostContext,
+  finishHandoff = false): Promise<SavedTransfer | undefined> {
   const scope = fields(local).scope;
   if (scope !== persistence.namespace) return conflict();
   const identity = fields(core.codec('encryptedUploadV2LocalIdentity', local));
@@ -40,11 +41,24 @@ export async function readTransferCheckpoint(core: Pick<RawJsCoreFactory, 'codec
   if (journal.scope !== scope || typeof journal.sinkId !== 'string' || !journal.sinkId) return conflict();
   const checkpoint = fields(journal.checkpoint);
   if (previous) {
-    const older = previous.checkpoint.owner_revision;
-    const newer = checkpoint.owner_revision;
-    if (typeof older !== 'number' || typeof newer !== 'number' || !Number.isSafeInteger(newer) || newer <= older) return conflict();
-  }
-  return { transport: 'local_wifi', journal, checkpoint, native: null, ...(previous ? { staleKey: key } : {}) };
+    const bleOwner = previous.checkpoint.owner_revision;
+    const wifiOwner = checkpoint.owner_revision;
+    if (typeof bleOwner !== 'number' || typeof wifiOwner !== 'number' || !Number.isSafeInteger(wifiOwner) || wifiOwner <= 0) return conflict();
+    if (bleOwner >= wifiOwner) {
+      // A crash can separate BLE readback from Wi-Fi retirement. Only the
+      // exact staged journal proves which replacement was committed.
+      // The Wi-Fi handle is opaque. Compare the validated BLE registration
+      // with the logical recording key, never with the handle returned by open.
+      if (bleOwner === wifiOwner || previous.journal.sinkRegistrationId !== identity.sinkId || !journal.bleCommit
+          || canonical(journal.bleCommit) !== canonical(previous.journal)) return conflict();
+      if (finishHandoff) {
+        if (canonical(await persistence.load(key, context)) !== canonical(previous.journal)) return conflict();
+        await retireCheckpoint(persistence, key + '/local-wifi', context, journal);
+      }
+      return previous;
+    }
+  } else if (journal.bleCommit && !journal.bleProposal) return conflict();
+  return { transport: 'local_wifi', journal, checkpoint, native: null, priorBle: previous };
 }
 
 /** Capacity can change on reconnect. Keep the original parameters and ask the
@@ -79,7 +93,38 @@ export interface TransferOwner {
   published: boolean;
   /** Negotiated by the managed provider for firmware that migrates a durable BLE prefix. */
   blePrefixResume?: boolean;
+  wifiPrefixResume?: boolean;
   previousOwner?: { sessionId: string; ownerRevision: number };
+  previousBleOwner?: { sessionId: string; ownerRevision: number };
+}
+
+export function proposeWifiPrefix(saved: SavedTransfer | undefined, owner: TransferOwner | undefined): boolean {
+  if (saved?.transport !== 'local_wifi') return false;
+  const point = saved.checkpoint;
+  const enabled = owner?.transport === 'ble' && owner.wifiPrefixResume === true && !owner.published
+    && point.next_ciphertext_offset !== '0' && point.next_ciphertext_offset !== point.ciphertext_length;
+  if (!enabled && saved.journal.bleProposal) return conflict();
+  return enabled;
+}
+
+/** Wi-Fi may have advanced beyond the last BLE window. Keep its owner for
+ * Wi-Fi validation and use only the independently proven BLE parent on air. */
+export function bleSource(saved: SavedTransfer | undefined, owner: TransferOwner | undefined): SavedTransfer | undefined {
+  if (saved?.transport !== 'local_wifi') return saved;
+  if (proposeWifiPrefix(saved, owner)) return undefined;
+  const ble = saved.priorBle;
+  if (!ble || owner?.transport !== 'ble' || owner.published || !owner.blePrefixResume
+      || ble.checkpoint.next_ciphertext_offset === '0'
+      || saved.checkpoint.next_ciphertext_offset === saved.checkpoint.ciphertext_length) return undefined;
+  const parent = owner.previousBleOwner;
+  const native = fields(ble.native);
+  const wifiOffset = saved.checkpoint.next_ciphertext_offset;
+  if (!parent || !owner.previousOwner || parent.sessionId !== native.uploadSessionId
+      || parent.ownerRevision !== native.ownerRevision || parent.ownerRevision >= owner.previousOwner.ownerRevision
+      || parent.sessionId === owner.previousOwner.sessionId
+      || typeof wifiOffset !== 'string' || !/^[1-9][0-9]{0,19}$/.test(wifiOffset)
+      || BigInt(String(native.nextCiphertextOffset)) > BigInt(wifiOffset)) return conflict();
+  return ble;
 }
 
 /** A planning candidate only. Never publish it to storage or substitute it for
@@ -90,11 +135,28 @@ export function planBleCheckpoint(checkpoint: JsValue, owner: TransferOwner | un
   if (!checkpoint || owner?.blePrefixResume !== true || owner.transport !== 'ble' || owner.published) return checkpoint;
   const old = fields(checkpoint);
   if (old.ownerRevision === decision.ownerRevision || old.nextCiphertextOffset === '0') return checkpoint;
-  const prior = owner.previousOwner;
+  const prior = owner.previousBleOwner ?? owner.previousOwner;
   if (!prior || prior.sessionId !== old.uploadSessionId || prior.ownerRevision !== old.ownerRevision
       || decision.ownerRevision <= prior.ownerRevision || decision.uploadSessionId.toLowerCase() === prior.sessionId.toLowerCase()
       || old.transportSessionId === transportSessionId) return conflict();
   return { ...old, uploadSessionId: decision.uploadSessionId, ownerRevision: decision.ownerRevision, transportSessionId };
+}
+
+/** An unanswered proposal may already be durable on the peer. Reuse its
+ * negotiated sizes on this owner, without treating it as a committed window. */
+export function planWifiProposal(core: Pick<RawJsCoreFactory, 'codec'>, local: Fields, proposal: JsValue,
+  decision: { uploadSessionId: string; ownerRevision: number }, transportSessionId: string): JsValue {
+  const point = fields(fields(proposal).point);
+  if (point.owner_revision !== decision.ownerRevision) return null;
+  if (point.transport_session_id === transportSessionId) return conflict();
+  const identity = fields(core.codec('encryptedUploadV2LocalIdentity', local));
+  const native = fields(core.codec('nativeEncryptedUploadV2Checkpoint', { ...local, journal: {
+    version: 1, scope: local.scope!, sinkRegistrationId: identity.sinkId!, checkpoint: point,
+    receiverCheckpoint: { revision: point.checkpoint_revision!, next_ciphertext_offset: point.next_ciphertext_offset!,
+      prefix_sha256: point.prefix_sha256!, highest_contiguous_sequence: 0 },
+  } }));
+  if (native.uploadSessionId !== decision.uploadSessionId) return conflict();
+  return { ...native, transportSessionId };
 }
 
 /** A hint for radio admission only. Resume still verifies the actual file and its digest. */
@@ -138,7 +200,11 @@ export function canonical(value: JsValue): string {
   return JSON.stringify(value);
 }
 
-export async function retireCheckpoint(store: JsPersistencePort, key: string, context: JsHostContext): Promise<void> {
+export async function retireCheckpoint(store: JsPersistencePort, key: string, context: JsHostContext, expected?: Fields): Promise<void> {
+  if (expected && (canonical(await store.load(key, context)) !== canonical(expected)
+      || store.namespace !== expected.scope || context.signal.aborted)) {
+    throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+  }
   await store.remove(key, context);
   if (await store.load(key, context) !== null) {
     throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);

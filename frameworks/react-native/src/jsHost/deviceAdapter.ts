@@ -20,7 +20,7 @@ import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceContr
 import { JsFileEffects } from './fileEffects';
 import { JsEncryptedUploadV2Catalog, JsEncryptedUploadV2Host, JsUploadContextExchange } from './encryptedUploadV2';
 import type { JsEncryptedUploadV2Material } from './encryptedUploadV2';
-import { bleResumeWriteBytes, checkpointCoversRecording, planBleCheckpoint, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
+import { bleResumeWriteBytes, bleSource, checkpointCoversRecording, planBleCheckpoint, planWifiProposal, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
 import { JsMaterialEffects } from './materialEffects';
 import { JsStreamingEffects } from './streamingEffects';
 import { validateJsHostPorts } from './ports';
@@ -1091,7 +1091,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               const capability = await uploadCapabilities(device, context);
               if (!(capability instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
               const nativeCapability = { ...object(core.codec('nativeEncryptedUploadV2Capability', { bytes: Array.from(capability) })) };
-              const saved = await readTransferCheckpoint(core, ports.persistence, capture, context);
+              const saved = await readTransferCheckpoint(core, ports.persistence, capture, context, true);
               checkLease(lease, context.operation);
               let localCapability: Uint8Array | undefined;
               let localWifiMarkersVersion: number | undefined;
@@ -1116,13 +1116,19 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               // caller need not remember that owner's transport to finish it.
               const useWifi = useWifiForTransfer(localWifi, selected.material.transfer, saved, recording.ciphertextLength);
               if (useWifi && !localCapability) await readWifi();
-              const checkpoint = useWifi ? null : saved?.native ?? null;
+              const source = useWifi ? undefined : bleSource(saved, selected.material.transfer);
+              const checkpoint = source?.native ?? null;
               checkLease(lease, context.operation);
               let transportSessionId = (++registration).toString();
-              if (checkpoint && object(checkpoint).transportSessionId === transportSessionId) {
+              const proposal = saved?.journal.bleProposal;
+              while ((checkpoint && object(checkpoint).transportSessionId === transportSessionId)
+                || saved?.priorBle?.checkpoint.transport_session_id === transportSessionId
+                || (proposal && object(object(proposal).point!).transport_session_id === transportSessionId)) {
                 transportSessionId = (++registration).toString();
               }
-              const plannedCheckpoint = planBleCheckpoint(checkpoint, selected.material.transfer, decision, transportSessionId);
+              const plannedCheckpoint = !useWifi && proposal
+                ? planWifiProposal(core, capture, proposal, decision, transportSessionId)
+                : planBleCheckpoint(checkpoint, selected.material.transfer, decision, transportSessionId);
               const maximumWriteBytes = plannedCheckpoint === null ? device.mtu - 3 :
                 await bleResumeWriteBytes(plannedCheckpoint, nativeCapability, decision, device.mtu,
                   ports.ble.getMtu ? () => executor.gatt(context, () => ports.ble.getMtu!(device.id, context)) : undefined);
@@ -1145,9 +1151,9 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                   try { return await work(); }
                   finally { lease.grantReserved = false; pumpControls(); }
                 },
-                priorCheckpoint: checkpoint === null ? null : saved!.checkpoint,
+                priorCheckpoint: checkpoint === null ? null : source!.checkpoint,
                 savedTransfer: saved, allowHotspotJoin: localWifi,
-                onLocalWifiProgress: onProgress,
+                onTransferProgress: onProgress,
                 expectedMarkersRequired: recording.markersRequired === true,
                 checkOwner: owner => checkWorkflowOwner(owner, device.serialNumber),
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),

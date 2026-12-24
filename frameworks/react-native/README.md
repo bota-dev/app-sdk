@@ -800,10 +800,30 @@ Keep Bluetooth available until the device reports completion.
 The same transfer progress callback reports new local WiFi bytes after
 checkpoint readback. A full byte count still requires cloud and device
 confirmation. After a confirmed hotspot failure, wait for cleanup before
-requesting managed Bluetooth recovery of the same capture. Bluetooth may
-restart at zero after the SDK verifies a new owner and the device accepts
-START. Stop, integrity errors, rejected authorization and uncertain cleanup
-must never initiate a fallback.
+requesting managed Bluetooth recovery of the same capture. For a paired
+integration build, see [returning to BLE](../../docs/parity/local-wifi.md#returning-to-ble)
+for the separate `blePrefixResume` and `wifiPrefixResume` options.
+With no eligible checkpoint or pending handoff, Bluetooth can restart at
+zero after the SDK verifies a new owner and the device accepts START.
+Stop, integrity errors, rejected authorization and uncertain cleanup must
+never initiate a fallback.
+
+On the generated React Native BLE path, the opening reply budget after a
+successful GATT write is 90 seconds for RESUME on ciphertext files of at
+least 16 MiB and for all eligible Wi-Fi prefix proposals. Smaller ordinary
+resumes and fresh START keep the 30-second budget. This provisional threshold
+is based on total ciphertext length. It does not extend a signed grant.
+
+The device has a separate 90 seconds to prepare its first manifest chunk
+after the final durable window ACK or an
+accepted resume at the exact ciphertext length. The usual 30-second idle
+timeout applies during audio transfer and between manifest chunks. A timeout
+retains the checkpoint for recovery of the same capture. Wait for completion
+before removing the task, even when transfer progress reaches 100%.
+For marked recordings over BLE and local Wi-Fi, the SDK requires both
+receipts and an exact device completion status after CONFIRM. A missing
+notification permits one status read on the same link. If that fails,
+retain the file and checkpoint and reconcile the original recording.
 
 The JS host accepts manifest chunks that arrive on the storage monitor before
 the matching PREPARED control notification. It still requires authenticated

@@ -38,6 +38,8 @@ struct Opening {
     #[serde(default)]
     include_rejected_checkpoint: bool,
     #[serde(default)]
+    wifi_prefix_proposal: bool,
+    #[serde(default)]
     bytes: Vec<u8>,
 }
 
@@ -95,6 +97,8 @@ struct Authorization {
     checkpoint: Option<EncryptedUploadV2Checkpoint>,
     #[serde(default)]
     markers_required: Option<bool>,
+    #[serde(default)]
+    require_replacement: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -439,12 +443,24 @@ fn accept_opening(input: Opening) -> Result<Option<OpeningReply>, DeviceSdkError
                 reject.common.transport_session_id == request.transport_session_id,
                 "RESUME rejection belongs to another transport session",
             )?;
+            let valid_point = if input.wifi_prefix_proposal {
+                input.include_rejected_checkpoint
+                    && input.checkpoint.as_ref().is_some_and(|point| {
+                        point.next_ciphertext_offset < request.ciphertext_length
+                            && point.allows_wifi_prefix_offer(
+                                reject.checkpoint_revision,
+                                reject.next_ciphertext_offset,
+                            )
+                    })
+            } else {
+                reject.checkpoint_revision < checkpoint.revision
+                    && reject.next_ciphertext_offset < checkpoint.next_ciphertext_offset
+                    && ((reject.next_ciphertext_offset == 0) == (reject.checkpoint_revision == 0))
+            };
             identity(
                 input.checkpoint.is_some()
                     && reject.reason == wire::ENCRYPTED_UPLOAD_V2_RESULT_CHECKPOINT_MISMATCH
-                    && reject.checkpoint_revision < checkpoint.revision
-                    && reject.next_ciphertext_offset < checkpoint.next_ciphertext_offset
-                    && ((reject.next_ciphertext_offset == 0) == (reject.checkpoint_revision == 0)),
+                    && valid_point,
                 "RESUME rejection cannot reconcile the durable checkpoint",
             )?;
             if !input.include_rejected_checkpoint {
@@ -657,6 +673,10 @@ fn admit_authorization(input: Authorization) -> Result<AdmittedDocument, DeviceS
     )?;
     let auth = decode_encrypted_upload_v2_authorization_identity(ordinary)?;
     let replacement = auth.flags & 8 != 0;
+    identity(
+        !input.require_replacement || replacement,
+        "Wi-Fi prefix requires a signed replacement",
+    )?;
     validate_encrypted_upload_v2_capabilities_admission(request.capabilities, replacement)?;
     if let Some(expected) = input.markers_required {
         identity(
@@ -771,6 +791,7 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
             bytes: input.authorization.clone(),
             checkpoint: None,
             markers_required: Some(input.markers_required),
+            require_replacement: false,
         })?
         .marker_context_digest;
         !input.markers_required
