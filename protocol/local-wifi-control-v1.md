@@ -6,6 +6,12 @@
 **Scope:** Encrypted-v2 local WiFi control. Implementation and qualification
 remain tracked in [the single checklist](../docs/parity/local-wifi.md).
 
+This document covers the existing profile 2 control key. The proposed
+[HTTPS handover extension](local-wifi-handover-v1.md) keeps its 300-second
+lifetime and retires the key on commit. A separate signed grant then governs
+the offline reader. Without an explicitly negotiated handover, the rules below
+continue through teardown.
+
 ## 1. Decision and Existing Authorities
 
 Use one backend-authorized, short-lived symmetric control key per physical BLE

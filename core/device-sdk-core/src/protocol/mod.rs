@@ -53,6 +53,9 @@ pub use local_wifi::*;
 mod local_wifi_transfer;
 pub use local_wifi_transfer::*;
 
+mod local_wifi_handover;
+pub use local_wifi_handover::*;
+
 mod local_wifi_control;
 pub use local_wifi_control::*;
 

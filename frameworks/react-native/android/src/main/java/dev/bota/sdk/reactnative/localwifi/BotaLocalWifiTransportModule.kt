@@ -81,6 +81,7 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
         var joined = false
         var joining = false
         var opened = false
+        var handover = false
         var readerActive = false
         var deadline = 0L
         var expiresAtRealtime = Long.MAX_VALUE
@@ -155,6 +156,7 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
             lock.withLock {
                 while (readerActive) idle.awaitUninterruptibly()
                 http = null
+                if (handover && !retiring) { opened = false; readerRetiring = false }
             }
         }
         fun close() {
@@ -320,6 +322,41 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
             retire(owner)
             throw failure
         } finally { owner.lock.withLock { owner.joining = false; owner.idle.signalAll() } }
+    }
+    override fun commitHandover(handle: String, remainingMs: Double, promise: Promise) = connected(handle, promise) { owner ->
+        require(remainingMs.isFinite() && remainingMs > 0 && remainingMs <= 7_200_000.0)
+        owner.lock.withLock {
+            check(owner.joined && !owner.retiring && !owner.readerRetiring && !owner.handover &&
+                !owner.opened && !owner.readerActive && !owner.expired(SystemClock.elapsedRealtime()))
+            owner.handover = true
+            owner.deadline = System.nanoTime() + (remainingMs * 1_000_000).toLong()
+            owner.expiresAtRealtime = SystemClock.elapsedRealtime() + remainingMs.toLong()
+        }
+        null
+    }
+    override fun post(handle: String, inputJSON: String, promise: Promise) = connected(handle, promise) { owner ->
+        val data = input(inputJSON)
+        val hex = data.getString("spkiHex")
+        val timeout = data.getDouble("timeoutMs")
+        require(hex.matches(Regex("[0-9a-f]{64}")) && timeout.isFinite() && timeout > 0 && timeout <= 10_000)
+        val pin = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val reader = owner.lock.withLock {
+            check(owner.joined && !owner.retiring && !owner.readerRetiring && !owner.readerActive && !owner.opened && owner.http == null)
+            val deadline = minOf(owner.deadline, System.nanoTime() + (timeout * 1_000_000).toLong())
+            checkNotNull(owner.network).reader(data.getString("ipv4"), data.getInt("port"), pin, deadline).also {
+                owner.http = it; owner.readerActive = true
+            }
+        }
+        try {
+            val (headers, bytes) = reader.post(data.getString("path"), Base64.decode(data.getString("body"), Base64.NO_WRAP))
+            owner.lock.withLock { check(!owner.retiring && !owner.readerRetiring) }
+            JSONObject().put("status", headers.status).put("contentType", headers.values["content-type"])
+                .put("body", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString()
+        } finally {
+            try { reader.close() } finally {
+                owner.lock.withLock { owner.http = null; owner.readerActive = false; owner.idle.signalAll() }
+            }
+        }
     }
     override fun open(handle: String, inputJSON: String, promise: Promise) = connected(handle, promise) { owner ->
         val data = input(inputJSON)

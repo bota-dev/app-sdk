@@ -7,6 +7,8 @@ export interface Spec extends TurboModule {
   preflight(): Promise<void>;
   createLease(): Promise<string>;
   join(handle: string, inputJSON: string): Promise<string | null>;
+  post(handle: string, inputJSON: string): Promise<string>;
+  commitHandover(handle: string, remainingMs: number): Promise<void>;
   open(handle: string, inputJSON: string): Promise<string>;
   read(handle: string, maximumLength: number): Promise<string | null>;
   closeReader(handle: string): Promise<void>;

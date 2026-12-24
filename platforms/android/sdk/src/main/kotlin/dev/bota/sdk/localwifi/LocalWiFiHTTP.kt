@@ -18,6 +18,8 @@ import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.TlsVersion
 
@@ -68,10 +70,31 @@ public class LocalWiFiHTTP(
             .header("Authorization", "Bearer $bearer").header("Accept-Encoding", "identity")
             .header("Connection", "close")
         if (offset != "0") request.header("Range", "bytes=$offset-").header("If-Match", etag)
+        return execute(request.build())
+    }
+    public fun post(path: String, body: ByteArray): Pair<Headers, ByteArray> {
+        require(path.matches(Regex("/v1/local-wifi/(takeover|status|finish|stop|close)")) && body.size in 1..469)
+        val request = Request.Builder().url("https://$ipv4:$port$path")
+            .post(body.toRequestBody("application/octet-stream".toMediaType()))
+            .header("Cache-Control", "no-store").header("Connection", "close")
+            .header("Accept-Encoding", "identity").build()
+        val headers = execute(request)
+        val length = headers.values.getValue("content-length").toInt()
+        require(length in 1..184 && headers.values["content-encoding"] == null)
+        val result = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val data = checkNotNull(read(length - offset))
+            data.copyInto(result, offset)
+            offset += data.size
+        }
+        return headers to result
+    }
+    private fun execute(request: Request): Headers {
         val owned = lock.withLock {
             check(!closed && !opened && deadlineNanos > System.nanoTime())
             opened = true; active++
-            client.newCall(request.build()).also { call = it; it.timeout().deadlineNanoTime(deadlineNanos) }
+            client.newCall(request).also { call = it; it.timeout().deadlineNanoTime(deadlineNanos) }
         }
         try {
             val result = owned.execute()

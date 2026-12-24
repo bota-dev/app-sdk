@@ -22,6 +22,7 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
         var retiring = false
         var joining: Task<Void, any Error>?
         var didJoin = false
+        var handover = false
         var opened = false
         var readerRetiring = false
         var deadline = DispatchTime.now()
@@ -128,6 +129,51 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
             return nil
         }
     }
+    @objc(commitHandover:remainingMs:completion:)
+    public func commitHandover(_ id: String, remainingMs: Double, completion: @escaping @Sendable (String?, NSError?) -> Void) {
+        dispatch(completion) {
+            try self.foreground()
+            let owner = try self.entry(id)
+            guard !owner.retiring, !owner.readerRetiring, !owner.handover, owner.didJoin, !owner.opened,
+                  owner.active == nil, DispatchTime.now() < owner.deadline,
+                  remainingMs.isFinite, remainingMs > 0, remainingMs <= 7_200_000 else { throw LocalWiFiTransportError.closed }
+            owner.handover = true
+            owner.deadline = .now() + .nanoseconds(Int(remainingMs * 1_000_000))
+            return nil
+        }
+    }
+    @objc(post:inputJSON:completion:)
+    public func post(_ id: String, inputJSON: String, completion: @escaping @Sendable (String?, NSError?) -> Void) {
+        dispatch(completion) {
+            try self.foreground()
+            let owner = try self.entry(id), data = try self.input(inputJSON)
+            guard !owner.retiring, !owner.readerRetiring, owner.didJoin, !owner.opened, owner.http == nil, owner.active == nil,
+                  let ipv4 = data["ipv4"] as? String, let port = data["port"] as? Int, let portValue = UInt16(exactly: port),
+                  let timeout = data["timeoutMs"] as? Double, timeout.isFinite, timeout > 0, timeout <= 10_000,
+                  let hex = data["spkiHex"] as? String, hex.count == 64,
+                  hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let path = data["path"] as? String, let encoded = data["body"] as? String, let body = Data(base64Encoded: encoded)
+            else { throw LocalWiFiTransportError.invalidInput }
+            let chars = Array(hex)
+            let pin = Data(stride(from: 0, to: chars.count, by: 2).map { UInt8(String(chars[$0...($0 + 1)]), radix: 16)! })
+            let deadline = min(owner.deadline, .now() + .nanoseconds(Int(timeout * 1_000_000)))
+            let http = try LocalWiFiHTTP(ipv4: ipv4, port: portValue, spkiSHA256: pin, deadline: deadline)
+            owner.http = http
+            let task = Task<String?, any Error> {
+                let (response, payload) = try await http.post(path: path, body: body)
+                let bytes = try JSONSerialization.data(withJSONObject: ["status": response.status,
+                    "contentType": response.headers["content-type"] ?? "", "body": payload.base64EncodedString()])
+                return String(decoding: bytes, as: UTF8.self)
+            }
+            owner.active = task
+            let result = await task.result
+            await http.close()
+            owner.http = nil
+            owner.active = nil
+            guard !owner.retiring, !owner.readerRetiring else { throw LocalWiFiTransportError.closed }
+            return try result.get()
+        }
+    }
     @objc(open:inputJSON:completion:)
     public func open(_ id: String, inputJSON: String, completion: @escaping @Sendable (String?, NSError?) -> Void) {
         dispatch(completion) {
@@ -182,6 +228,7 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
         await owner.http?.close()
         _ = await active?.result
         owner.http = nil
+        if owner.handover && !owner.retiring { owner.opened = false; owner.readerRetiring = false }
     }
     @objc(closeReader:completion:)
     public func closeReader(_ id: String, completion: @escaping @Sendable (String?, NSError?) -> Void) {

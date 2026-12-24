@@ -172,6 +172,31 @@ assert.equal(codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind: 8, wri
 assert.equal(codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind: 8, writeId: 7, bytes: [100, 2, 8, 0, 8, 0, 0, 0, 0, 0] }).result, null);
 assert.equal(codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind: 8, writeId: 7, bytes: [100, 2, 8, 0, 7, 0, 0, 0, 14, 0] }).ok, false);
 
+const handover = JSON.parse(readFileSync(resolve(root, 'core/device-sdk-core/tests/fixtures/local-wifi-handover.json'), 'utf8'));
+const localRpc = input => codec('localWifiTransfer', input).result;
+const handoverBytes = hex => [...Buffer.from(hex, 'hex')];
+assert.equal(localRpc({ op: 'HandoverCapability', bytes: [1] }), true);
+const pair = localRpc({ op: 'HandoverCreate', session_id: '7', owner_revision: 2,
+  response_json: JSON.stringify(handover.grant_response) });
+for (const [name, vector] of Object.entries(handover.operations)) {
+  const body = handoverBytes(vector.request_hex);
+  const message = localRpc({ op: 'HandoverPost', name, id: pair.id, prepared: handoverBytes(handover.prepared_hex),
+    request_id: body.slice(32, 48), finish: name === 'finish' ? body.slice(48, 172) : [] });
+  assert.deepEqual(message.body, body);
+  assert.equal(message.path, vector.path);
+  const bytes = handoverBytes(vector.response_hex);
+  const result = localRpc({ op: 'HandoverResponse', id: pair.id, request: body, status: vector.http_status, bytes });
+  assert.deepEqual(result.evidence, bytes.slice(56));
+}
+localRpc({ op: 'HandoverFree', id: pair.id });
+localRpc({ op: 'ControlFree', id: pair.id });
+const queryFrame = handoverBytes(handover.ble_history_query_hex);
+const historySession = Buffer.from(queryFrame).readBigUInt64LE(4).toString();
+assert.deepEqual(localRpc({ op: 'ResultQuery', session_id: historySession, old_session_id: '7',
+  grant_id: pair.grantId }), queryFrame);
+assert.equal(localRpc({ op: 'ResultRead', session_id: historySession, grant_id: pair.grantId,
+  prepared: handoverBytes(handover.prepared_hex), bytes: handoverBytes(handover.ble_history_result_hex) }).link, 0);
+
 const controlVector = JSON.parse(readFileSync(resolve(root, 'protocol/local-wifi-control-v1.vector.json'), 'utf8'));
 const control = codec('localWifiTransfer', { op: 'ControlCreate', session_id: controlVector.sessionId, response_json: JSON.stringify(controlVector.response) });
 assert.equal(control.ok, true);

@@ -622,3 +622,36 @@ test('workflow terminal errors preserve the sanitized reason after joined cleanu
   try { await assert.rejects(executor.run({}, options), { code: 'integrity_failed', reason: 'sequence_gap', retryable: true }); }
   finally { await executor.destroy(); }
 });
+
+for (const source of ['OS', 'manual']) test('handover keeps only the dispatched transfer alive across a disconnect from ' + source, async () => {
+  const operation = 'TransferRecording';
+  const f = fixture([{ Ble: { Connect: { peripheral_id: 'link' } } }], input => {
+    if (input.event.kind.Ble?.Connected) return {
+      effects: [f.envelope({ HostMaterial: { Load: {} } })], status: { Running: { operation } },
+    };
+  });
+  const executor = new BotaJsHostExecutor(f.factory, f.ports);
+  let received = false;
+  executor.registerHandler('HostMaterial', async (_effect, context) => {
+    assert.throws(() => executor.handoverDispatched({ ...context, operationId: 'other' }), { code:'stale_host_owner' });
+    const disconnect = async lease => {
+      assert.equal(lease.operationId, 'wifi');
+      await executor.gatt(lease, async () => executor.didDisconnect('link'));
+    };
+    assert.equal(await executor.disconnectHandover('wifi', disconnect), false);
+    executor.handoverDispatched(context);
+    assert.equal(await executor.disconnectHandover('different', disconnect), false);
+    if (source === 'manual') assert.equal(await executor.disconnectHandover('wifi', disconnect), true);
+    else assert.equal(await executor.peripheralDisconnected('link'),true);
+    assert.equal(executor.connectedPeripheralId,undefined);
+    assert.equal(context.signal.aborted,false);
+    executor.check(context);
+    received = true;
+    return { HostMaterial: { Loaded: {} } };
+  });
+  await executor.run({}, { operation, operationId:'wifi' });
+  assert.equal(received,true);
+  assert.equal(f.calls.some(call => call.action === 'cancel'),false);
+  await executor.direct('next',async () => {});
+  await executor.destroy();
+});

@@ -69,6 +69,7 @@ interface OperationLease {
   cancelled: boolean;
   providerDrained?: boolean;
   grantReserved?: boolean;
+  handoverDispatched?: boolean;
 }
 interface ProfileRequest {
   operationId: string;
@@ -181,8 +182,9 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   const fileEffects = ports.files ? new JsFileEffects(ports.files, ports.persistence.namespace,
     handle => recordingUploads?.acquireWritable(handle) ?? (() => {}), ports.onFirmwareDiagnostic) : undefined;
   const checkLease = (lease: OperationLease, operation: string) => {
-    if (connection?.generation !== lease.physicalGeneration || connection.device.id !== lease.device.id ||
-        connection.device.serialNumber !== lease.device.serialNumber || ports.persistence.namespace !== lease.scope ||
+    const offline = lease.handoverDispatched && !connection && retiredPhysicalGenerations.has(lease.physicalGeneration);
+    if ((!offline && (connection?.generation !== lease.physicalGeneration || connection.device.id !== lease.device.id ||
+        connection.device.serialNumber !== lease.device.serialNumber)) || ports.persistence.namespace !== lease.scope ||
         ports.signal?.aborted || destroyed) throw new BotaJsHostError('identity_mismatch', operation);
     ports.checkScope?.();
   };
@@ -819,6 +821,16 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       cancelQueuedControls();
       try {
         const active = executor.activeOperationId;
+        const lease = active ? operationLeases.get(active) : undefined;
+        if (active && lease?.handoverDispatched) {
+          const handled = await executor.disconnectHandover(active, async context => {
+            checkLease(lease, 'Disconnect');
+            if (!connection) { await lostLinkCleanup; return; }
+            if (await clearConnection(context)) emit('onDeviceDisconnected', {});
+          });
+          if (!handled) throw new BotaJsHostError('stale_host_owner', 'Disconnect');
+          return;
+        }
         if (active) await executor.cancel(active);
         await activeControl?.settled;
         await direct('Disconnect', clearConnection);
@@ -1156,6 +1168,11 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 onTransferProgress: onProgress,
                 expectedMarkersRequired: recording.markersRequired === true,
                 checkOwner: owner => checkWorkflowOwner(owner, device.serialNumber),
+                onHandoverDispatch: owner => {
+                  checkWorkflowOwner(owner, device.serialNumber);
+                  executor.handoverDispatched(owner);
+                  lease.handoverDispatched = true;
+                },
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),
                 gatt: (owner, body) => executor.gatt(owner, body), onCleanupFailure: error => executor.markCleanupFailed(error) });
               v2Hosts.set(operationId, host);

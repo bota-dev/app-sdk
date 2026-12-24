@@ -142,6 +142,10 @@ or autonomous background join.
 
 ## Long recordings
 
+The following rotation procedure describes the current BLE-controlled path.
+The [negotiated handover](../../protocol/local-wifi-handover-v1.md) changes the
+deadline only after confirmed HTTPS takeover.
+
 A host can opt in to planned rotation by passing
 `onControlRenewalRequired(offset)` to `createNativeLocalWifiPort`. The device
 control key expires 300 seconds from nonce issuance. The SDK retains its
@@ -245,6 +249,66 @@ The JavaScript-only runtime fixture also converts the local WiFi Codegen
 declaration to a structural interface. Its package checks reject React Native
 imports and TurboModule inheritance, including in declaration files.
 
+## HTTPS handover integration checklist
+
+Revision 0.6 keeps the 0.5 firmware wire format. The pilot covers a single
+ordinary managed recording on Dashboard. Keep it disabled by default. The
+checked items describe local source and component coverage. Board, deployment
+and release evidence is still required for the unchecked items.
+
+- [x] Define paired grants, admission, clock trust, offline access and later delivery.
+  Use `python3 tools/local-wifi/check-handover-times.py` to check the clocks.
+  Passing the firmware kit's `handover-v1.synthetic.json` also checks all five
+  operation headers and remaining times.
+- [x] Implement issuer and proxy requests with current user, assignment, nonce,
+  recording, owner and policy checks. Preserve the existing capability bytes.
+- [x] Add server preacceptance and scoped status, material retention, admission
+  quota, explicit abandonment and fenced cloud writers. Exercise lease expiry,
+  loss of staging, stale writers and partial reauthorization under database locks.
+- [x] Add SDK capability negotiation and the five pinned HTTPS operations. Persist
+  takeover intent before dispatch. Keep the lease through a lost reply or BLE
+  disconnect after dispatch. Require a matching ACTIVE before GET. After commit
+  replace the admission timers, cancel and join GET before STOP and query
+  historical OFF on trusted BLE. Keep profile 2 and marked transfers separate.
+- [x] Connect durable registration, EOF, file ranges, server reconciliation and
+  the scoped app queue. Simulate an interrupted registration, lost response,
+  account change, day-seven dormancy and day-eight wake without a BLE connection.
+  Keep publication separate from device receipt, CONFIRM and terminal readback.
+- [ ] Qualify migration 215 and all API, publication and expiry workers together.
+  Exercise real staging, key custody, duplicate submissions, receipt issuance
+  and one published recording after an expired writer and a cleanup race.
+- [ ] On each mobile OS record the exact app, SDK, server and BES build. On router
+  A authorize with no SIM, join the device AP, observe ACTIVE, turn Bluetooth off,
+  and cross 240, 270, 300 seconds and the original cloud deadline. Test disconnect
+  before commit, a lost reply, idle timeout, UTC changes, reboot, Range and a
+  blocking GET. On router B publish once, restore trusted BLE, recover OFF and
+  verify receipt, CONFIRM and terminal storage state before source deletion.
+- [ ] Exercise reinstall without a local index and permanent device loss. Qualify
+  reminder dismissal, explicit removal, controlled receipt reissue after day 30
+  and firmware handling of an already installed original receipt. Retain an
+  unconfirmed result while proof is unavailable.
+- [ ] Pin the qualified SDK in consuming apps, complete release and security
+  review of the offline revocation window and approve each rollout cohort.
+
+### Pilot configuration and recovery
+
+Enable `backend.relayLease` and `backend.localWifiHandover` together on a scoped
+JS runtime. The OS ports must support file-range POST, durable prefix inspection,
+the pinned HTTPS POST bridge and deadline replacement. Also require the server
+flag `offline_delivery_v1`, compatible firmware and the independent capability.
+Keep `preacceptLocalWifiManifest` alone for registration tests. It grants no
+permission to disconnect. Admit only firmware with the 0.5 timing rules or later.
+
+The managed backend exposes `resumeLocalWifiDeliveries` when the scoped host
+supports it. Supply the device ID, binding generation, signal, wake reason and
+a capture filter. Pass `wake: false` for periodic work. Use `wake: true` on a
+relevant event such as restored connectivity or explicit resume. A paused
+capture requires a user action. Recovery takes the same capture lock, checks
+the current account after asynchronous operations and creates no recording.
+If the process died during registration, compare the authenticated original
+session and delivery against the indexed offer. A registration proves neither
+EOF nor completion. Keep missing or conflicting evidence unresolved.
+
 ## Verification and delivery boundary
 
 Run Rust `local_wifi`, `local_wifi_transfer` and managed-upload regressions;
@@ -257,5 +321,4 @@ Exact results and candidate build evidence belong in the implementation PR.
 Source and private Android candidate validation do not establish public SDK/App
 adoption, a complete iOS build, backend rollout or real-device acceptance. The
 JieLi reference keeps its source/board gates off; the external team supplies the
-BES port and identifiable firmware for joint testing. See the
-[single completion checklist](https://github.com/bota-dev/internal-docs/blob/feat/local-wifi-sync/device/App-Local-WiFi-Protocol-Contract.md#9-single-completion-checklist).
+BES port and identifiable firmware for joint testing.

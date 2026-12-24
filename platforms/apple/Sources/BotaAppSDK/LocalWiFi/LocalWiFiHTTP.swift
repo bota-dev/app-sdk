@@ -128,6 +128,25 @@ public final class LocalWiFiHTTP: @unchecked Sendable {
               !offset.isEmpty, offset.utf8.allSatisfy({ (48...57).contains($0) }), UInt64(offset) != nil,
               !bearer.isEmpty, bearer.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
               etag.utf8.allSatisfy({ (32...126).contains($0) }) else { throw LocalWiFiTransportError.invalidInput }
+        let range = offset == "0" ? "" : "Range: bytes=\(offset)-\r\nIf-Match: \(etag)\r\n"
+        let request = "GET \(path) HTTP/1.1\r\nHost: \(authority)\r\nAuthorization: Bearer \(bearer)\r\nAccept-Encoding: identity\r\nConnection: close\r\n\(range)\r\n"
+        return try await execute(Data(request.utf8))
+    }
+    public func post(path: String, body: Data) async throws -> (Response, Data) {
+        guard ["takeover", "status", "finish", "stop", "close"].contains(where: { path == "/v1/local-wifi/" + $0 }),
+              (1...469).contains(body.count) else { throw LocalWiFiTransportError.invalidInput }
+        let headers = "POST \(path) HTTP/1.1\r\nHost: \(authority)\r\nContent-Type: application/octet-stream\r\nContent-Length: \(body.count)\r\nAccept-Encoding: identity\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        let response = try await execute(Data(headers.utf8) + body)
+        guard let size = Int(response.headers["content-length"] ?? ""), (1...184).contains(size),
+              response.headers["content-encoding"] == nil else { throw LocalWiFiTransportError.invalidResponse }
+        var payload = Data()
+        while payload.count < size {
+            guard let part = try await read(maximumLength: size - payload.count) else { throw LocalWiFiTransportError.invalidResponse }
+            payload.append(part)
+        }
+        return (response, payload)
+    }
+    private func execute(_ request: Data) async throws -> Response {
         // A rejected second open must not cancel the first caller's socket.
         let claimed = await withCheckedContinuation { done in queue.async {
             guard !self.opened, !self.stopped else { done.resume(returning: false); return }
@@ -138,9 +157,7 @@ public final class LocalWiFiHTTP: @unchecked Sendable {
             do {
                 try Task.checkCancellation()
                 try await start()
-                let range = offset == "0" ? "" : "Range: bytes=\(offset)-\r\nIf-Match: \(etag)\r\n"
-                let request = "GET \(path) HTTP/1.1\r\nHost: \(authority)\r\nAuthorization: Bearer \(bearer)\r\nAccept-Encoding: identity\r\nConnection: close\r\n\(range)\r\n"
-                try await send(Data(request.utf8))
+                try await send(request)
                 var bytes = Data()
                 while true {
                     guard let part = try await read(maximumLength: 16_384) else { throw LocalWiFiTransportError.invalidResponse }

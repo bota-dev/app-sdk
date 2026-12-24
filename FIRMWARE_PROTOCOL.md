@@ -263,6 +263,8 @@ results are 0 success, 1 invalid token, 2 storage error, 3 chunk error and
 
 Time sync on `0002/0004` is eight bytes: Unix seconds u32LE, milliseconds
 within the second u16LE, then timezone offset in minutes i16LE.
+This write alone cannot establish trusted UTC. For negotiated SoftAP handover,
+use the [clock and continuity rules](protocol/local-wifi-handover-v1.md#trusted-utc).
 
 WiFi configuration uses versioned [secure personal WiFi v2/v3](protocol/wifi-config-v2.md)
 on `0006/0001` (capability and signed HPKE grant), `0006/0002` (one-use AEAD
@@ -1761,9 +1763,22 @@ source documentation, not a published-runtime or physical-device qualification.
 
 Profile 2 (2026-10-29) is mandatory. Read [Minimal Control Security](protocol/local-wifi-control-v1.md)
 for the exact signed HPKE grant, existing nonce ordering, kind 7 allocation,
-609-byte envelope, direction-separated AEAD and expiry checks. Earlier profile-1
+509-byte envelope, direction-separated AEAD and expiry checks. Earlier profile-1
 capabilities and assumed secure-BLE callbacks are superseded; original payload
 fields, recording identity and receipt authority retain their meanings.
+
+The [optional HTTPS handover contract](protocol/local-wifi-handover-v1.md)
+covers a negotiated pilot for one ordinary BATCH recording. Only after a
+committed takeover may the transfer continue without BLE and beyond the
+current cloud lease. Keep kind 7 at 300 seconds for admission. The separate
+signed deadline is bounded by the recording grant and two hours from N2.
+The SDK's 240/270-second schedule never triggers firmware shutdown.
+Before LINK_OPEN, the coordinated app and backend must durably register the exact
+managed manifest. Seven days without progress suspends periodic retries. This
+does not extend device access or permit firmware to remove the source.
+Only the matching persisted receipt and accepted CONFIRM authorize cleanup.
+Existing profile 2 peers still require BLE. See the
+[integration checklist](docs/parity/local-wifi.md#https-handover-integration-checklist).
 
 Unreleased allocation: `B07A000B-0000-1000-8000-00805F9B34FB`.
 Append capabilities `0001` (read, 16 bytes), control `0002` (write with response)

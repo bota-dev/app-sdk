@@ -79,7 +79,13 @@ impl LocalWifiControl {
         {
             return Err(invalid());
         }
-        let valid = if from_device {
+        let valid = if bytes[0] == p::LOCAL_WIFI_RESULT {
+            from_device && bytes.len() == p::LOCAL_WIFI_RESULT_BYTES
+        } else if bytes[0] == p::LOCAL_WIFI_RESULT_QUERY {
+            !from_device && bytes.len() == p::LOCAL_WIFI_RESULT_QUERY_BYTES
+        } else if bytes.len() > p::LOCAL_WIFI_READY_MAX_BYTES {
+            false
+        } else if from_device {
             matches!(
                 bytes[0],
                 p::LOCAL_WIFI_LINK_STATE | p::LOCAL_WIFI_PREPARED | p::LOCAL_WIFI_EOF
@@ -101,7 +107,7 @@ impl LocalWifiControl {
     }
     pub fn seal(&mut self, frame: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
         self.header(frame, self.device)?;
-        if frame.len() > 159 || self.send == u32::MAX {
+        if self.send == u32::MAX {
             return Err(invalid());
         }
         let mut prefix = frame[..12].to_vec();
@@ -126,8 +132,7 @@ impl LocalWifiControl {
         Ok(prefix)
     }
     pub fn open(&mut self, wire: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
-        self.header(wire, !self.device)?;
-        if !(32..=179).contains(&wire.len())
+        if !(32..=p::LOCAL_WIFI_RESULT_BYTES + 20).contains(&wire.len())
             || self.receive == u32::MAX
             || wire[12..16] != self.receive.to_le_bytes()
         {
@@ -151,6 +156,7 @@ impl LocalWifiControl {
         let mut frame = wire[..12].to_vec();
         frame.extend_from_slice(&plain);
         plain.zeroize();
+        self.header(&frame, !self.device)?;
         self.receive += 1;
         Ok(frame)
     }

@@ -66,6 +66,7 @@ interface Owner {
   failure?: unknown;
   cleanupFailure?: unknown;
   cleanupBarrier?: Promise<void>;
+  handoverDispatched?: boolean;
   transferControl?: { controller: AbortController; settled: Promise<void> };
   cancelPromise?: Promise<void>;
   removeExternalAbort?: () => void;
@@ -193,13 +194,35 @@ export class BotaJsHostExecutor {
     if (this.peripheralId === peripheralId) this.peripheralId = undefined;
   }
 
+  handoverDispatched(context: JsHostContext): void {
+    this.check(context);
+    const owner = this.active!;
+    if (owner.operation !== 'TransferRecording' || owner.kind !== 'workflow' || !this.peripheralId || owner.cancelling) {
+      throw new BotaJsHostError('stale_host_owner', context.operation);
+    }
+    owner.handoverDispatched = true;
+  }
+
+  /** A Bluetooth-only disconnect must not cancel the owner resolving TAKEOVER or reading HTTPS. */
+  async disconnectHandover(operationId: string, close: (context: JsHostContext) => Promise<void>): Promise<boolean> {
+    const owner = this.active;
+    if (!owner?.handoverDispatched || owner.operationId !== operationId) return false;
+    if (owner.transferControl) {
+      owner.transferControl.controller.abort();
+      await owner.transferControl.settled;
+    }
+    if (this.active !== owner) throw new BotaJsHostError('stale_host_owner', 'Disconnect');
+    await this.duringFileTransfer(operationId, close);
+    return true;
+  }
+
   /** Route this exact OS link event through the owning live core subscription. */
   async peripheralDisconnected(peripheralId: string, reasonCode: number | null = null): Promise<boolean> {
     if (this.peripheralId !== peripheralId) return false;
     this.peripheralId = undefined;
     const owner = this.active;
     owner?.transferControl?.controller.abort();
-    if (!owner || owner.finished || owner.controller.signal.aborted) return true;
+    if (!owner || owner.handoverDispatched || owner.finished || owner.controller.signal.aborted) return true;
     const subscription = [...owner.bleSubscriptions.values()].find(value => value.peripheralId === peripheralId);
     if (owner.kind === 'workflow' && subscription) {
       await this.externalBleEvent(owner, subscription.effect, {
