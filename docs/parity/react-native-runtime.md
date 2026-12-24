@@ -301,6 +301,11 @@ and generated artifact with structural declarations and Buffer/EventEmitter
 dependencies. Its internal identity/version supports source checks only; it is
 not an npm publication or application installation target.
 
+The runtime type fixture checks the current structural Wi-Fi spec and a legacy
+host that has no HTTPS control methods. Only the current adapter supplies
+`post` and `commitHandover`. See the [handover pilot](local-wifi.md#https-handover-integration-checklist)
+for admission requirements and hardware checks.
+
 An app choosing generated mode can exclude the bundled Bota native adapters
 through its app-side `react-native.config.js` before the app build:
 

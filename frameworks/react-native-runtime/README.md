@@ -12,6 +12,9 @@ BLE port and matching firmware.
 The optional local WiFi adapter follows the same rule: its exported declarations
 are structural interfaces, and importing or constructing the port loads no
 React Native module. The host supplies the installed network module explicitly.
+The current spec includes `post` and `commitHandover`. The port still accepts
+legacy adapters without those methods for BLE-controlled transfers. Enable
+HTTPS takeover only with the matching native module and firmware.
 
 Applications use `@bota.dev/react-native-app-sdk/runtime` from the original public
 package. Published beta.17 supplies that generated-JS route; its exact public
