@@ -35,6 +35,31 @@ These contracts cover normal backgrounding and lock within a live session.
 Force-quit, process termination and recording transfer during lock have separate
 qualification requirements. Firmware advertising intervals are integration measurements.
 
+## Bounded execution for V2 recording transfers
+
+Start one transfer task on the active BLE session and keep it through SDK
+cleanup. The final audio notification can precede cloud publication by several
+polls. The SDK still requires a verified completion receipt before sending
+`CONFIRM`. Expiration, a timeout or a completed byte count cannot authorize it.
+
+Provide `lifecycle.waitForBlePoll(milliseconds, signal)` for the live task.
+The managed upload backend uses it for retries and the two-second publication
+poll. Return `undefined` when unavailable to retain JavaScript timing. A host
+may settle a cancelled timer successfully. The SDK checks the cancellation
+signal again before proceeding.
+
+HTTP requests keep their JavaScript deadline and also use the host clock
+when available. The bridges accept up to 30 seconds per wait. A 60-second
+drain deadline uses two waits. Settling the request releases its timer.
+User cancellation still lets an in-flight create settle or reach its own
+deadline so recovery can distinguish an unknown outcome from a new upload.
+
+Android requires the promoted connected-device service and limits the
+transfer task to 15 minutes. UIKit controls the iOS expiration time. The
+clock does not guarantee execution after suspension or process termination.
+Keep recovery state until confirmation and reconcile an interrupted operation
+with `allowCreate: false` before considering a new upload.
+
 ## Reconnect scan scope
 
 The React Native host reads `resolveBoundDeviceMac(serialNumber)` for each
