@@ -8,6 +8,7 @@ import type { FindDeviceCapabilities, FindDeviceStatus, FindDeviceRequest } from
 import type { RecordingActivity, RecordingActivityListener } from './recordingActivity';
 import type { BotaRuntimeSpec } from './runtimeAdapter';
 import { Buffer } from 'buffer';
+import { formatAdvertisedMac } from './deviceModel';
 import type {
   NativeClientContext,
   NativeCapabilities,
@@ -507,13 +508,6 @@ export type BotaDeviceSDKClient = {
   destroy(): Promise<void>;
   getCapabilities(): Promise<BotaDeviceSDKCapabilities>;
   getState(): Promise<BotaDeviceSDKState>;
-};
-
-const formatAdvertisedMac = (value: string | undefined): string | null => {
-  if (!value || !/^(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2})$/i.test(value)) {
-    return null;
-  }
-  return value.replace(/:/g, '').toUpperCase().match(/.{2}/g)!.join(':');
 };
 
 const mapDiscoveredDevice = (

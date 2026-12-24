@@ -35,6 +35,24 @@ These contracts cover normal backgrounding and lock within a live session.
 Force-quit, process termination and recording transfer during lock have separate
 qualification requirements. Firmware advertising intervals are integration measurements.
 
+## Reconnect scan scope
+
+The React Native host reads `resolveBoundDeviceMac(serialNumber)` for each
+reconnect attempt. A valid current binding address takes precedence over the
+scoped connection record for the same serial. A conflicting or missing address
+in that record also prevents using its OS ID for a system-only connection.
+The host accepts compact and colon-separated addresses, ignoring case,
+and treats all-zero and all-ones values as unavailable.
+
+With a known address, only matching manufacturer advertisements reach the
+Rust reconnect workflow. This applies to explicit reconnects and every
+automatic retry. Name-only fragments wait for the manufacturer packet.
+Service-filtered OS retrieval can still provide the exact previously verified
+peripheral without an advertisement. A timeout or a failed serial check
+cannot cause a probe of a different MAC. If a firmware change replaces the
+advertised address, refresh the binding or use manual pairing to acquire
+the new address. Pairing discovery and firmware reboot recovery are separate.
+
 ## Foreground automatic reconnect
 
 The generated Android and iOS runtime keeps one owner for a pending system
@@ -55,8 +73,9 @@ subscription still apply. A retry after a stale link uses normal discovery.
 Do not treat system membership, the display name or a serial suffix as proof
 of device identity. Existing active-session recovery keeps its single owner.
 
-- An exact OS identifier or advertised address still stops scanning immediately.
-- The host observes a single candidate for 400 ms after receiving a structured
+- An exact advertised address stops scanning immediately. Without a known
+  address, an exact OS identifier can also stop the scan.
+- Without a known address, the host observes a single candidate for 400 ms after receiving a structured
   manufacturer model and serial suffix. The Rust host policy checks the model,
   the target serial's final four characters, the derived name, the address
   and any saved model or address. A different Bota candidate, conflicting

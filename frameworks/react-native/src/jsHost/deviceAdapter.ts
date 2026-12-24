@@ -7,7 +7,7 @@ import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
   NativeEncryptedUploadV2ProfileDecision, NativeEncryptedUploadV2Recording, NativeStreamingUploadDestination,
 } from '../specs/NativeBotaDeviceSDK';
-import { publicDeviceType } from '../deviceModel';
+import { formatAdvertisedMac, publicDeviceType } from '../deviceModel';
 import { SDK_PACKAGE, SDK_VERSION } from '../sdkIdentity';
 import type { BotaDeviceAdapter } from '../runtimeAdapter';
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, RawJsCoreFactory } from './contracts';
@@ -37,6 +37,7 @@ export interface JsDeviceAdapterOptions {
   backgroundReconnect?: () => boolean;
   onStatusInterrupted?: (id: string, error: unknown) => void;
   resolveBoundDeviceModel?: ResolveBoundDeviceModel;
+  resolveBoundDeviceMac?(serialNumber: string): string | null;
   fetch?: JsV2Fetch;
   uploadFile?(target: JsRecordingUploadTarget, file: OpaqueHostHandle, context: JsHostContext,
     progress?: (completedBytes: string, totalBytes: string) => void): Promise<void>;
@@ -129,6 +130,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   validateJsHostPorts(ports);
   const metadata = object(core.codec('protocolMetadata', {}));
   const earlyReconnectProbe = options.earlyReconnectProbe !== false;
+  const resolveBoundDeviceMac = options.resolveBoundDeviceMac;
   const androidGattLookup = options.isGattConnected?.bind(options);
   const diagnostics = options.bleDiagnostics && new BleMonitor(options.bleDiagnostics, metadata, controls);
   // Local Wi-Fi also spreads this port bag. Preserve all optional capabilities
@@ -511,7 +513,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     }, { ...(signal ? { signal } : {}) });
   const establishLink = async (command: JsValue, operation: 'Connect' | 'Reconnect',
     connectionOptions?: { knownPeripheralId: string; signal: AbortSignal } |
-      Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'foregroundProbe' | 'savedConnection' | 'systemCandidate'> &
+      Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'foregroundProbe' | 'savedConnection' | 'systemCandidate' | 'reconnectTarget'> &
         { signal?: never }): Promise<NativeConnectedDevice> => {
     ready();
     if (connection) {
@@ -802,17 +804,23 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       const hint = await direct('LoadConnection', context => ports.persistence.load(`connection/${serialNumber}`, context));
       const saved = hint ? object(hint) : undefined;
       const candidate = saved?.device === serialNumber ? object(saved.candidate!) : {};
-      const id = candidate.peripheral_id;
+      const cachedAddress = reconnectMac(candidate.advertised_address);
+      const address = reconnectMac(resolveBoundDeviceMac?.(serialNumber)) ?? cachedAddress;
+      // An OS-only lookup has no advertisement. Use the previously verified ID
+      // only when the record also matches any address supplied by the binding.
+      const id = address === cachedAddress && typeof candidate.peripheral_id === 'string'
+        ? candidate.peripheral_id : undefined;
       const lookup = ports.platform === 'android' ? androidGattLookup : ports.ble.isSystemConnected?.bind(ports.ble);
-      const systemCandidate = lookup && typeof id === 'string' && id.length ? { id, lookup } : undefined;
+      const systemCandidate = lookup && id ? { id, lookup } : undefined;
       return establish({ Reconnect: { device: serialNumber, hint: {
-        stored_peripheral_id: candidate.peripheral_id ?? null, advertised_address: candidate.advertised_address ?? null,
+        stored_peripheral_id: id ?? null, advertised_address: address,
         stored_name: candidate.name ?? null, scan_timeout_ms: String(options.scanTimeoutMs),
         connection_timeout_ms: String(options.connectionTimeoutMs),
       } } }, 'Reconnect', { savedConnection: hint, systemCandidate, initialAutoReconnect: options.initialAutoReconnect,
-        foregroundProbe: options.initialAutoReconnect && earlyReconnectProbe ? {
+        reconnectTarget: address ? { address, peripheralId: id } : undefined,
+        foregroundProbe: !address && options.initialAutoReconnect && earlyReconnectProbe ? {
           serial: serialNumber, storedName: typeof candidate.name === 'string' ? candidate.name : null,
-          storedAddress: typeof candidate.advertised_address === 'string' ? candidate.advertised_address : null,
+          storedAddress: null,
         } : undefined });
     },
     async disconnect() {
@@ -1572,6 +1580,10 @@ function firmwarePhase(value: JsValue | undefined): string {
   }
 }
 
+function reconnectMac(value: unknown): string | null {
+  const mac = formatAdvertisedMac(value);
+  return mac === '00:00:00:00:00:00' || mac === 'FF:FF:FF:FF:FF:FF' ? null : mac;
+}
 function object(value: JsValue | undefined): { readonly [key: string]: JsValue } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BotaJsHostError('invalid_core_result', 'Validate');
   return value as { readonly [key: string]: JsValue };

@@ -66,6 +66,8 @@ export interface GattAddress {
   peripheralId?: string;
 }
 export interface JsHostCandidate {
+  /** Retrieved from the OS control-service list without an advertisement. */
+  systemConnected?: true;
   peripheral_id: string;
   name: string | null;
   advertised_address: string | null;
@@ -238,6 +240,7 @@ export interface BleWindowReport {
 export interface JsWorkflowOptions {
   initialAutoReconnect?: AbortSignal;
   systemCandidate?: { id: string; lookup(peripheralId: string): Promise<boolean> };
+  reconnectTarget?: { address: string; peripheralId?: string };
   savedConnection?: JsValue;
   foregroundProbe?: { serial: string; storedName: string | null; storedAddress: string | null };
   /** Exact bound peripheral waiting in the system connection queue. */

@@ -1,4 +1,5 @@
 import { isForeground, observeForegroundProbe } from './foregroundProbe';
+import { formatAdvertisedMac } from '../deviceModel';
 import type { BleMonitor } from './bleDiagnostics';
 import type {
   BotaJsHostPorts, CoreCapability, GattAddress, JsEffectContext, JsEffectHandler,
@@ -91,8 +92,7 @@ function retainConnectionHints(next: { readonly [key: string]: JsValue }, prior?
   const candidate = record(next.candidate!);
   if (candidate.peripheral_id !== previous.peripheral_id) return next;
   const name = typeof previous.name === 'string' && previous.name.trim() ? previous.name : null;
-  const address = typeof previous.advertised_address === 'string' &&
-    /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(previous.advertised_address) ? previous.advertised_address : null;
+  const address = formatAdvertisedMac(previous.advertised_address);
   return { ...next, candidate: { ...candidate, name: candidate.name ?? name,
     advertised_address: candidate.advertised_address ?? address } };
 }
@@ -814,9 +814,19 @@ export class BotaJsHostExecutor {
                 if (probe) owner.subscriptions.set('foreground-probe', probe);
               } catch { /* A missing visibility subscription leaves the standard scan deadline in force. */ }
             }
-            const subscription = await this.ports.ble.scan(fields.allow_duplicates === true, candidate => {
+            const target = owner.options.reconnectTarget;
+            const subscription = await this.ports.ble.scan(fields.allow_duplicates === true, observation => {
               if (!current() || failed) return;
               observations++;
+              // An addressless RF callback may be the first half of a split
+              // advertisement. Wait for enrichment before Rust can select by ID
+              // or queue a same-name probe at the scan deadline.
+              const { systemConnected, ...candidate } = observation;
+              if (target) {
+                const retainedLink = systemConnected && candidate.advertised_address === null &&
+                  candidate.peripheral_id === target.peripheralId;
+                if (!retainedLink && formatAdvertisedMac(candidate.advertised_address) !== target.address) return;
+              }
               try { probe?.observe(candidate); }
               catch { probe?.close(); } // Optional evidence must never block ordinary discovery.
               if (verify && candidate.peripheral_id === verify.peripheralId) storedPeripheralSeen = true;
