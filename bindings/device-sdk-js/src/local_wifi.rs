@@ -5,7 +5,6 @@ use crate::{
     engine::invalid,
     v2,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use bota_device_sdk_core::{
     error::DeviceSdkError,
     generated::protocol as p,
@@ -14,12 +13,12 @@ use bota_device_sdk_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct LocalWifiCodecs {
     next: u32,
     receivers: BTreeMap<u32, LocalWifiTransferReceiver>,
+    handovers: BTreeMap<u32, LocalWifiHandover>,
     controls: BTreeMap<u32, LocalWifiControl>,
 }
 #[derive(Deserialize)]
@@ -28,6 +27,41 @@ enum Request {
     ControlCreate {
         session_id: u64,
         response_json: String,
+    },
+    HandoverCapability {
+        bytes: Vec<u8>,
+    },
+    HandoverCreate {
+        session_id: u64,
+        owner_revision: u32,
+        response_json: String,
+    },
+    HandoverPost {
+        id: u32,
+        name: String,
+        request_id: [u8; 16],
+        prepared: Vec<u8>,
+        finish: Vec<u8>,
+    },
+    HandoverResponse {
+        id: u32,
+        request: Vec<u8>,
+        status: u16,
+        bytes: Vec<u8>,
+    },
+    HandoverFree {
+        id: u32,
+    },
+    ResultQuery {
+        session_id: u64,
+        old_session_id: u64,
+        grant_id: [u8; 16],
+    },
+    ResultRead {
+        session_id: u64,
+        grant_id: [u8; 16],
+        prepared: Vec<u8>,
+        bytes: Vec<u8>,
     },
     ControlSeal {
         id: u32,
@@ -67,6 +101,48 @@ enum Request {
     Manifest {
         id: u32,
         bytes: Vec<u8>,
+    },
+    OfferDelivery {
+        id: u32,
+    },
+    AcceptDelivery {
+        id: u32,
+        acceptance: LocalWifiManifestAcceptance,
+        previous: Option<Box<LocalWifiDelivery>>,
+        now_ms: u64,
+    },
+    DeliveryProgress {
+        delivery: Box<LocalWifiDelivery>,
+        bytes: u64,
+        now_ms: u64,
+    },
+    CompleteDelivery {
+        id: u32,
+        delivery: Box<LocalWifiDelivery>,
+        bytes: Vec<u8>,
+        now_ms: u64,
+    },
+    DeliveryAction {
+        delivery: Box<LocalWifiDelivery>,
+        expected: LocalWifiTransferConfig,
+        now_ms: u64,
+        wake: bool,
+    },
+    ReconcileDelivery {
+        delivery: Box<LocalWifiDelivery>,
+        expected: LocalWifiTransferConfig,
+        status: LocalWifiCloudStatus,
+    },
+    PlanDeliveryPart {
+        delivery: Box<LocalWifiDelivery>,
+        status: LocalWifiCloudStatus,
+        writer: LocalWifiCloudWriter,
+        ack: Option<LocalWifiCloudAck>,
+    },
+    VerifyDelivery {
+        delivery: Box<LocalWifiDelivery>,
+        expected: LocalWifiTransferConfig,
+        proof: LocalWifiFileProof,
     },
     Marker {
         id: u32,
@@ -147,6 +223,28 @@ enum Request {
     },
 }
 impl LocalWifiCodecs {
+    fn admit(
+        &mut self,
+        control: LocalWifiControl,
+        envelope: Vec<u8>,
+        handover: Option<LocalWifiHandover>,
+    ) -> Result<Vec<u8>, DeviceSdkError> {
+        if self.controls.len() >= 16 || (handover.is_some() && self.handovers.len() >= 16) {
+            return Err(invalid("control handles exhausted"));
+        }
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| invalid("control handles exhausted"))?;
+        let mut value = json!({"id":self.next,"envelope":envelope,"blobKind":p::ENCRYPTED_UPLOAD_V2_BLOB_KIND_LOCAL_WIFI_CONTROL});
+        if let Some(h) = handover {
+            value["grantId"] = json!(h.grant_id());
+            value["duration"] = json!(h.duration);
+            self.handovers.insert(self.next, h);
+        }
+        self.controls.insert(self.next, control);
+        public_output(value)
+    }
     pub(crate) fn call(&mut self, value: Value) -> Result<Vec<u8>, DeviceSdkError> {
         let mut fields = value
             .as_object()
@@ -159,62 +257,70 @@ impl LocalWifiCodecs {
         match input(json!({op:fields}))? {
             Request::ControlCreate {
                 session_id,
-                mut response_json,
+                response_json,
             } => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Grant {
-                    format: String,
-                    control_key_base64: String,
-                    envelope_base64: String,
-                    expires_in_seconds: u32,
-                }
-                let parsed = serde_json::from_str::<Grant>(&response_json);
-                response_json.clear();
-                let mut grant = parsed.map_err(|_| invalid("invalid control material"))?;
-                let mut key = STANDARD
-                    .decode(&grant.control_key_base64)
-                    .map_err(|_| invalid("invalid control material"))?;
-                let canonical_key = STANDARD.encode(&key) == grant.control_key_base64;
-                grant.control_key_base64.clear();
-                let result = (|| {
-                    let envelope = STANDARD
-                        .decode(&grant.envelope_base64)
-                        .map_err(|_| invalid("invalid control material"))?;
-                    if grant.format != "bota-local-wifi-control-v1"
-                        || grant.expires_in_seconds != 300
-                        || !canonical_key
-                        || key.len() != 32
-                        || envelope.len() != 509
-                        || &envelope[..8] != b"BOTAWFC1"
-                        || envelope[8..14] != [0, 16, 0, 1, 0, 3]
-                        || envelope[14] > 2
-                        || envelope[15] != 1
-                        || STANDARD.encode(&envelope) != grant.envelope_base64
-                        || self.controls.len() >= 16
-                    {
-                        return Err(invalid("invalid control material"));
-                    }
-                    let control = LocalWifiControl::new(
-                        key.as_slice()
-                            .try_into()
-                            .map_err(|_| invalid("invalid control key"))?,
-                        Sha256::digest(&envelope).into(),
-                        session_id,
-                        false,
-                    )?;
-                    self.next = self
-                        .next
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("control handles exhausted"))?;
-                    self.controls.insert(self.next, control);
-                    public_output(
-                        json!({"id":self.next,"envelope":envelope,"blobKind":p::ENCRYPTED_UPLOAD_V2_BLOB_KIND_LOCAL_WIFI_CONTROL}),
-                    )
-                })();
-                key.fill(0);
-                result
+                let (control, envelope) = local_wifi_control_grant(&response_json, session_id)?;
+                self.admit(control, envelope, None)
             }
+            Request::HandoverCapability { bytes } => {
+                if bytes != [p::LOCAL_WIFI_HANDOVER_VERSION] {
+                    return Err(invalid("unknown handover capability"));
+                }
+                output(&true)
+            }
+            Request::HandoverCreate {
+                session_id,
+                owner_revision,
+                response_json,
+            } => {
+                let (h, control, envelope) =
+                    LocalWifiHandover::parse(&response_json, session_id, owner_revision)?;
+                self.admit(control, envelope, Some(h))
+            }
+            Request::HandoverPost {
+                id,
+                name,
+                request_id,
+                prepared,
+                finish,
+            } => output(
+                &self
+                    .handovers
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("unknown handover"))?
+                    .request(&name, request_id, &prepared, &finish)?,
+            ),
+            Request::HandoverResponse {
+                id,
+                request,
+                status,
+                bytes,
+            } => output(
+                &self
+                    .handovers
+                    .get(&id)
+                    .ok_or_else(|| invalid("unknown handover"))?
+                    .response(&request, status, &bytes)?,
+            ),
+            Request::HandoverFree { id } => {
+                self.handovers.remove(&id);
+                output(&())
+            }
+            Request::ResultQuery {
+                session_id,
+                old_session_id,
+                grant_id,
+            } => output(&local_wifi_result_query(
+                session_id,
+                old_session_id,
+                grant_id,
+            )?),
+            Request::ResultRead {
+                session_id,
+                grant_id,
+                prepared,
+                bytes,
+            } => output(&local_wifi_result(session_id, grant_id, &prepared, &bytes)?),
             Request::ControlSeal { id, bytes } => output(
                 &self
                     .controls
@@ -322,6 +428,74 @@ impl LocalWifiCodecs {
                 output(&())
             }
             Request::Manifest { id, bytes } => output(&self.get(id)?.manifest(&bytes)?),
+            Request::OfferDelivery { id } => output(&self.get(id)?.delivery_request()?),
+            Request::AcceptDelivery {
+                id,
+                acceptance,
+                previous,
+                now_ms,
+            } => {
+                let mut delivery = self.get(id)?.accept_delivery(acceptance, now_ms)?;
+                if let Some(prior) = previous {
+                    delivery.restore(&prior)?;
+                }
+                output(&delivery)
+            }
+            Request::DeliveryProgress {
+                mut delivery,
+                bytes,
+                now_ms,
+            } => {
+                delivery.progress(bytes, now_ms)?;
+                output(&delivery)
+            }
+            Request::DeliveryAction {
+                delivery,
+                expected,
+                now_ms,
+                wake,
+            } => {
+                if !delivery.matches(&expected) {
+                    return Err(invalid("stale delivery scope"));
+                }
+                output(&delivery.action(now_ms, wake)?)
+            }
+            Request::ReconcileDelivery {
+                delivery,
+                expected,
+                status,
+            } => output(&delivery.reconcile(&expected, &status)?),
+            Request::PlanDeliveryPart {
+                delivery,
+                status,
+                writer,
+                ack,
+            } => output(&delivery.writer_plan(&status, &writer, ack.as_ref())?),
+            Request::VerifyDelivery {
+                delivery,
+                expected,
+                proof,
+            } => output(&delivery.verify(&expected, &proof)?),
+            Request::CompleteDelivery {
+                id,
+                mut delivery,
+                bytes,
+                now_ms,
+            } => {
+                #[derive(Serialize)]
+                struct Completed<'a> {
+                    evidence: bota_device_sdk_core::workflow::EncryptedUploadV2TransferEvidence,
+                    manifest: &'a [u8],
+                    delivery: Box<LocalWifiDelivery>,
+                }
+                let r = self.get(id)?;
+                let evidence = r.complete_delivery(&mut delivery, &bytes, now_ms)?;
+                output(&Completed {
+                    evidence,
+                    manifest: r.manifest_bytes(),
+                    delivery,
+                })
+            }
             Request::Marker { id, bytes } => output(&self.get(id)?.marker(&bytes)?),
             Request::MarkerSaved { id, index } => output(&self.get(id)?.marker_saved(index)?),
             Request::Prefix { id, checkpoint } => {

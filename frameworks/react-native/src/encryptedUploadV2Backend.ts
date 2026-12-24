@@ -6,6 +6,7 @@ import type { BotaUploadBackendAdapter } from './runtimeAdapter';
 
 declare const performance: { now(): number };
 
+let nextDelivery = 0;
 const PREPARE_ERROR_CODES = new Set([
   'BOTA_UPLOAD_INVALID_INPUT', 'BOTA_UPLOAD_IDENTITY_CONFLICT', 'BOTA_UPLOAD_JOURNAL',
   'BOTA_UPLOAD_INVALID_DOCUMENT', 'BOTA_UPLOAD_PENDING', 'BOTA_UPLOAD_EXPIRED',
@@ -82,6 +83,8 @@ export interface EncryptedUploadV2SyncTarget {
   pendingCreate?: EncryptedUploadV2PendingCreate;
   /** Awaited before continuing. Publication alone never proves device confirmation. */
   onRecoveryState?: (state: EncryptedUploadV2RecoveryState) => void | Promise<void>;
+  /** Pending starts at TAKEOVER dispatch. Only active authorizes leaving Bluetooth. */
+  onHandoverState?: (state: 'pending' | 'active') => void;
   /** Requested route. A published receipt always uses its original owner. */
   transport?: 'ble' | 'local_wifi';
   deviceId: string;
@@ -93,6 +96,10 @@ export interface EncryptedUploadV2SyncTarget {
 }
 
 export interface EncryptedUploadV2Backend {
+  /** One cloud-only pass for an authenticated binding. Use wake on network or user events. */
+  resumeLocalWifiDeliveries?(target: { deviceId: string; bindingGeneration: number; wake: boolean; signal?: AbortSignal;
+      shouldResume?: (captureKey: string) => Promise<boolean> }):
+    Promise<Array<{ captureKey: string; uuid: string; generation: number; state: import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult }>>;
   /** Local route hint only. Older adapters or journals without a known route return undefined. */
   inspectRecovery?(device: ConnectedDevice, recording: BotaEncryptedUploadV2Recording,
     target: Pick<EncryptedUploadV2SyncTarget, 'deviceId' | 'bindingGeneration' | 'signal'>):
@@ -228,7 +235,8 @@ export function createManagedEncryptedUploadV2Backend(
           });
           prepared = native.prepareWithRecovery
             ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState,
-              { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 })
+              { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64,
+                ...(target.onHandoverState ? { onHandoverState: target.onHandoverState } : {}) })
             : await native.prepare(input);
         } catch (error) {
           if (revision === providerRevision) preparationFailure = prepareDiagnostic(error);
@@ -311,6 +319,66 @@ export function createManagedEncryptedUploadV2Backend(
     }
   }
   const backend: EncryptedUploadV2Backend = {
+    ...(native?.listOfflineDeliveries && native.resumeOfflineDelivery ? {
+      async resumeLocalWifiDeliveries(target: { deviceId: string; bindingGeneration: number; wake: boolean; signal?: AbortSignal;
+      shouldResume?: (captureKey: string) => Promise<boolean> }) {
+        target = { ...target };
+        const scope = { apiOrigin, apiBasePath: path, scopeKey: config.scopeKey, accountId: config.accountId,
+          projectId: config.projectId, endUserId: config.endUserId, organizationId: config.organizationId ?? '',
+          environment: config.environment, deviceId: target.deviceId, bindingGeneration: target.bindingGeneration };
+        const controller = new AbortController();
+        let id: string | undefined;
+        let settle!: () => void;
+        const attempt = { settled: new Promise<void>(resolve => { settle = resolve; }),
+          async cancel() { controller.abort(); if (id) await native.cancel!(id); } };
+        const abort = () => { void attempt.cancel().catch(() => {}); };
+        const check = () => {
+          if (disposed || config.signal.aborted || target.signal?.aborted || controller.signal.aborted) {
+            throw new Error('Encrypted upload cancelled');
+          }
+        };
+        check();
+        const subscription = native.onCredentialsRequested!(async event => {
+          if (!id || event.operationId !== id) return;
+          try {
+            check();
+            const token = await config.getAccessToken(controller.signal);
+            check();
+            if (event.operationId !== id) throw new Error('Upload owner changed');
+            await native.resolveCredentials!(event.requestId, token);
+          } catch { await native.rejectCredentials!(event.requestId).catch(() => {}); }
+        });
+        attempts.add(attempt);
+        config.signal.addEventListener('abort', abort, { once: true });
+        target.signal?.addEventListener('abort', abort, { once: true });
+        try {
+          const rows = await native.listOfflineDeliveries!(JSON.stringify(scope), controller.signal);
+          const results = [];
+          let failure: unknown;
+          for (const row of rows) {
+            check();
+            const { input, key } = JSON.parse(row);
+            if (target.shouldResume && !await target.shouldResume(key)) continue;
+            check();
+            id = 'offline-wifi-' + (++nextDelivery);
+            try {
+              const state = await native.resumeOfflineDelivery!(JSON.stringify({ ...input, operationId: id }), target.wake);
+              results.push({ captureKey: key as string, uuid: input.recording.uuid as string, generation: input.recording.generation as number, state });
+            } catch (error) { failure ??= error; }
+            finally { id = undefined; }
+          }
+          check();
+          if (failure) throw failure;
+          return results;
+        } finally {
+          subscription.remove();
+          config.signal.removeEventListener('abort', abort);
+          target.signal?.removeEventListener('abort', abort);
+          attempts.delete(attempt);
+          settle();
+        }
+      },
+    } : {}),
     async inspectRecovery(device, recording, target) {
       const check = () => {
         if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');

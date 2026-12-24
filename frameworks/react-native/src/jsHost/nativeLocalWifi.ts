@@ -11,6 +11,8 @@ export interface NativeLocalWifiTransport {
   preflight(): Promise<void>;
   createLease(): Promise<string>;
   join(handle: string, inputJSON: string): Promise<string | null | void>;
+  post?(handle: string, inputJSON: string): Promise<string>;
+  commitHandover?(handle: string, remainingMs: number): Promise<void>;
   open(handle: string, inputJSON: string): Promise<string>;
   read(handle: string, maximumLength: number): Promise<string | null>;
   closeReader(handle: string): Promise<void>;
@@ -110,12 +112,17 @@ export function createNativeLocalWifiPort(
         });
         return closing;
       };
+      let committed = false;
+      let closingReader: Promise<void> | undefined;
+      const closeReader = () => closingReader ??= Promise.resolve().then(() => os.closeReader(handle)).catch(() => {
+        closingReader = undefined; return fail('cleanup_incomplete', context);
+      });
       const execute = async <T>(c: JsHostContext, body: () => Promise<T>): Promise<T> => {
         check(c, owner);
         if (retired) return fail('stale_host_owner', c);
         let cancellation: Promise<void> | undefined;
         let cleanupFailed = false;
-        const abort = () => { cancellation ??= close().catch(() => { cleanupFailed = true; }); };
+        const abort = () => { cancellation ??= (committed ? closeReader() : close()).catch(() => { cleanupFailed = true; }); };
         c.signal.addEventListener('abort', abort, { once: true });
         try {
           const value = await body(); check(c, owner);
@@ -125,7 +132,8 @@ export function createNativeLocalWifiPort(
           if (joined && !retired && !c.signal.aborted && (error as { code?: string })?.code === 'local_wifi_interrupted') {
             interrupt('network_lost', progressSaved?.() ?? false);
           }
-          await close(); throw error;
+          if (committed) await closeReader(); else await close();
+          throw error;
         } finally {
           c.signal.removeEventListener('abort', abort);
           await cancellation;
@@ -149,11 +157,45 @@ export function createNativeLocalWifiPort(
           }
         });
       } catch (error) { await close(); throw error; }
-      let opened = false;
+      let opened = false, posting = false;
+      const control = os.post && os.commitHandover ? {
+        async post(path: string, body: Uint8Array, timeoutMs: number, c: JsHostContext) {
+          check(c, owner);
+          if (retired || posting || opened || !/^\/v1\/local-wifi\/(takeover|status|finish|close|stop)$/.test(path) ||
+              !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 10000 ||
+              ![80, 204, 469].includes(body.length)) return fail('invalid_input', c);
+          posting = true;
+          try {
+            const json = await os.post!(handle, JSON.stringify({ ipv4: address.ipv4, port: address.port,
+              spkiHex: address.spkiHex, path, timeoutMs, body: Buffer.from(body).toString('base64') }));
+            check(c, owner);
+            if (retired || typeof json !== 'string' || json.length > 1024) return fail('invalid_input', c);
+            let result: { status: number; body: string; contentType: string };
+            try { result = JSON.parse(json); } catch { return fail('invalid_input', c); }
+            if (!result || typeof result.body !== 'string' || !Number.isInteger(result.status)) return fail('invalid_input', c);
+            const data = Buffer.from(result.body, 'base64');
+            const ok = result.status === 200 || result.status === 202;
+            if (data.toString('base64') !== result.body || data.length > 184 ||
+                result.contentType !== (ok ? 'application/octet-stream' : 'text/plain')) return fail('invalid_input', c);
+            return { status: result.status, bytes: Uint8Array.from(data) };
+          } finally { posting = false; }
+        },
+        async commitHandover(remainingMs: number, c: JsHostContext) {
+          check(c, owner);
+          if (retired || opened || posting || committed || !Number.isFinite(remainingMs) || remainingMs <= 0 ||
+              remainingMs > 7200000) return fail('invalid_input', c);
+          await os.commitHandover!(handle, remainingMs);
+          check(c, owner);
+          if (retired) return fail('stale_host_owner', c);
+          committed = true;
+        },
+      } : {};
       return {
+        ...control,
         async open(request, c) {
           check(c, owner);
-          if (opened) return fail('stale_host_owner', c);
+          if (opened || posting) return fail('stale_host_owner', c);
+          closingReader = undefined;
           opened = true;
           const response = await execute(c, async () => {
             const json = await os.open(handle, JSON.stringify({ ...address, ...request }));
@@ -167,7 +209,7 @@ export function createNativeLocalWifiPort(
             }
             return { status: value.status, content_length: value.headers['content-length'], etag: value.headers.etag,
               content_range: value.headers['content-range'] ?? null, content_encoding: value.headers['content-encoding'] ?? null };
-          });
+          }).catch(error => { if (committed && closingReader) opened = false; throw error; });
           let readerClosed = false, readerClosing: Promise<void> | undefined;
           const reader: JsLocalWifiReader = {
             response,
@@ -187,9 +229,8 @@ export function createNativeLocalWifiPort(
             },
             close() {
               readerClosed = true;
-              if (!readerClosing) readerClosing = Promise.resolve().then(() => os.closeReader(handle)).catch(() => {
-                readerClosing = undefined; return fail('cleanup_incomplete', c);
-              });
+              if (!readerClosing) readerClosing = closeReader().then(() => { if (committed) opened = false; },
+                error => { readerClosing = undefined; throw error; });
               return readerClosing;
             },
           };

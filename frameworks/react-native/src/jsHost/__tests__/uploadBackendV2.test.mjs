@@ -1415,3 +1415,83 @@ test('opted-in BLE owner recovery retains exact authorized predecessor through p
     assert.equal(f.calls.filter(row => row.url.endsWith('/recover')).length, 1);
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+
+test('offline preaccept requires negotiated managed WiFi and resolves a lost POST via the same session', async () => {
+  for (const [client, server] of [[true,true],[false,true],[true,false]]) {
+    const ack = { state:'accepted', delivery_id:'a'.repeat(32), identity: { session_id:SESSION, owner_revision:2,
+      authorization_sha256:hex(authorization), manifest_sha256:hex(manifest) } };
+    const f = fixture((url, request) => {
+      if (url.endsWith(preparePath)) return response(url, 200, prepared({ channel:'local_wifi', lease_supported:true,
+        offline_delivery_v1:server }));
+      assert.ok(url.endsWith('/sessions/' + SESSION + '/preaccept-manifest'));
+      if (request.method === 'POST') { assert.equal(JSON.parse(request.body).manifest_base64, manifest.toString('base64')); throw new Error('timeout'); }
+      return response(url, 200, ack);
+    }, {relayLease:true, preacceptLocalWifiManifest:client, checkScope(){}});
+    f.options.fetch.supportsFileRange = true;
+    f.options.files.inspectPrefix = async () => assert.fail();
+    f.options.files.open = async () => assert.fail();
+    try {
+      f.nonceState.value = '07'.repeat(16);
+      await f.backend.prepare(requestFor('register','local_wifi'));
+      const registration = f.materials.get('register').localWifiDelivery;
+      if (!client || !server) {assert.equal(registration, undefined); continue;}
+      const request = {identity:ack.identity, manifest_base64:manifest.toString('base64')};
+      assert.deepEqual(await registration.accept(request, f.context('register')), ack);
+      assert.deepEqual(f.calls.slice(-2).map(x => x.request.method), ['POST','GET']);
+      await assert.rejects(registration.accept({...request,identity:{...ack.identity,owner_revision:1}}, f.context('register')));
+      assert.equal(f.calls.at(-1).request.method, 'GET');
+    } finally {await f.backend.dispose();f.core.dispose?.();}
+  }
+});
+
+test('only verified device confirmation retires the matching delivery journal for a published object', async () => {
+  for (const matching of [true, false]) {
+    const f = fixture(url => response(url, 200, prepared({channel:'local_wifi',...published})),
+      {relayLease:true,preacceptLocalWifiManifest:true});
+    try {
+      const input = requestFor('finish','local_wifi');
+      const {scope,recording} = JSON.parse(input);
+      const {journalKey} = f.core.codec('encryptedUploadV2LocalIdentity',
+        {scope:scope.scopeKey,serialNumber:scope.serialNumber,recording});
+      const key = 'encrypted-upload-v2/' + journalKey + '/local-wifi/delivery';
+      const row = {scope:scope.scopeKey, namespace:scope.scopeKey, sinkId:f.sink.id,
+        delivery:{ acceptance:{identity:{session_id:matching ? SESSION : SUCCESSOR,owner_revision:2}} }};
+      f.journal.set(key, row);
+      await f.backend.prepare(input);
+      const material = f.materials.get('finish'), ctx = f.context('finish');
+      await material.finalize(evidence,ctx);
+      await material.completionReceipt(evidence,ctx);
+      await assert.rejects(f.backend.complete('finish'), {code:'BOTA_UPLOAD_STATE'});
+      assert.deepEqual(f.journal.get(key),row);
+      await material.confirmed(ctx);
+      await f.backend.complete('finish');
+      assert.equal(f.journal.has(key), !matching);
+    } finally { await f.backend.dispose();f.core.dispose(); }
+  }
+});
+
+test('negotiated preacceptance refuses a host that cannot reopen, verify and resume the scoped file', async () => {
+  for (const missing of ['scope','range','inspect','open']) {
+    const f = fixture(url => response(url, 200, prepared({
+      channel:'local_wifi',lease_supported:true,offline_delivery_v1:true,
+    })), { relayLease:true,preacceptLocalWifiManifest:true,checkScope:missing === 'scope' ? undefined : () => {} });
+    f.nonceState.value = '07'.repeat(16);
+    f.options.fetch.supportsFileRange = missing !== 'range';
+    if (missing !== 'inspect') f.options.files.inspectPrefix = async () => assert.fail();
+    if (missing !== 'open') f.options.files.open = async () => assert.fail();
+    try {
+      await assert.rejects(f.backend.prepare(requestFor('wifi','local_wifi')), {code:'unsupported_capability'});
+      assert.equal(f.materials.size,0);
+    } finally {await f.backend.dispose();f.core.dispose();}
+  }
+});
+
+test('missing offline journal requests discovery without creating a session or assuming device data loss', async () => {
+  const f = fixture(() => assert.fail(), { relayLease:true,preacceptLocalWifiManifest:true,checkScope(){} });
+  try {
+    assert.equal(await f.backend.resumeOfflineDelivery(requestFor('reinstall','local_wifi'), true), 'needs_reconciliation');
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.nonceState.reads, 0);
+    assert.equal(f.journal.size, 0);
+  } finally {await f.backend.dispose();f.core.dispose();}
+});

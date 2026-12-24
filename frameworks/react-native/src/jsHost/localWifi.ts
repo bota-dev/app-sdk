@@ -1,7 +1,10 @@
+import { Buffer } from 'buffer';
+import { Handover } from './localWifiHandover';
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
 import { checkLocalWifiMarkers } from './localWifiMarkers';
 import { verifiedPrefix } from './contracts';
+import { loadDelivery, publishedDelivery, saveDelivery, type LocalWifiRegistration } from './localWifiDelivery';
 
 declare const performance: { now(): number };
 const CONTROL_LIFETIME_MS = 270_000;
@@ -39,6 +42,8 @@ export interface JsLocalWifiReader {
   close(): Promise<void>;
 }
 export interface JsLocalWifiLease {
+  post?(path: string, body: Uint8Array, timeoutMs: number, context: JsHostContext): Promise<{ status: number; bytes: Uint8Array }>;
+  commitHandover?(remainingMs: number, context: JsHostContext): Promise<void>;
   /** TLS 1.3 + exact SPKI pin, Bearer base64url(token), identity encoding, no redirects.
    * Route this socket through the acquired AP network; do not bind cloud traffic globally.
    * Apply Range/If-Match only for offset > 0. Resolve after response headers, before body reads.
@@ -60,17 +65,20 @@ export interface JsLocalWifiPort {
   controlExpired?(progressSaved: boolean): void;
 }
 interface Options {
+  delivery?: LocalWifiRegistration;
   savedTransfer?: SavedTransfer;
   transfer?: TransferOwner;
   allowHotspotJoin?: boolean;
   core: Pick<RawJsCoreFactory, 'codec'>;
-  ports: Pick<BotaJsHostPorts, 'ble' | 'files' | 'persistence' | 'localWifi'>;
+  ports: Pick<BotaJsHostPorts, 'ble' | 'files' | 'persistence' | 'localWifi'> & Partial<Pick<BotaJsHostPorts, 'randomBytes'>>;
   request: JsValue;
   sink: OpaqueHostHandle;
   journalKey: string;
   peripheralId: string;
   maximumWriteBytes: number;
   gatt<T>(context: JsHostContext, body: () => Promise<T>): Promise<T>;
+  isLinkRetired?(): boolean;
+  onHandoverDispatch?(context: JsHostContext): void;
   checkOwner(context: JsHostContext): void;
   inspect(prefix: string, flush: boolean, context: JsHostContext, final?: boolean): Promise<{ length: string; sha256: JsValue }>;
   onDurableProgress?(bytes: string, context: JsHostContext): Promise<void>;
@@ -114,6 +122,29 @@ export class JsLocalWifiTransfer {
   private markerContextDigest: JsValue = null;
   private get markersRequired(): boolean { return this.markerContextDigest !== null; }
   private readonly key: string;
+  private delivery: JsValue = null;
+  private negotiated = false;
+  private pair?: { id: number; started: number; duration: number; grantId: number[]; prepared: number[] };
+  private handover: Handover | undefined;
+  private dispatchStarted = false;
+  private published?: { delivery: Record<string, JsValue>; evidence: JsValue };
+  get needsTerminalStatus() { return this.dispatchStarted || !!this.published; }
+
+  async restorePublished(context: JsHostContext, digest: JsValue): Promise<boolean> {
+    if (!this.options.transfer?.published || this.markersRequired) return false;
+    const delivery = await publishedDelivery(this.options, context);
+    if (!delivery) return false;
+    const old = obj(obj(delivery.config).prepare).transport_session_id;
+    const expected = { prepare: { transport_session_id: old, recording_uuid: this.request.recording!,
+      recording_generation: this.request.recording_generation!, owner_revision: this.request.owner_revision!,
+      upload_session_uuid: this.request.upload_session_uuid!, authorization_sha256: digest },
+      ciphertext_length: this.request.ciphertext_length!, ciphertext_sha256: this.request.ciphertext_sha256! };
+    const proof = await this.step(context, () => this.options.inspect(decimal(expected.ciphertext_length), false, context, true));
+    const evidence = this.rpc('VerifyDelivery', { delivery, expected,
+      proof: { byte_length: proof.length, prefix_sha256: proof.sha256 } });
+    this.published = { delivery, evidence };
+    return true;
+  }
 
   constructor(private readonly options: Options) {
     this.metadata = obj(options.core.codec('protocolMetadata', {}));
@@ -133,6 +164,20 @@ export class JsLocalWifiTransfer {
     const value = await this.step(context, () => this.options.gatt(context, () =>
       this.options.ports.ble.read(this.address('CHAR_LOCAL_WIFI_CAPABILITIES'), context)));
     this.rpc('Capabilities', { bytes: Array.from(bytes(value)), att_mtu: this.options.maximumWriteBytes + 3 });
+    if (this.options.delivery?.handoverGrant) {
+      if (!this.options.onHandoverDispatch || !this.options.ports.randomBytes ||
+          typeof this.metadata.CHAR_LOCAL_WIFI_HANDOVER !== 'string') throw new BotaJsHostError('unsupported_capability', context.operation);
+      const endpoint = this.address('CHAR_LOCAL_WIFI_HANDOVER');
+      try {
+        const capability = await this.step(context, () => this.options.gatt(context, () => this.options.ports.ble.read(endpoint, context)));
+        this.negotiated = this.rpc('HandoverCapability', { bytes: Array.from(bytes(capability)) }) === true;
+      } catch (error) {
+        const e = error as Partial<GattAddress> & { code?: string };
+        if (e?.code !== 'characteristic_not_found' || e.characteristicUuid !== endpoint.characteristicUuid ||
+            e.serviceUuid !== endpoint.serviceUuid || e.peripheralId !== endpoint.peripheralId) throw error;
+        this.check(context);
+      }
+    }
     this.preflightDone = true;
   }
   async requireMarkers(context: JsHostContext, digest: JsValue): Promise<void> {
@@ -147,7 +192,7 @@ export class JsLocalWifiTransfer {
   }
   run(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null = null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
     if (this.active || !this.preflightDone || this.closed) throw new BotaJsHostError('stale_host_owner', context.operation);
-    const abort = () => { this.controller.abort(); this.wake?.(); };
+    const abort = () => this.cancel();
     context.signal.addEventListener('abort', abort, { once: true });
     if (context.signal.aborted) abort();
     this.context = { ...context, signal: this.controller.signal };
@@ -170,7 +215,7 @@ export class JsLocalWifiTransfer {
     return this.active;
   }
   assertHealthy(context: JsHostContext): void { this.check(context); }
-  cancel(): void { this.controller.abort(); this.wake?.(); }
+  cancel(): void { this.handover?.cancel(); this.controller.abort(); this.wake?.(); }
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
@@ -207,6 +252,7 @@ export class JsLocalWifiTransfer {
   }
   async removeCheckpoint(context: JsHostContext): Promise<void> {
     await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
+    if (this.dispatchStarted) await this.step(context, () => this.options.ports.persistence.remove(this.key + '/handover', context));
   }
   private async transfer(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
     const created = obj(this.rpc('Create', { manifest_length: manifestLength, request: this.request,
@@ -216,8 +262,9 @@ export class JsLocalWifiTransfer {
     // LINK_CLOSE is acknowledged on the same monitor after the transfer signal aborts.
     const controlMonitor = new AbortController();
     const controlContext = { ...context, signal: controlMonitor.signal };
-    let phase: 'control' | 'manifest' | 'marker' = 'control';
+    let phase: 'control' | 'manifest' | 'marker' | 'history' = 'control';
     const accept = (characteristic: string, value: unknown) => {
+      if (this.dispatchStarted && (!this.transferred || this.options.isLinkRetired?.())) return;
       if (characteristic === 'CHAR_LOCAL_WIFI_EVENT' && this.controlFinished) return;
       let frame: Uint8Array | undefined;
       try {
@@ -235,6 +282,11 @@ export class JsLocalWifiTransfer {
           if (characteristic === 'CHAR_RECORDING_TRANSFER_V2') this.options.onTransferEvent(frame);
           return;
         }
+        if (phase === 'history' && characteristic === 'CHAR_LOCAL_WIFI_EVENT') {
+          this.queue.push({ kind: 'history', frame: frame.slice() });
+          this.wake?.();
+          return;
+        }
         const kind = this.rpc('Event', { bytes: Array.from(frame), session_id: this.request.transport_session_id! });
         const storage = characteristic === 'CHAR_RECORDING_TRANSFER_V2';
         const prepareReply = kind === 'prepared' || storageReply(kind);
@@ -248,7 +300,7 @@ export class JsLocalWifiTransfer {
       } catch (error) { this.failure ??= error; this.cancel(); }
       finally { frame?.fill(0); }
     };
-    const onError = (error: unknown) => { this.failure ??= error; this.cancel(); };
+    const onError = (error: unknown) => { if (this.dispatchStarted) return; this.failure ??= error; this.cancel(); };
     const abortSetup = () => controlMonitor.abort();
     context.signal.addEventListener('abort', abortSetup, { once: true });
     try {
@@ -265,13 +317,23 @@ export class JsLocalWifiTransfer {
     }
     // The original upload authorization has already consumed its own nonce.
     // Allow at most 270 seconds locally: the device nonce can be 30 seconds old.
-    this.controlDeadline = performance.now() + CONTROL_LIFETIME_MS;
+    const started = performance.now();
+    this.controlDeadline = started + CONTROL_LIFETIME_MS;
     this.controlExpiry = setTimeout(() => this.expire(context), CONTROL_LIFETIME_MS);
-    let grant = await this.step(context, () => this.options.controlGrant(String(this.request.transport_session_id), context));
+    const session = String(this.request.transport_session_id);
+    let grant = await this.step(context, () => this.negotiated
+      ? this.options.delivery!.handoverGrant!(session, authorizationSha256, context)
+      : this.options.controlGrant(session, context));
     let admitted: Record<string, JsValue>;
-    try { admitted = obj(this.rpc('ControlCreate', { session_id: this.request.transport_session_id!, response_json: grant })); }
-    finally { grant = ''; }
+    try {
+      admitted = obj(this.rpc(this.negotiated ? 'HandoverCreate' : 'ControlCreate', { session_id: session,
+        ...(this.negotiated ? { owner_revision: this.request.owner_revision! } : {}), response_json: grant }));
+    } finally { grant = ''; }
     this.controlId = number(admitted.id);
+    if (this.negotiated) {
+      this.pair = { id: this.controlId, started, duration: number(admitted.duration), grantId: admitted.grantId as number[], prepared: [] };
+      if (performance.now() - started >= 30000) throw new BotaJsHostError('timeout', context.operation);
+    }
     const envelope = bytes(admitted.envelope);
     try { await this.options.sendSignedBlob(number(admitted.blobKind), envelope, context); }
     finally { envelope.fill(0); (admitted.envelope as number[]).fill(0); }
@@ -282,9 +344,41 @@ export class JsLocalWifiTransfer {
       const result = obj(this.rpc('LinkState', { bytes: Array.from(keyProof), session_id: this.request.transport_session_id!, command: query }));
       if (result.state !== 0) throw new BotaJsHostError('protocol_rejected', context.operation);
     } finally { keyProof.fill(0); }
+    if (this.published || this.negotiated) {
+      const key = this.key + '/handover';
+      const saved = await this.step(context, () => this.options.ports.persistence.load(key, context));
+      if (saved !== null) {
+        const row = obj(saved);
+        if (row.namespace !== this.options.ports.persistence.namespace || row.scope !== this.options.sink.scope ||
+            row.sinkId !== this.options.sink.id) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+        const prior = this.published?.delivery ?? await loadDelivery(this.options, context);
+        if (!prior) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
+        const old = obj(obj(prior.config).prepare);
+        const session_id = this.request.transport_session_id!;
+        const grant_id = row.grantId!;
+        const frame = this.rpc('ResultQuery', { session_id, old_session_id: row.sessionId ?? old.transport_session_id!, grant_id });
+        phase = 'history';
+        await this.write(bytes(frame), context);
+        const reply = await this.next('history', context);
+        const snapshot = this.rpc('ResultRead', { session_id, grant_id, prepared: row.prepared!, bytes: Array.from(reply) });
+        phase = 'control';
+        const record = { ...row, phase: snapshot === null ? 'unknown' : obj(snapshot).link === 0 ? 'off' : 'failed', snapshot };
+        await this.step(context, () => this.options.ports.persistence.save(key, record, context));
+        const proof = await this.step(context, () => this.options.ports.persistence.load(key, context));
+        if (canonical(proof) !== canonical(record)) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+        if (snapshot !== null && obj(snapshot).link === 4) throw new BotaJsHostError('cleanup_incomplete', context.operation);
+      }
+    }
+    if (this.published) {
+      this.transferred = true;
+      return { manifest: Uint8Array.from(Buffer.from(String(this.published.delivery.manifest_base64), 'base64')),
+        evidence: this.published.evidence };
+    }
     this.controlAttempted = true;
     await this.write(bytes(created.frame), context, () => { phase = 'manifest'; });
-    this.rpc('Prepared', { id: this.receiverId, bytes: Array.from(await this.next('prepared', context)) });
+    const prepared = Array.from(await this.next('prepared', context));
+    this.rpc('Prepared', { id: this.receiverId, bytes: prepared });
+    if (this.pair) this.pair.prepared = prepared;
     while (this.rpc('Manifest', { id: this.receiverId, bytes: Array.from(await this.next('manifest', context)) }) !== true) { /* bounded by Rust */ }
     if (this.markersRequired) {
       phase = 'marker';
@@ -325,9 +419,29 @@ export class JsLocalWifiTransfer {
     const prefix = decimal(this.rpc('Prefix', { id: this.receiverId, checkpoint }));
     const proof = await this.options.inspect(prefix, false, context);
     this.check(context);
+    const registration = this.options.delivery?.handoverGrant && !this.negotiated ? undefined : this.options.delivery;
+    if (registration) {
+      const request = this.rpc('OfferDelivery', { id: this.receiverId });
+      let previous = await this.step(context, () => loadDelivery(this.options, context));
+      const predecessor = this.options.transfer?.previousOwner;
+      if (previous && predecessor && !previous.eof) {
+        const before = obj(obj(previous.acceptance).identity);
+        const next = obj(obj(request).identity);
+        if (before.session_id === predecessor.sessionId && before.owner_revision === predecessor.ownerRevision &&
+            before.session_id !== next.session_id && number(next.owner_revision) > predecessor.ownerRevision) {
+          // The managed recovery journal proves this exact successor. Only the
+          // verified file prefix crosses owners. The new manifest needs its own acceptance.
+          this.rpc('DeliveryAction', { delivery: previous, expected: previous.config, now_ms: String(registration.now()), wake: true });
+          previous = null;
+        }
+      }
+      const acceptance = await this.step(context, () => registration.accept(request, context));
+      this.delivery = this.rpc('AcceptDelivery', { id: this.receiverId, acceptance, previous, now_ms: String(registration.now()) });
+      await this.step(context, () => saveDelivery(this.options, this.delivery, context));
+    }
     const plan = obj(this.rpc('Resume', { id: this.receiverId, checkpoint,
       proof: { byte_length: proof.length, prefix_sha256: proof.sha256 } }));
-    if (plan.download === true && this.options.allowHotspotJoin === false) {
+    if ((plan.download === true || this.negotiated) && this.options.allowHotspotJoin === false) {
       // Receipt delivery may need the original channel. Never join a hotspot
       // implicitly when the user selected BLE.
       throw new BotaJsHostError('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', context.operation);
@@ -345,10 +459,20 @@ export class JsLocalWifiTransfer {
     const retire = () => this.step(context, () =>
       retireCheckpoint(this.options.ports.persistence, bleKey, context, ble!.journal));
     if (ble && !deferRetirement) await retire();
-    if (plan.download === true) await this.download(plan, context);
+    if (plan.download === true || this.negotiated) await this.download(plan, context);
     if (deferRetirement) await retire();
-    await this.write(bytes(this.rpc('Finish', { id: this.receiverId })), context);
-    const result = obj(this.rpc('Eof', { id: this.receiverId, bytes: Array.from(await this.next('eof', context)) }));
+    const finish = bytes(this.rpc('Finish', { id: this.receiverId }));
+    let evidence: number[];
+    if (this.handover) evidence = await this.handover.finish(context, Array.from(finish));
+    else { await this.write(finish, context); evidence = Array.from(await this.next('eof', context)); }
+    const eof = { id: this.receiverId, bytes: evidence };
+    const result = registration
+      ? obj(this.rpc('CompleteDelivery', { ...eof, delivery: this.delivery, now_ms: String(registration.now()) }))
+      : obj(this.rpc('Eof', eof));
+    if (registration) {
+      this.delivery = result.delivery!;
+      await this.step(context, () => saveDelivery(this.options, this.delivery, context));
+    }
     this.transferred = true;
     return { manifest: bytes(result.manifest), evidence: result.evidence! };
   }
@@ -395,15 +519,50 @@ export class JsLocalWifiTransfer {
     // Reserve one normal CLOSE/OFF timeout. Short READY leases keep half their
     // lifetime for useful work. Starting the hotspot never resets the control clock.
     const reserve = number(this.metadata.operationTimeoutMs);
-    const renewAt = Math.min(this.controlDeadline - reserve, readyDeadline - Math.min(reserve, ttl / 2));
+    let renewAt = Math.min(this.controlDeadline - reserve, readyDeadline - Math.min(reserve, ttl / 2));
     // READY cannot extend the lifetime of the original control key, even when
     // Android suspends JS timers. The native reader enforces the shorter deadline.
     const remaining = this.controlDeadline - performance.now();
     if (remaining <= 0) throw new BotaJsHostError('timeout', context.operation);
     this.lease = await this.options.ports.localWifi!.join(this.material, context, remaining, () => this.progressSaved); this.check(context);
+    if (this.pair) {
+      const pair = this.pair;
+      const admission = Math.min(readyDeadline, this.controlDeadline);
+      if (performance.now() >= admission - 30000) throw new BotaJsHostError('timeout', context.operation);
+      const key = this.key + '/handover';
+      const row = { namespace: this.options.ports.persistence.namespace, scope: this.options.sink.scope, sinkId: this.options.sink.id,
+        sessionId: this.request.transport_session_id!, grantId: pair.grantId, prepared: pair.prepared, phase: 'pending', prefix: plan.offset! };
+      const persist = async (phase: string) => {
+        const snapshot = { ...row, phase };
+        await this.step(context, () => this.options.ports.persistence.save(key, snapshot, context));
+        const saved = await this.step(context, () => this.options.ports.persistence.load(key, context));
+        if (canonical(snapshot) !== canonical(saved)) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
+      };
+      const handover = this.handover = new Handover(pair.id, pair.grantId, pair.prepared, pair.started,
+        pair.duration, this.lease, (op, value) => this.rpc(op, value),
+        async () => this.options.ports.randomBytes!(16), c => this.options.checkOwner(c));
+      await persist('pending');
+      const deadline = await handover.takeover(context, admission, () => {
+        this.check(context);
+        if (performance.now() >= admission - 30000) throw new BotaJsHostError('timeout', context.operation);
+        this.options.onHandoverDispatch!(context);
+        this.dispatchStarted = true;
+        this.controlAttempted = false;
+        this.options.delivery!.onDispatch?.();
+      });
+      this.check(context);
+      this.retireControl();
+      if (this.expiry) clearTimeout(this.expiry);
+      this.expiry = setTimeout(() => this.cancel(), Math.max(0, handover.remainingMs));
+      renewAt = deadline - 30000;
+      this.options.delivery!.onActive?.();
+      await persist('active');
+      if (plan.download !== true) return;
+      if (performance.now() >= renewAt) throw new BotaJsHostError('timeout', context.operation);
+    }
     this.reader = await this.lease.open({ path: String(plan.path), offset: decimal(plan.offset), etag: String(plan.etag) }, context); this.check(context);
     this.rpc('Response', { id: this.receiverId!, response: this.reader.response as unknown as JsValue });
-    if (!this.options.ports.localWifi!.controlRenewalRequired) {
+    if (!this.handover && !this.options.ports.localWifi!.controlRenewalRequired) {
       await this.receive(decimal(plan.offset), context);
     } else {
       // A single alarm for the whole download. It can stop a stalled read,
@@ -446,6 +605,10 @@ export class JsLocalWifiTransfer {
         const checkpoint = this.rpc('Flushed', { id: this.receiverId!, proof: { byte_length: proof.length, prefix_sha256: proof.sha256 } });
         await this.saveCheckpoint(checkpoint, context);
         this.rpc('Saved', { id: this.receiverId!, checkpoint });
+        if (this.options.delivery && this.delivery !== null) {
+          this.delivery = this.rpc('DeliveryProgress', { delivery: this.delivery, bytes: end, now_ms: String(this.options.delivery.now()) });
+          await this.step(context, () => saveDelivery(this.options, this.delivery, context));
+        }
         this.progressSaved = true;
         // Report new durable bytes only. Final byte progress ends the switch
         // window, while FINISH and the device receipt still gate completion.
@@ -457,7 +620,7 @@ export class JsLocalWifiTransfer {
     rotation?: { renewAt: number; read: JsHostContext }): Promise<Uint8Array | null> {
     // Inherited bytes alone never trigger renewal. After the last chunk,
     // reader EOF, FINISH and the receipt path must still run normally.
-    if (!rotation || !this.progressSaved || offset === this.request.ciphertext_length) {
+    if (!rotation || (!this.handover && (!this.progressSaved || offset === this.request.ciphertext_length))) {
       return this.step(context, () => this.reader!.read(65536, context));
     }
     this.check(context);
@@ -474,7 +637,7 @@ export class JsLocalWifiTransfer {
     // Cancellation by the owner, authentication failure and expiry take
     // precedence over a scheduled rotation. Only a Rust Saved prefix qualifies.
     this.check(context);
-    this.renewalOffset = offset;
+    if (!this.handover) this.renewalOffset = offset;
     throw new BotaJsHostError('operation_cancelled', context.operation);
   }
   private async saveCheckpoint(checkpoint: JsValue, context: JsHostContext): Promise<void> {
@@ -487,8 +650,22 @@ export class JsLocalWifiTransfer {
   private async releaseNetwork(): Promise<void> {
     let failure: unknown;
     try { await this.reader?.close(); this.reader = undefined; } catch (error) { failure = error; }
+    if (this.pair) {
+      const cleanup = { ...this.context!, signal: new AbortController().signal };
+      try {
+        if (!failure) await this.handover?.release(cleanup);
+      } catch (error) {
+        // The original grant stays pending for authenticated history. Never infer OFF.
+        if ((error as { code?: string })?.code === 'cleanup_incomplete') failure ??= error;
+      } finally {
+        this.rpc('HandoverFree', { id: this.pair.id });
+        this.pair = undefined;
+        this.handover = undefined;
+      }
+    }
     try { await this.lease?.close(); this.lease = undefined; } catch (error) { failure ??= error; }
     if (this.expiry) clearTimeout(this.expiry);
+    if (this.options.isLinkRetired?.()) this.controlAttempted = false;
     if (this.controlAttempted && this.context) {
       const cancellation = new AbortController();
       const cleanup = { ...this.context, signal: cancellation.signal };
@@ -522,7 +699,10 @@ export class JsLocalWifiTransfer {
           await stopped;
           this.controlAttempted = false;
         } finally { clearTimeout(timer); this.closeListener = undefined; this.closeContext = undefined; frame.fill(0); }
-      } catch (error) { failure ??= error; }
+      } catch (error) {
+        if (this.options.isLinkRetired?.()) this.controlAttempted = false;
+        else failure ??= error;
+      }
     }
     this.material?.password.fill(0); this.material?.tlsSpkiSha256.fill(0); this.material?.downloadToken.fill(0); this.material = undefined;
     if (failure) {

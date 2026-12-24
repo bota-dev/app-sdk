@@ -27,10 +27,12 @@ export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & RecordingActivityAd
 export type BotaDeviceAdapter = Partial<Omit<BotaRuntimeSpec, 'getConstants'>>;
 export type BotaNativeOperation = keyof BotaDeviceAdapter;
 export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>> & {
+  listOfflineDeliveries?(scopeJSON: string, signal: AbortSignal): Promise<string[]>;
+  resumeOfflineDelivery?(inputJSON: string, wake: boolean): Promise<import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult>;
   remainingRelayMs?(operationId: string): number | undefined;
   prepareWithRecovery?(inputJSON: string, pendingPhase?: EncryptedUploadV2PendingCreate['phase'],
     onState?: EncryptedUploadV2SyncTarget['onRecoveryState'],
-    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64'>): Promise<string>;
+    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64' | 'onHandoverState'>): Promise<string>;
   inspectManagedRecovery?(captureJSON: string, signal: AbortSignal): Promise<{ transport: 'ble' | 'local_wifi' } | undefined>;
 };
 

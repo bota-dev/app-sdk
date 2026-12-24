@@ -29,7 +29,7 @@ function core() {
     if(!result.ok)throw Object.assign(new Error(result.error.code),result.error);return result.result;},
     createEngine(){const engine=core();return {request:input=>engine.invoke(input),dispose(){}};},invoke };
 }
-function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest, prepareReplies, onRead, ttlSeconds=60, closeReply }={}) {
+function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, badReadback=false, blockedRead=false, failJoin=false, loseFinish=false, losePrepared=false, history, tamperReady=false, wrongGrantKey=false, closeTimeout, successor=false, manifestByte=6, recipientManifest, prepareReplies, onRead, ttlSeconds=60, closeReply }={}) {
   const peer=localWifiControlPeer();
   const rust=core(), calls=[], saved=new Map(journal ? [['encrypted-upload-v2/test/local-wifi',journal]]:[]), callbacks=new Map();
   const codec=rust.codec.bind(rust);rust.codec=(name,input)=>{if(name==='localWifiTransfer'&&input.op==='ControlFree')calls.push('control-free');const result=codec(name,input);return name==='protocolMetadata'&&closeTimeout ? {...result,operationTimeoutMs:closeTimeout} : result;};
@@ -61,6 +61,15 @@ function fixture({ initialFile=Buffer.alloc(0), journal=null, httpStatus=200, ba
       }
       calls.push(`write:${bytes[0]}`);
       if(bytes[0]===0x11){const frame=common(0x90,16);frame[15]=0x11;emit('CHAR_LOCAL_WIFI_EVENT',frame);}
+      if(bytes[0]===0x13 && history){
+        const frame=common(0x91,160);
+        frame.set(bytes.subarray(20),16);
+        assert.equal(bytes.readBigUInt64LE(12),7n);
+        if(history==='unknown')frame[12]=1;
+        else {frame[14]=2;const prior=evidence(0xb1);prior.writeBigUInt64LE(7n,4);frame.set(prior,32);}
+        if(history==='foreign')frame[16]^=1;
+        emit('CHAR_LOCAL_WIFI_EVENT',frame);
+      }
       if(bytes[0]===0x30){
         request.transport_session_id=Buffer.from(bytes).readBigUInt64LE(4).toString();
         if(losePrepared){controller.abort();return;}
@@ -869,7 +878,7 @@ async function recoverWithManagedNonce(initialFile,journal,failure) {
     assert.equal(selection.uploadSessionId,sessionId(3));await backend.dispose();
     // Restart after server recovery but before the local checkpoint is migrated.
     backend=createJsEncryptedUploadV2Backend(options);
-    await backend.prepare(JSON.stringify(input('local-1')));
+    await backend.prepareWithRecovery(JSON.stringify(input('local-1')),undefined,undefined,{onHandoverState:phase=>phases.push(phase)});
     next.options.recovery=(checkpoint,context)=>materials.get('local-1').localWifiRecovery(checkpoint,context);
     if(failure==='save')next.options.ports.persistence.save=async()=>{throw new Error('disk unavailable');};
     if(failure==='corrupt')next.options.inspect=async()=>({length:String(retained),sha256:Array(32).fill(99)});
@@ -1307,4 +1316,423 @@ test('an inherited checkpoint alone cannot renew a round that expires on its fir
   assert.deepEqual(f.calls.filter(call => call.startsWith('range:')), ['range:150']);
   assert.equal(f.saved.get(wifiKey).checkpoint.next_ciphertext_offset, '150');
   assert.ok(!f.calls.includes('append'));
+});
+
+function deliveryFixture(args, alter = ack => ack) {
+  const f = fixture(args);
+  f.options.delivery = {
+    now: () => 100,
+    async accept(request) {
+      f.calls.push('preaccept');
+      assert.deepEqual(Buffer.from(request.manifest_base64, 'base64'), Buffer.alloc(580, 6));
+      return alter({ state: 'accepted', delivery_id: 'a'.repeat(32), identity: request.identity });
+    },
+  };
+  f.run = async () => {
+    try { await f.host.preflight(f.context); return await f.host.run(f.context, Array(32).fill(4)); }
+    finally { await f.host.close(); }
+  };
+  f.pending = () => [...f.saved.values()].find(j => j.delivery)?.delivery;
+  return f;
+}
+
+test('offline delivery requires durable matching acceptance before OPEN and keeps exact EOF after cleanup', native, async () => {
+  const f = deliveryFixture();
+  await f.run();
+  assert.ok(f.calls.indexOf('preaccept') > f.calls.indexOf('write:48'));
+  assert.ok(f.calls.indexOf('preaccept') < f.calls.indexOf('save'));
+  assert.ok(f.calls.indexOf('save') < f.calls.indexOf('write:16'));
+  assert.equal(f.pending().eof.length, 128);
+  assert.equal(f.pending().local_bytes, '330');
+  assert.doesNotMatch(JSON.stringify(f.pending()), /password|downloadToken|control_key|envelope|lease|bearer|https:/i);
+});
+for (const fault of ['owner', 'lostAck', 'readback']) test('offline delivery blocks OPEN on ' + fault, native, async () => {
+  const f = deliveryFixture({badReadback: fault === 'readback'}, ack => {
+    if (fault === 'lostAck') throw new Error('timeout');
+    if (fault === 'owner') ack.identity.owner_revision++;
+    return ack;
+  });
+  await assert.rejects(f.run());
+  assert.ok(f.calls.includes('preaccept'));
+  assert.ok(!f.calls.includes('write:16') && !f.calls.includes('join'));
+  assert.ok(f.calls.includes('write:18'));
+});
+
+function restoredOwner(f) {
+  const record = structuredClone(f.pending());
+  const calls = [];
+  let status = { ...record.acceptance, committed_bytes: '120' };
+  const options = {
+    ...f.options, core: core(), ports: { persistence: f.options.ports.persistence }, expected: record.config,
+    now: () => 100 + 8 * 86400000,
+    inspect: async (length) => {
+      calls.push('hash');
+      return { length: String(f.file().length), sha256: hash(f.file().subarray(0, Number(length))) };
+    },
+    async status() { calls.push('status'); return status; },
+    async resumeCloud(acceptance) {
+      assert.deepEqual(acceptance, record.acceptance);
+      calls.push('lease');
+      return { status, writer_epoch: '3', expires_in_seconds: 900 };
+    },
+    async append({ offset, length, writerEpoch, sink }) {
+      assert.equal(sink.id, 'sink');
+      assert.equal(writerEpoch, '3');
+      assert.equal(length, 330 - Number(offset));
+      calls.push('append:' + offset);
+      status = { ...status, committed_bytes: '330' };
+      return { status, writer_epoch: '3' };
+    },
+    async submit({ writerEpoch, evidence }) {
+      assert.equal(writerEpoch, '3');
+      assert.equal(evidence.ciphertext_length, '330');
+      calls.push('submit');
+      status = { ...status, state: 'processing' };
+    },
+  };
+  const context = { ...f.context, operationId:'after-restart', signal:new AbortController().signal };
+  return { options, calls, change: values => { status = { ...status, ...values }; },
+    run: (wake = true) => loadSource('localWifiDelivery.ts').resumeLocalWifiDelivery(options, context, wake) };
+}
+
+test('offline delivery on day eight uses server offset after restart and never repeats a submitted upload', native, async () => {
+  const f = deliveryFixture();
+  await f.run();
+  const r = restoredOwner(f);
+  assert.equal(await r.run(false), 'dormant');
+  assert.deepEqual(r.calls, []);
+  assert.equal(await r.run(), 'await_publication');
+  assert.deepEqual(r.calls, ['status', 'hash', 'lease', 'append:120', 'submit', 'status']);
+  assert.equal(f.pending().cloud_bytes, '330');
+  r.change({ state: 'published' });
+  r.options.inspect = async () => { throw new Error('file gone'); };
+  assert.equal(await r.run(), 'pending_confirmation');
+  assert.equal(r.calls.filter(v => v === 'lease').length, 1);
+  assert.ok(f.pending());
+});
+
+test('offline delivery checks publication even without EOF and never writes after revocation or a mismatch', native, async () => {
+  const f = deliveryFixture({loseFinish: true});
+  await assert.rejects(f.run());
+  assert.equal(f.pending().eof, null);
+  const r = restoredOwner(f);
+  assert.equal(await r.run(), 'needs_device');
+  r.change({state:'published', committed_bytes:'330'});
+  assert.equal(await r.run(), 'pending_confirmation');
+  r.change({state:'revoked'});
+  assert.equal(await r.run(), 'stopped');
+  r.change({delivery_id:'e'.repeat(32)});
+  await assert.rejects(r.run());
+  assert.deepEqual(r.calls, ['status','status','status','status']);
+});
+
+test('offline delivery keeps the task on tamper, uncertain submission, concurrent wake and account change', native, async () => {
+  const f = deliveryFixture();
+  await f.run();
+  const r = restoredOwner(f);
+  const inspect = r.options.inspect;
+  r.options.inspect = async () => ({length:'330', sha256:hash(Buffer.alloc(330))});
+  await assert.rejects(r.run());
+  assert.ok(!r.calls.includes('lease'));
+  r.options.inspect = inspect;
+  const submit = r.options.submit;
+  r.options.submit = async (...args) => { await submit(...args); throw new Error('lost response'); };
+  const pending = r.run();
+  await assert.rejects(r.run(), { code:'BOTA_UPLOAD_BUSY' });
+  await assert.rejects(pending, /lost response/);
+  assert.equal(await r.run(), 'await_publication');
+  assert.equal(r.calls.filter(v => v === 'lease').length, 1);
+  r.options.sink = { ...r.options.sink, scope:'another-account' };
+  await assert.rejects(r.run(), {code:'checkpoint_scope_mismatch'});
+  assert.ok(f.pending());
+});
+
+test('offline delivery rejects stale writer acknowledgments, invalid lifetimes and login changes mid-flight', native, async () => {
+  const f = deliveryFixture();
+  await f.run();
+  for (const seconds of [0, 901, 4.2]) {
+    const r = restoredOwner(f);
+    const lease = r.options.resumeCloud;
+    r.options.resumeCloud = async (...args) => ({...await lease(...args), expires_in_seconds:seconds});
+    await assert.rejects(r.run());
+    assert.ok(!r.calls.includes('submit') && !r.calls.some(call => call.startsWith('append:')));
+  }
+  const stale = restoredOwner(f);
+  const append = stale.options.append;
+  stale.options.append = async (...args) => ({...await append(...args), writer_epoch:'2'});
+  await assert.rejects(stale.run());
+  assert.ok(!stale.calls.includes('submit'));
+  assert.equal(f.pending().cloud_bytes, '120');
+  const rebound = restoredOwner(f);
+  const status = rebound.options.status;
+  rebound.options.status = async () => {
+    rebound.options.checkOwner = () => { throw new Error('owner changed'); };
+    return status();
+  };
+  await assert.rejects(rebound.run(), /owner changed/);
+  assert.deepEqual(rebound.calls, ['status']);
+});
+
+for (const mode of ['pilot','restart','live','registration-crash']) test('managed WiFi registration survives cloud expiry without BLE or a second recording ' + mode, native, async () => {
+  const paired = mode !== 'pilot';
+  const f = paired ? takeoverFixture() : fixture();
+  const issue = f.options.delivery?.handoverGrant;
+  const phases = [];
+  const { files, persistence } = f.options.ports;
+  const upload = '01010101-0101-0101-0101-010101010101';
+  const data = Buffer.alloc(330, 9);
+  const authorization = Buffer.alloc(408, 7);
+  const input = operationId => ({operationId,
+    scope:{apiOrigin:'https://api.example.com', apiBasePath:'/dashboard/projects/p', accountId:'a',
+      projectId:'p', organizationId:'org', environment:'production', endUserId:'eu_1', deviceId:'dev_1',
+      bindingGeneration:2, serialNumber:'BOTA1', nativeDeviceId:'ble-id', scopeKey:persistence.namespace},
+    recording:{uuid:'02020202-0202-0202-0202-020202020202',generation:3,ciphertextLength:'330',
+      ciphertextSha256:Buffer.from(hash(data)).toString('hex'),startedAtMs:'1704067200123',durationMs:'1000',
+      plaintextLength:'38',storageFormat:3},
+    capability:{rawValueHex:'00'.repeat(24),flags:0x37f,localWifiRawValueHex:'020210001f0000000300b900b600b600'}});
+  const { scope, recording } = input('local-1');
+  const identity = f.options.core.codec('encryptedUploadV2LocalIdentity', {
+    scope:persistence.namespace, serialNumber:scope.serialNumber, recording });
+  f.options.journalKey = identity.journalKey;
+  f.host = new JsLocalWifiTransfer(f.options);
+  let now = 1704067200000, material, status, opened = 0, registered = true;
+  const calls = [];
+  files.open = async id => { assert.equal(id, identity.sinkId); opened++; return f.options.sink; };
+  files.inspectPrefix = async () => ({durableUnits:String(f.file().length),sha256:Buffer.from(hash(f.file())).toString('hex')});
+  const fetch = async (url, request) => {
+    assert.equal(request.headers.Authorization, 'Bearer fresh');
+    const op = url.split('/').at(-1);
+    calls.push(op);
+    if (op === 'handover-grant') {
+      const body = JSON.parse(request.body);
+      assert.equal(body.upload_session_uuid, upload);
+      assert.equal(body.authorization_sha256, Buffer.from(hash(authorization)).toString('hex'));
+      assert.equal(body.recording_uuid, recording.uuid);
+      assert.equal(body.recording_generation, 3);
+      assert.equal(body.handover_version, 1);
+      assert.equal(body.owner_revision, 5);
+      assert.equal(body.end_user_id, undefined);
+      return {url,status:200,text:()=>issue(body.session_id,Array(32).fill(4),f.context)};
+    }
+    if (op === upload) {
+      assert.ok(url.endsWith('/recordings/rec_1/encrypted-upload-v2/sessions/' + upload));
+      assert.equal(request.headers['X-Bota-Upload-Lease'], '1');
+      return {url,status:200,text:async()=>JSON.stringify({session_id:upload,owner_revision:5,channel:'local_wifi',
+        offline_delivery_accepted:registered, authorization_sha256:Buffer.from(hash(authorization)).toString('hex')})};
+    }
+    if (op !== 'prepare') assert.ok(url.includes('/recordings/rec_1/encrypted-upload-v2/sessions/' + upload + '/'));
+    let value;
+    if (op === 'prepare') value = {recording_id:'rec_1', profile:'encrypted_upload_v2', session_id:upload, owner_revision:5,
+      policy:'v2_required', authorization_base64:authorization.toString('base64'), authorization_sha256:Buffer.from(hash(authorization)).toString('hex'),
+      expires_at:new Date(now + 900000).toISOString(), state:'staging', channel:'local_wifi', ciphertext_length:330,
+      ciphertext_sha256:recording.ciphertextSha256, lease_supported:true, offline_delivery_v1:true};
+    else if (op === 'preaccept-manifest') {
+      value = {identity:JSON.parse(request.body).identity, delivery_id:'a'.repeat(32), state:'accepted'};
+      status = {...value, committed_bytes:'40'};
+    } else if (op === 'delivery') value = status;
+    else if (op === 'resume-cloud') value = {status,writer_epoch:'9',expires_in_seconds:900};
+    else if (op === 'parts') {
+      assert.equal(request.headers['X-Bota-Writer-Epoch'], '9');
+      assert.equal(request.headers['X-Bota-Owner-Revision'], '5');
+      assert.deepEqual(request.fileRange, {handle:f.options.sink, offset:'40', length:290});
+      status = {...status,committed_bytes:'330'};
+      value = {status,writer_epoch:'9'};
+    } else if (op === 'submit') {
+      assert.equal(JSON.parse(request.body).writer_epoch,'9');
+      assert.equal(Buffer.from(JSON.parse(request.body).eof_base64, 'base64').length,128);
+      status = {...status,state:'published'};
+      value = {};
+    } else throw new Error('unexpected route');
+    return {url,status:200,text:async()=>JSON.stringify(value)};
+  };
+  fetch.supportsFileRange = true;
+  const options = { core:f.options.core, files, persistence, context:()=>f.context, fetch,
+    now:()=>now, requestCredentials:async()=>'fresh', readNonce:async()=>'07'.repeat(16),
+    relayLease:true, preacceptLocalWifiManifest:true, localWifiHandover:paired, checkScope(){}, registerMaterial(_,m){material=m;return 'material';},
+    unregisterMaterial(){}, uploadFile:async()=>{throw new Error('unexpected PUT');} };
+  let backend = createJsEncryptedUploadV2Backend(options);
+  try {
+    await backend.prepareWithRecovery(JSON.stringify(input('local-1')),undefined,undefined,{onHandoverState:phase=>phases.push(phase)});
+    assert.ok(material.localWifiDelivery);
+    f.options.delivery = material.localWifiDelivery;
+    await f.host.preflight(f.context);
+    if (mode === 'registration-crash') {
+      const save = persistence.save;
+      persistence.save = async (key, value) => {
+        if (key.endsWith('/delivery')) throw new Error('interrupted before local acceptance');
+        return save(key, value);
+      };
+      await assert.rejects(f.host.run(f.context, hash(authorization)), /interrupted before local acceptance/);
+      assert.equal(f.calls.includes('write:16'),false);
+      assert.equal(f.calls.includes('join'),false);
+      assert.equal(calls.splice(1,1)[0],'handover-grant');
+      persistence.save = save;
+    } else {
+      const transfer = await f.host.run(f.context, hash(authorization));
+      if (paired) {
+        assert.deepEqual(phases, ['pending','active']);
+        assert.equal(backend.remainingRelayMs('local-1'), Infinity);
+        assert.equal(calls.splice(1,1)[0],'handover-grant');
+        if (mode === 'live') {
+          now += 1000000;
+          assert.equal(f.calls.at(-1),'lease-close');
+          assert.equal(await material.reconcileStaging(transfer.manifest,transfer.evidence,f.context),false);
+          await material.submitManifest(transfer.manifest,transfer.evidence,f.context);
+          assert.deepEqual(calls,['prepare','preaccept-manifest','delivery','resume-cloud','parts','submit','delivery']);
+          await assert.rejects(backend.complete('local-1'),{code:'BOTA_UPLOAD_STATE'});
+          return;
+        }
+      }
+    }
+  } finally { await f.host.close(); await backend.dispose(); }
+  now += 8 * 86400000;
+  const noBle = () => { throw new Error('unexpected BLE dependency'); };
+  const scalar=loadSource('backend.ts').createJsUploadBackend({fetch,checkScope(){}});
+  backend = createJsEncryptedUploadV2Backend({...options, core:core(), checkOperation:noBle, context:noBle, readNonce:noBle,
+    ...(paired ? { requestCredentials:scalar.requestCredentials } : {}) });
+  try {
+    if (paired) {
+      const {serialNumber,nativeDeviceId,...binding} = scope;
+      const list = owner=>backend.listOfflineDeliveries(JSON.stringify(owner),new AbortController().signal);
+      assert.deepEqual(await list({...binding,bindingGeneration:3}),[]);
+      assert.deepEqual(await list({...binding,accountId:'other'}),[]);
+      const [row]=await list(binding);
+      const {operationId,...expected}=input('timer');
+      assert.deepEqual(JSON.parse(row).input,expected);
+      assert.doesNotMatch(row,/nonce|token|grant|envelope|transport_session/i);
+    }
+    if (mode === 'registration-crash') {
+      const resume = async wake => {
+        const api=loadSource('../encryptedUploadV2Backend.ts').createManagedEncryptedUploadV2Backend({...scalar,...backend},{},{
+          ...scope, baseUrl:scope.apiOrigin+scope.apiBasePath, signal:new AbortController().signal, getAccessToken:async()=>'fresh',
+        });
+        try { return (await api.resumeLocalWifiDeliveries({deviceId:scope.deviceId,bindingGeneration:2,wake}))[0].state; }
+        finally { await api.dispose(); }
+      };
+      assert.equal(await resume(false),'needs_reconciliation');
+      assert.deepEqual(calls,['prepare','preaccept-manifest']);
+      registered = false;
+      assert.equal(await resume(true),'needs_device');
+      assert.deepEqual(calls,['prepare','preaccept-manifest',upload]);
+      registered = true;
+      status.committed_bytes='0';
+      assert.equal(await resume(true),'needs_device');
+      status.identity.owner_revision++;
+      await assert.rejects(resume(true),{code:'BOTA_UPLOAD_IDENTITY_CONFLICT'});
+      assert.equal(opened,0);
+      assert.deepEqual(calls,['prepare','preaccept-manifest',upload,upload,'delivery',upload,'delivery']);
+      return;
+    }
+    assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('timer')), false), 'dormant');
+    assert.deepEqual(calls, ['prepare','preaccept-manifest']);
+    if (paired) {
+      const api=loadSource('../encryptedUploadV2Backend.ts').createManagedEncryptedUploadV2Backend({...scalar,...backend},{},{
+        ...scope, baseUrl:scope.apiOrigin+scope.apiBasePath, signal:new AbortController().signal, getAccessToken:async()=>'fresh',
+      });
+      try {
+        const resume=async allow=>api.resumeLocalWifiDeliveries({deviceId:scope.deviceId,bindingGeneration:2,wake:true,
+          shouldResume:async key=>{assert.match(key,/^[a-f0-9]{64}$/);return allow;}});
+        assert.deepEqual(await resume(false),[]);
+        for(let i=0;i<2;i++)assert.equal((await resume(true))[0].state,'pending_confirmation');
+      } finally {await api.dispose();}
+    } else {
+      assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('online')), true), 'pending_confirmation');
+      assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('replay')), true), 'pending_confirmation');
+    }
+    assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('after-publish-timer')), false), 'pending_confirmation');
+    assert.ok([...f.saved.values()].some(row => row.phase === 'pending_confirmation'));
+    assert.equal(opened,1);
+    assert.deepEqual(calls, ['prepare','preaccept-manifest','delivery','resume-cloud','parts','submit','delivery','delivery']);
+    assert.ok([...f.saved.values()].some(row => row.delivery?.eof?.length === 128));
+  } finally { await backend.dispose(); }
+});
+
+function takeoverFixture({fail,blockedRead=false,breakCapability=false}={}) {
+  const f=deliveryFixture({blockedRead});
+  const original=f.options.ports.ble.read;
+  f.options.ports.ble.read=(address,c)=>address.characteristicUuid===f.metadata.CHAR_LOCAL_WIFI_HANDOVER
+    ? Uint8Array.of(breakCapability?2:1) : original(address,c);
+  let id=8,retired=false;
+  f.options.ports.randomBytes=n=>new Uint8Array(n).fill(++id);
+  f.options.isLinkRetired=()=>retired;
+  f.options.onHandoverDispatch=()=>{ f.calls.push('dispatch');retired=true; };
+  const envelope=Buffer.alloc(389,8);envelope.write('BOTAWFH1');envelope.set([0,16,0,1,0,3,0,1],8);
+  f.options.delivery.handoverGrant=async(session,sha,context)=>{
+    assert.deepEqual(sha,Array(32).fill(4));
+    return JSON.stringify({control:JSON.parse(await f.options.controlGrant(session,context)),format:'bota-local-wifi-handover-v1',
+      grant_id:'a1'.repeat(16),handover_key_base64:Buffer.alloc(32,4).toString('base64'),
+      handover_envelope_base64:envelope.toString('base64'),expires_in_seconds:3900});
+  };
+  const join=f.options.ports.localWifi.join;
+  let first;
+  f.options.ports.localWifi.join=async(...args)=>({
+    ...await join(...args),
+    async commitHandover(ms){assert.ok(ms>300000&&ms<=3900000);f.calls.push('commit');},
+    async post(path,body,timeout){
+      assert.ok(timeout>0 && timeout<=10000);
+      const op=path.split('/').at(-1);f.calls.push(op);
+      assert.equal(body.length,({takeover:469,status:469,finish:204,stop:80,close:80})[op]);
+      const history=f.saved.get('encrypted-upload-v2/'+f.options.journalKey+'/local-wifi/handover');
+      assert.equal(history.grantId.length,16);assert.equal(history.prepared.length,128);
+      if(fail==='deny')return {status:401,bytes:Buffer.from('BAD_PROOF')};
+      if(fail==='lost'||(fail==='ack'&&op==='takeover'))throw new Error('timeout');
+      if(fail==='retry'&&op==='takeover'){if(!first){first=Buffer.from(body);throw new Error('timeout');}assert.deepEqual(Buffer.from(body),first);}
+      const bytes=Buffer.alloc(184);bytes.set(body.slice(0,48));
+      const closing=['stop','close'].includes(op),done=['finish','close'].includes(op);
+      bytes[48]=closing?3:2;bytes[49]=done?2:op==='stop'?3:fail==='retry'&&op==='status'?0:1;
+      bytes[50]=op==='stop'?1:0;bytes.writeUInt32LE(closing?0:3800,52);bytes.set(history.prepared,56);
+      if(done)bytes[56]=0xb1;
+      if(fail==='foreign')bytes[32]^=1;
+      return {status:closing?202:200,bytes};
+    }
+  });
+  return f;
+}
+for(const fail of [undefined,'ack','retry']) test('handover commits before GET and FINISH survives retired BLE '+fail,native,async()=>{
+  const f=takeoverFixture({fail});await f.run();
+  const order=f.calls.filter(c=>['dispatch','takeover','status','commit','get','reader-close','finish','close','lease-close'].includes(c));
+  assert.deepEqual(order,['dispatch','takeover',...(fail?['status']:[]),...(fail==='retry'?['takeover']:[]),
+    'commit','get','reader-close','finish','close','lease-close']);
+  assert.ok(!f.calls.some(c=>['write:49','write:18','cleanup-failed'].includes(c)));
+  assert.equal(f.pending().eof.length,128);
+  assert.doesNotMatch(JSON.stringify([...f.saved.values()]),/handover_key|password|envelope|bearer/i);
+});
+for(const fail of ['lost','deny','foreign'])test('uncertain or invalid handover refuses GET and fallback '+fail,native,async()=>{
+  const f=takeoverFixture({fail});await assert.rejects(f.run());
+  assert.equal(f.calls.filter(c=>c==='status').length,fail==='lost'?2:0);
+  assert.ok(!f.calls.some(c=>['get','write:18','commit','cleanup-failed'].includes(c)));
+  assert.ok(f.calls.includes('lease-close'));
+});
+test('malformed handover characteristic never falls back to the legacy grant',native,async()=>{
+  const f=takeoverFixture({breakCapability:true});await assert.rejects(f.run());
+  assert.ok(!f.calls.includes('write:48'));
+});
+test('handed-over STOP joins stalled GET before POST and AP release',native,async()=>{
+  const f=takeoverFixture({blockedRead:true});const pending=f.run();
+  while(!f.reads())await new Promise(resolve=>setImmediate(resolve));
+  f.controller.abort();await assert.rejects(pending);
+  assert.deepEqual(f.calls.filter(c=>['reader-close','stop','lease-close','finish','close'].includes(c)),['reader-close','stop','lease-close']);
+});
+
+for(const history of ['off','unknown','foreign'])test('trusted history uses a fresh BLE key without reopening the hotspot '+history,native,async()=>{
+  const first=takeoverFixture();
+  await first.run();
+  const f=fixture({history,initialFile:first.file()});
+  for(const [key,row] of first.saved)f.saved.set(key,structuredClone(row));
+  f.options.request.transport_session_id='8';
+  f.options.transfer={published:true,transport:'local_wifi'};
+  const host=new JsLocalWifiTransfer(f.options);
+  try {
+    await host.preflight(f.context);
+    assert.equal(await host.restorePublished(f.context,Array(32).fill(4)),true);
+    const run=host.run(f.context,Array(32).fill(4));
+    if(history==='foreign')await assert.rejects(run);
+    else {
+      const result=await run;
+      assert.equal(result.evidence.ciphertext_length,'330');
+      assert.equal(f.saved.get('encrypted-upload-v2/test/local-wifi/handover').phase,history);
+      assert.equal(host.needsTerminalStatus,true);
+    }
+    assert.deepEqual(f.calls.filter(v=>v.startsWith('write:')||v==='join'),['write:17','write:19']);
+  }finally{await host.close();}
 });

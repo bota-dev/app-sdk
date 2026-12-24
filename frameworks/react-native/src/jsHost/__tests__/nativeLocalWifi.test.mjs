@@ -280,3 +280,25 @@ test('aborting only a stalled read releases the native lease without reporting n
   assert.deepEqual(f.service, [true, false]);
   assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
 });
+
+test('handover cancels only the GET, joins the reader, and keeps pinned control available',async()=>{
+  const f=fixture(),wait=deferred(), reading=deferred();
+  f.native.post=async(id,json)=>{
+    const v=JSON.parse(json);assert.equal(id,'lease-1');assert.equal(v.bearer,undefined);
+    assert.equal(v.spkiHex,'01'.repeat(32));f.calls.push(['post',v.path]);
+    return JSON.stringify({status:200,body:Buffer.alloc(184).toString('base64'),contentType:'application/octet-stream'});
+  };
+  f.native.commitHandover=async(id,ms)=>{assert.equal(id,'lease-1');assert.equal(ms,3600000);};
+  f.native.read=()=>{reading.resolve();return wait.promise;};
+  f.native.closeReader=async()=>{f.calls.push(['cancel-reader']);wait.reject(new Error('closed'));};
+  await f.port.preflight('device',f.context);
+  const lease=await f.port.join(f.material,f.context);
+  assert.equal((await lease.post('/v1/local-wifi/takeover',new Uint8Array(469),3000,f.context)).bytes.length,184);
+  await lease.commitHandover(3600000,f.context);
+  const reader=await lease.open(request,f.context);
+  const read=reader.read(5,f.context);await reading.promise;f.controller.abort();
+  await assert.rejects(read);await reader.close();
+  await lease.post('/v1/local-wifi/stop',new Uint8Array(80),3000,{...f.context,signal:new AbortController().signal});
+  await lease.close();
+  assert.deepEqual(f.calls.slice(-3).map(c=>c[0]),['cancel-reader','post','closeLease']);
+});

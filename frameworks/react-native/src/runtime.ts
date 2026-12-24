@@ -101,7 +101,7 @@ export interface BotaReactNativeJsRuntimeOptions {
   /** Disable only the short observation window for a unique manufacturer match. */
   earlyReconnectProbe?: boolean;
   firmwareRecovery?: BotaFirmwareRecoveryPolicy;
-  backend?: Omit<JsUploadBackendOptions, 'fetch'> & { fetch?: JsV2Fetch; relayLease?: boolean; blePrefixResume?: boolean; wifiPrefixResume?: boolean };
+  backend?: Omit<JsUploadBackendOptions, 'fetch'> & { fetch?: JsV2Fetch; relayLease?: boolean; localWifiHandover?: boolean; blePrefixResume?: boolean; wifiPrefixResume?: boolean };
   /** Generic HTTP effects supplied by installed host libraries. */
   upload?: JsDeviceAdapterOptions['upload'];
   uploadFile?: (target: JsRecordingUploadTarget, file: OpaqueHostHandle, context: JsHostContext,
@@ -163,6 +163,7 @@ export function createBotaReactNativeJsRuntime(
         fetch: backendOptions.fetch, uploadFile: options.uploadFile,
         relayLease: backendOptions.relayLease, blePrefixResume: backendOptions.blePrefixResume,
         wifiPrefixResume: backendOptions.wifiPrefixResume,
+        localWifiHandover: backendOptions.localWifiHandover === true && !!(scopeCheck || backendScopeCheck),
         requestCredentials: (operationId, signal) => scalarBackend.requestCredentials(operationId, signal),
         readNonce: operationId => device.readNonce(operationId),
         context: (operationId, signal) => device.context(operationId, signal),

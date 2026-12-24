@@ -17,7 +17,7 @@
   {
     "source": "platforms/apple/Sources/BotaAppSDK/LocalWiFi/LocalWiFiHTTP.swift",
     "destination": "apple/LocalWiFiHTTP.swift",
-    "sha256": "6eed76aa70a8beb376dbb4802b12130345a07ff235605a0d27d613db894c4337"
+    "sha256": "ceae3fad32f4c9378737cfd303f0907faeac70c879b06c7e82b5ac436157dfeb"
   },
   {
     "source": "platforms/apple/Sources/BotaAppSDK/LocalWiFi/LocalWiFiHotspot.swift",
@@ -27,7 +27,7 @@
   {
     "source": "platforms/android/sdk/src/main/kotlin/dev/bota/sdk/localwifi/LocalWiFiHTTP.kt",
     "destination": "android/LocalWiFiHTTP.kt",
-    "sha256": "42a59facf892f094dcf6ce7b26fbf720841c89b85d232c9de870fb04ee251de0"
+    "sha256": "d0260ce648c69ec8e0e500a5bec82e29b41aa3405b44688329531b47879ffde6"
   },
   {
     "source": "platforms/android/sdk/src/main/kotlin/dev/bota/sdk/localwifi/LocalWiFiNetwork.kt",
@@ -37,21 +37,21 @@
   {
     "source": "frameworks/react-native/ios/BotaLocalWifiTransportBridge.swift",
     "destination": "apple/BotaLocalWifiTransportBridge.swift",
-    "sha256": "055d431f1d6407d7d803e4e213b9fe80b493c82b73ca21af04978c5ec99a1069"
+    "sha256": "9c143d50cc3512a8672e65acfce197e9476de91a022e74d8e7134f39dc7c5dda"
   },
   {
     "source": "frameworks/react-native/ios/BotaLocalWifiTransport.mm",
     "destination": "apple/BotaLocalWifiTransport.mm",
-    "sha256": "c4899781424177dc756a66ec1eb13df3ccc86cc19c8c15b80a2764775b969183"
+    "sha256": "f9366f0592fe9308af93e32a0c1236c67401b243b88d78364fe0d8b536fa47bf"
   },
   {
     "source": "frameworks/react-native/android/src/main/java/dev/bota/sdk/reactnative/localwifi/BotaLocalWifiTransportModule.kt",
     "destination": "android/BotaLocalWifiTransportModule.kt",
-    "sha256": "9499cf7a978f2a0bfa79cef918a564864b0a564bae5981fc07bbd6c6cae331b1"
+    "sha256": "02af2db53b29b00fc4c966a2acb7d36539398c79b69fd527adffb988f366ee94"
   },
   {
     "source": "frameworks/react-native/src/specs/NativeBotaLocalWifiTransport.ts",
     "destination": "specs/NativeBotaLocalWifiTransport.ts",
-    "sha256": "f22f5bfa55df82dd5d4736b38353a6b822ee1cf6864e085a72e941bd888299e1"
+    "sha256": "8ffbbe8019a2459845690a2148acb0dd706114a2b20e1bb9aab6b3bcc09847a5"
   }
 ]

@@ -5,6 +5,7 @@ import type {
 import { verifiedPrefix } from './contracts';
 import { BotaJsHostError } from './executor';
 import { JsLocalWifiTransfer } from './localWifi';
+import type { LocalWifiRegistration } from './localWifiDelivery';
 import { bleSource, canonical, proposeWifiPrefix, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 
 // Some devices reread the sealed ciphertext before producing the first manifest chunk.
@@ -27,6 +28,7 @@ export interface JsEncryptedUploadV2Options {
   /** Checks the executor owner and the exact captured physical connection. */
   readonly checkOwner: (context: JsHostContext) => void;
   /** True only after the OS confirms loss of this transfer’s physical connection. */
+  readonly onHandoverDispatch?: (context: JsHostContext) => void;
   readonly isLinkRetired?: () => boolean;
   readonly peripheralId?: string;
   readonly maximumWriteBytes?: number;
@@ -55,6 +57,7 @@ export interface JsEncryptedUploadV2Material {
   authorization(context: JsHostContext): Promise<Uint8Array>;
   /** A correlated device RESULT expired the exact retained authorization on the current link. */
   retainedAuthorizationExpired?(context: JsHostContext): Promise<void>;
+  localWifiDelivery?: LocalWifiRegistration;
   /** Ephemeral HTTPS key response, never persisted or surfaced to application state. */
   localWifiControlGrant?(sessionId: string, context: JsHostContext): Promise<string>;
   /** Rust-validated durable recovery lineage, scoped to this managed upload. */
@@ -797,7 +800,9 @@ export class JsEncryptedUploadV2Host {
       case 'AcknowledgeWindow': return this.acknowledgeWindow(object(payload), context);
       case 'StageArtifacts': return this.stageArtifacts(object(payload), context);
       case 'AwaitCompletionReceipt': return this.awaitReceipt(object(payload), context);
-      case 'ConfirmWithReceipt': return this.withGrant(() => this.confirmReceipt(object(payload), context));
+      case 'ConfirmWithReceipt':
+        if (this.localWifi && this.options.isLinkRetired?.()) throw new BotaJsHostError('device_confirmation_pending', context.operation);
+        return this.withGrant(() => this.confirmReceipt(object(payload), context));
       default:
         // A missing effect implementation cannot bypass the generated admission rules.
         throw new BotaJsHostError('encrypted_upload_v2_protected_host_unavailable', context.operation);
@@ -1030,6 +1035,8 @@ export class JsEncryptedUploadV2Host {
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,
         inspect: (prefix, flush, owner, final = false) => this.inspectFile(this.options.sink, prefix, flush, owner, true, final),
         appendMarker: (fields, owner) => this.appendMarkerDocument(fields, owner),
+        delivery: this.options.material!.localWifiDelivery,
+        isLinkRetired: this.options.isLinkRetired, onHandoverDispatch: this.options.onHandoverDispatch,
         controlGrant: (sessionId, owner) => this.options.material!.localWifiControlGrant!(sessionId, owner),
         recovery: this.options.material!.localWifiRecovery
           ? (checkpoint, owner) => this.options.material!.localWifiRecovery!(checkpoint, owner) : undefined,
@@ -1059,8 +1066,10 @@ export class JsEncryptedUploadV2Host {
       this.authorization?.fill(0);
       this.authorization = Uint8Array.from(authorization);
       const material = this.options.material!;
-      await this.contextExchange().sendSignedBlob(number(admitted.blobKind), authorization, context,
-        material.retainedAuthorizationExpired ? () => material.retainedAuthorizationExpired!(context) : undefined);
+      if (!await this.localWifi?.restorePublished(context, this.authorizationSha256)) {
+        await this.contextExchange().sendSignedBlob(number(admitted.blobKind), authorization, context,
+          material.retainedAuthorizationExpired ? () => material.retainedAuthorizationExpired!(context) : undefined);
+      }
       return event('SessionPrepared', { authorization_sha256: this.authorizationSha256 });
     } finally { authorization.fill(0); }
   }
@@ -1554,7 +1563,7 @@ export class JsEncryptedUploadV2Host {
     this.receipt.bytes.fill(0);
     let rejected = false;
     let rejection: unknown;
-    const terminal = this.markersRequired ? deferred<void>() : undefined;
+    const terminal = this.markersRequired || this.localWifi?.needsTerminalStatus ? deferred<void>() : undefined;
     this.confirmationError = error => { rejected = true; rejection = error; terminal?.reject(error); };
     this.confirmationListener = value => {
       try {

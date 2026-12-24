@@ -467,3 +467,177 @@ fn local_marker_stream_fences_identity_order_and_cancellation() {
     assert!(r.marker_saved(0).is_err());
     assert!(r.resume_prefix(None).is_err());
 }
+
+fn acceptance(r: &LocalWifiTransferReceiver) -> LocalWifiManifestAcceptance {
+    let request = r.delivery_request().unwrap();
+    LocalWifiManifestAcceptance {
+        identity: request.identity,
+        delivery_id: "a".repeat(32),
+        state: "accepted".into(),
+    }
+}
+
+#[test]
+fn offline_delivery_requires_matched_acceptance_complete_file_and_eof() {
+    let mut r = LocalWifiTransferReceiver::new(config()).unwrap();
+    assert!(r.delivery_request().is_err());
+    r = with_manifest(r);
+    let mut ack = acceptance(&r);
+    ack.identity.owner_revision += 1;
+    assert!(r.accept_delivery(ack, 1).is_err());
+    let mut bad = acceptance(&r);
+    bad.identity.manifest_sha256 = "0".repeat(64);
+    assert!(r.accept_delivery(bad, 1).is_err());
+    let mut early = acceptance(&r);
+    early.state = "published".into();
+    assert!(r.accept_delivery(early, 1).is_err());
+    let mut pending = r.accept_delivery(acceptance(&r), 1).unwrap();
+    let file = proof(330, &[9; 330]);
+    let eof = evidence(p::LOCAL_WIFI_EOF);
+    assert!(pending.verify(&config(), &file).is_err());
+    assert!(r.complete_delivery(&mut pending, &eof, 2).is_err());
+    r.resume(None, proof(0, &[])).unwrap();
+    r.response(headers(0)).unwrap();
+    r.chunk(330).unwrap();
+    let cp = r.flushed(file.clone()).unwrap();
+    r.saved(&cp).unwrap();
+    r.reader_closed().unwrap();
+    r.finish().unwrap();
+    let mut stale = eof.clone();
+    stale[48] ^= 1;
+    assert!(r.complete_delivery(&mut pending, &stale, 2).is_err());
+    r.complete_delivery(&mut pending, &eof, 2).unwrap();
+    let day = 86_400_000;
+    assert_eq!(
+        pending.action(2 + 7 * day - 1, false).unwrap(),
+        LocalWifiDeliveryAction::Reconcile
+    );
+    assert_eq!(
+        pending.action(2 + 7 * day, false).unwrap(),
+        LocalWifiDeliveryAction::Dormant
+    );
+    assert_eq!(
+        pending.action(2 + 8 * day, true).unwrap(),
+        LocalWifiDeliveryAction::Reconcile
+    );
+    let stored = serde_json::to_vec(&pending).unwrap();
+    let mut restored: LocalWifiDelivery = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(restored.verify(&config(), &file).unwrap().block_count, 1);
+    assert!(restored.verify(&config(), &proof(331, &[9; 330])).is_err());
+    assert!(restored.verify(&config(), &proof(330, &[8; 330])).is_err());
+    let mut wrong = config();
+    wrong.prepare.owner_revision += 1;
+    assert!(restored.verify(&wrong, &file).is_err());
+    restored.eof.as_mut().unwrap()[124] ^= 1;
+    assert!(restored.verify(&config(), &file).is_err());
+}
+
+#[test]
+fn offline_delivery_progress_is_monotonic_and_polls_never_wake_a_sleeping_task() {
+    let r = ready();
+    let mut pending = r.accept_delivery(acceptance(&r), 100).unwrap();
+    assert_eq!(
+        pending.action(100, true).unwrap(),
+        LocalWifiDeliveryAction::NeedsDevice
+    );
+    assert!(pending.progress(100, 101).unwrap());
+    assert!(!pending.progress(100, 900).unwrap());
+    assert_eq!(pending.last_progress_ms, 101);
+    assert!(pending.progress(99, 901).is_err());
+    assert!(pending.progress(331, 901).is_err());
+    assert_eq!(
+        pending.action(100, false).unwrap(),
+        LocalWifiDeliveryAction::Dormant
+    );
+    assert_eq!(
+        pending.action(u64::MAX, false).unwrap(),
+        LocalWifiDeliveryAction::Dormant
+    );
+}
+
+#[test]
+fn offline_delivery_checks_cloud_identity_before_requiring_local_data() {
+    use LocalWifiCloudAction::*;
+    let r = ready();
+    let ack = acceptance(&r);
+    let pending = r.accept_delivery(ack.clone(), 1).unwrap();
+    let mut state = LocalWifiCloudStatus {
+        identity: ack.identity,
+        delivery_id: ack.delivery_id,
+        state: LocalWifiCloudState::Accepted,
+        committed_bytes: 0,
+    };
+    assert_eq!(pending.reconcile(&config(), &state).unwrap(), NeedsDevice);
+    state.state = LocalWifiCloudState::Published;
+    assert!(pending.reconcile(&config(), &state).is_err());
+    state.committed_bytes = 330;
+    assert_eq!(
+        pending.reconcile(&config(), &state).unwrap(),
+        PendingConfirmation
+    );
+    state.state = LocalWifiCloudState::Processing;
+    assert_eq!(
+        pending.reconcile(&config(), &state).unwrap(),
+        AwaitPublication
+    );
+    state.identity.owner_revision += 1;
+    assert!(pending.reconcile(&config(), &state).is_err());
+    state.identity.owner_revision -= 1;
+    state.delivery_id = "b".repeat(32);
+    assert!(pending.reconcile(&config(), &state).is_err());
+}
+
+#[test]
+fn offline_delivery_writer_uses_cloud_offset_and_fences_every_ack() {
+    let delivery = ready();
+    let registration = acceptance(&delivery);
+    let mut pending = delivery.accept_delivery(registration.clone(), 1).unwrap();
+    let mut state = LocalWifiCloudStatus {
+        identity: registration.identity.clone(),
+        delivery_id: registration.delivery_id.clone(),
+        state: LocalWifiCloudState::Accepted,
+        committed_bytes: 120,
+    };
+    let mut lease = LocalWifiCloudWriter {
+        writer_epoch: 4,
+        expires_in_seconds: 900,
+    };
+    assert!(pending.writer_plan(&state, &lease, None).is_err());
+    let mut r = ready();
+    let file = proof(330, &[9; 330]);
+    r.resume(None, proof(0, &[])).unwrap();
+    r.response(headers(0)).unwrap();
+    r.chunk(330).unwrap();
+    let cp = r.flushed(file).unwrap();
+    r.saved(&cp).unwrap();
+    r.reader_closed().unwrap();
+    r.finish().unwrap();
+    r.complete_delivery(&mut pending, &evidence(p::LOCAL_WIFI_EOF), 2)
+        .unwrap();
+    let part = pending.writer_plan(&state, &lease, None).unwrap();
+    assert_eq!((part.offset, part.length), (120, 210));
+    let mut ack = LocalWifiCloudAck {
+        writer_epoch: 4,
+        previous_offset: part.offset,
+    };
+    assert!(pending.writer_plan(&state, &lease, Some(&ack)).is_err());
+    state.committed_bytes = 330;
+    assert_eq!(
+        pending
+            .writer_plan(&state, &lease, Some(&ack))
+            .unwrap()
+            .length,
+        0
+    );
+    ack.writer_epoch = 3;
+    assert!(pending.writer_plan(&state, &lease, Some(&ack)).is_err());
+    lease.expires_in_seconds = 901;
+    assert!(pending.writer_plan(&state, &lease, None).is_err());
+    lease.expires_in_seconds = 0;
+    assert!(pending.writer_plan(&state, &lease, None).is_err());
+    lease.expires_in_seconds = 900;
+    lease.writer_epoch = 0;
+    assert!(pending.writer_plan(&state, &lease, None).is_err());
+    let mut next = delivery.accept_delivery(registration, 9).unwrap();
+    assert!(next.restore(&pending).is_err());
+}
