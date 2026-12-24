@@ -160,7 +160,7 @@ export function createBotaReactNativeJsRuntime(
     constructionCleanups.push(() => bluetoothState.dispose());
     if (scalarBackend && backendOptions?.fetch && ports.files && options.uploadFile) {
       managedBackend = createJsEncryptedUploadV2Backend({ core, files: ports.files, persistence: ports.persistence,
-        fetch: backendOptions.fetch, uploadFile: options.uploadFile,
+        fetch: backendOptions.fetch, uploadFile: options.uploadFile, lifecycle: ports.lifecycle,
         relayLease: backendOptions.relayLease, blePrefixResume: backendOptions.blePrefixResume,
         wifiPrefixResume: backendOptions.wifiPrefixResume,
         requestCredentials: (operationId, signal) => scalarBackend.requestCredentials(operationId, signal),

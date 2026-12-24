@@ -21,7 +21,7 @@ function observe(promise) {
   return result;
 }
 
-async function fixture(t, localWifi, managedConnection = false) {
+async function fixture(t, localWifi, managedConnection = false, lifecycle) {
   const core = createGeneratedJsCore(), metadata = core.codec('protocolMetadata', {});
   const saved = new Map(), events = [], http = [], scope = new AbortController();
   const values = new Map([
@@ -35,7 +35,7 @@ async function fixture(t, localWifi, managedConnection = false) {
   ]);
   const f = { core, metadata, saved, events, http, scope, values, statusGate: gate(), httpGate: gate(), holdStatus: false, holdHttp: false, scopeEpoch: 0, fileOpens: 0 };
   const unusedFile = async () => { throw new Error('Unexpected ciphertext IO'); };
-  const ports = { localWifi, apiVersion: 1, platform: 'ios', signal: scope.signal,
+  const ports = { localWifi, lifecycle, apiVersion: 1, platform: 'ios', signal: scope.signal,
     checkScope() { if (f.scopeEpoch !== 0) throw new Error('Fixture scope permanently retired'); },
     randomBytes: length => Uint8Array.from({ length }, (_, index) => index + 1),
     files: { async open() { f.fileOpens++; return unusedFile(); }, metadata: unusedFile, append: unusedFile, truncate: unusedFile,
@@ -63,7 +63,7 @@ async function fixture(t, localWifi, managedConnection = false) {
   };
   const runtime = createBotaReactNativeJsRuntime(ports, { backend: { fetch: async (url, request) => {
     http.push({ url, method: request.method, body: JSON.parse(request.body) }); events.push(['http']);
-    if (f.holdHttp) { f.httpGate.enter(); await f.httpGate.pending; }
+    if (f.holdHttp) { f.httpSignal = request.signal; f.httpGate.enter(); await f.httpGate.pending; }
     return { url, status: 409, async text() { return '{"code":"fixture-conflict"}'; } };
   } }, uploadFile: unusedFile });
   const client = managedConnection ? runtime.client : runtime.sdk;
@@ -462,6 +462,39 @@ test('a physical A to B to A reconnect cannot revive the old queued v2 intent', 
     await f.runtime.sdk.devices.readStatus();
     assert.equal(f.http.length, 0); assert.equal(f.managed().length, 0);
   } finally { f.statusGate.release(); await Promise.allSettled([prior.promise, sync.promise, disconnecting?.promise]); }
+});
+
+test('public runtime bounds a draining create with two native waits while JS timers are frozen', { timeout: 5000 }, async t => {
+  const clocks = [];
+  const f = await fixture(t, undefined, false, {
+    current: () => 'foreground', observe: () => ({ async remove() {} }), backgroundExecution: false,
+    waitForBlePoll(ms, signal) {
+      const clock = gate();
+      clocks.push({ ms, signal, ...clock });
+      return clock.pending;
+    },
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const caller = new AbortController();
+  f.holdHttp = true;
+  const sync = observe(f.sync(recording, { signal: caller.signal }));
+  try {
+    await f.httpGate.entered;
+    caller.abort();
+    assert.deepEqual(clocks.map(c => c.ms), [30000]);
+    clocks[0].release();
+    await tick();
+    assert.equal(f.httpSignal.aborted, false);
+    assert.deepEqual(clocks.map(c => c.ms), [30000, 30000]);
+    clocks[1].release();
+    await tick();
+    assert.equal(f.httpSignal.aborted, true);
+    assert.equal(sync.settled, false);
+    f.httpGate.release();
+    await assert.rejects(sync.promise, /cancelled/);
+    assert.equal(f.http.length, 1);
+    assert.equal(f.managed()[0][1].phase, 'recording_create_unknown');
+  } finally { f.httpGate.release(); await Promise.allSettled([sync.promise]); }
 });
 
 test('caller abort during active managed preparation joins late HTTP and retains the unknown-create journal', { timeout: 5000 }, async t => {

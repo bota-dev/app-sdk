@@ -270,6 +270,12 @@ Await `devices.disconnect(device)` before displaying a manual disconnect as
 complete. See [secure BLE disconnect and reconnect](../../docs/parity/ble-link-security.md#disconnect-and-reconnect).
 For interrupted V2 uploads, follow the [Bluetooth power-cycle and resume flow](../../docs/parity/background-bound-ble.md#resuming-a-v2-recording-after-a-phone-bluetooth-power-cycle).
 
+Keep the host's [bounded BLE execution window](../../docs/parity/background-bound-ble.md#bounded-execution-for-v2-recording-transfers)
+open through cloud publication, receipt verification, device confirmation and
+cleanup. During that window, the generated runtime also uses the optional
+`lifecycle.waitForBlePoll` clock for managed upload retries, receipt polling
+and request deadlines. Without a host clock, these waits use JavaScript timers.
+
 On foreground restart, the first automatic reconnect checks for a retained
 system link using the verified peripheral ID saved in the current scope.
 Android requires a native rebuild with the updated `BotaBleSession` module.

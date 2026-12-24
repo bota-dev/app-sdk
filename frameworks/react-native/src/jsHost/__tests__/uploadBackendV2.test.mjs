@@ -62,6 +62,79 @@ function baseHandler(url, request) {
   throw new Error('unexpected HTTP');
 }
 
+test('managed HTTP retries and receipt polling finish on the host clock without advancing JS timers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const waits = [];
+  let polls = 0;
+  const f = fixture((url, request) => {
+    if (!url.endsWith(SESSION)) return baseHandler(url, request);
+    if (++polls === 1) return response(url, 503, {});
+    if (polls === 2) return response(url, 200, session({ state: 'processing' }));
+    return response(url, 200, session({ state: 'published', plaintext_length: 608,
+      completion_receipt_base64: receipt.toString('base64'), completion_receipt_sha256: hex(receipt) }));
+  }, { wait: undefined, lifecycle: {
+    waitForBlePoll(ms, signal) {
+      assert(!signal.aborted);
+      if (ms >= 30_000) return undefined;
+      waits.push(ms);
+      return Promise.resolve();
+    },
+  } });
+  try {
+    await f.backend.prepare(JSON.stringify(input()));
+    const material = f.materials.get('upload-1');
+    const done = material.finalize(evidence, f.context());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(polls, 3);
+    await done;
+    assert.equal(waits.length, 2);
+    assert.equal(waits[1], 2000);
+    assert.deepEqual(Buffer.from(await material.completionReceipt(evidence, f.context())), receipt);
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('a cancelled native wait may resolve but cannot dispatch another session poll', async () => {
+  let polls = 0, waiting = false;
+  const f = fixture((url, request) => {
+    if (!url.endsWith(SESSION)) return baseHandler(url, request);
+    polls++;
+    return response(url, 200, session({ state: 'processing' }));
+  }, { wait: undefined, lifecycle: { waitForBlePoll(ms, signal) {
+    if (ms !== 2000) return undefined;
+    waiting = true;
+    return new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  } } });
+  try {
+    await f.backend.prepare(JSON.stringify(input()));
+    const stopped = assert.rejects(f.materials.get('upload-1').finalize(evidence, f.context()), { code: 'BOTA_UPLOAD_CANCELLED' });
+    await new Promise(resolve => setImmediate(resolve));
+    await f.backend.cancel('upload-1');
+    await stopped;
+    assert.equal(waiting, true);
+    assert.equal(polls, 1);
+    assert.equal(f.journal.size, 1);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+test('HTTP deadlines use bounded native waits and cancel unused deadlines after response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const clocks = [];
+  const f = fixture(baseHandler, { lifecycle: { waitForBlePoll(ms, signal) {
+    assert(ms > 0 && ms <= 30000);
+    const clock = deferred();
+    clocks.push({ signal, ms, ...clock });
+    signal.addEventListener('abort', clock.resolve, { once: true });
+    return clock.promise;
+  } } });
+  try {
+    await f.backend.prepare(JSON.stringify(input()));
+    assert.equal(clocks.length, 2);
+    assert(clocks.every(c => c.signal.aborted));
+    assert(f.calls.every(c => !c.request.signal.aborted));
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
 test('generated managed backend sends root and prefixed routes to the exact configured origin', async () => {
   for (const prefix of ['', '/v1', '/proxy/projects/proj_a']) {
     const f = fixture(baseHandler);
