@@ -136,9 +136,13 @@ The control monitor still checks connection ownership. Both CLOSE write and OFF
 wait are bounded. Failed shutdown reports
 `cleanup_incomplete` and retains the uncertain-owner fence and durable evidence;
 it cannot be relabelled success. The App stops the remaining local batch after a
-failure. Current managed scheduling closes the AP per recording before cloud
-publication and the next authorization. There is no cross-recording AP reuse
-or autonomous background join.
+failure. The default managed scheduling closes the AP per recording before
+cloud publication and the next authorization. A compatible RN native bridge
+and explicit foreground selection may opt into [protected batch reuse](local-wifi-batch.md).
+That path keeps the association only while cloud access is available, waits for
+the current recording's receipt and COMPLETE, installs a fresh authenticated
+session for the next recording, and closes on the last file. There is no
+autonomous background join.
 
 ## Long recordings
 

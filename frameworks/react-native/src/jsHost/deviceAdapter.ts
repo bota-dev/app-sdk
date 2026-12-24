@@ -15,6 +15,7 @@ import { BotaJsHostExecutor, BotaJsHostError } from './executor';
 import { BleMonitor, type BleDiagnostics, type QueueTicket } from './bleDiagnostics';
 import { JsDeviceControls } from './deviceControls';
 import { checkLocalWifiMarkers } from './localWifiMarkers';
+import type { JsLocalWifiBatch } from './localWifi';
 import { readUploadCapabilities } from './capabilityReader';
 import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceControls';
 import { JsFileEffects } from './fileEffects';
@@ -46,7 +47,14 @@ export interface JsDeviceAdapterOptions {
   /** Joins captured provider jobs, including an already submitted POST after cancellation. */
   drainMaterial?(operationId: string, context: JsHostContext): Promise<void>;
 }
+export interface LocalWifiBatchSelection {
+  select(recordingUuid: string, hasSuccessor: boolean): void;
+  hasParked(): boolean;
+  close(): Promise<void>;
+}
 export type JsDeviceAdapter = BotaDeviceAdapter & {
+  beginLocalWifiBatch(target: {id: string; serialNumber: string}, signal: AbortSignal,
+    cloudReachable: (signal: AbortSignal) => Promise<boolean>, isForeground: () => boolean): LocalWifiBatchSelection | undefined;
   exportFirmwareLogs(target: {id:string; serialNumber:string}, file: FirmwareLogFile, signal: AbortSignal): Promise<void>;
   openActiveDiagnostics(device: {id:string; serialNumber:string}, access:DiagnosticAccess, signal:AbortSignal): Promise<ActiveDiagnosticSession>;
   withCommandGrant: GrantControlLease;
@@ -169,6 +177,31 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   const materials = new Map<string, { operationId: string; material: JsEncryptedUploadV2Material }>();
   const v2Hosts = new Map<string, JsEncryptedUploadV2Host>();
   const retiredPhysicalGenerations = new Set<string>();
+  type Batch = { generation: string; peripheralId: string; serialNumber: string; scope: string;
+    signal: AbortSignal; cloudReachable: (signal: AbortSignal) => Promise<boolean>; isForeground: () => boolean;
+    selected?: string; more: boolean; held: boolean; inFlight: boolean; closing?: Promise<void> };
+  let wifiBatch: Batch | undefined;
+  const sameBatch = (batch: Batch): boolean => wifiBatch === batch && !batch.signal.aborted &&
+    !batch.closing && connection?.generation === batch.generation && connection.device.id === batch.peripheralId &&
+    connection.device.serialNumber === batch.serialNumber && ports.persistence.namespace === batch.scope &&
+    !ports.signal?.aborted && !destroyed && !closing;
+  const wifiBatchFor = (lease: OperationLease, uuid: string): JsLocalWifiBatch | undefined => {
+    const batch = wifiBatch;
+    if (!batch || !sameBatch(batch) || batch.generation !== lease.physicalGeneration ||
+        batch.selected !== uuid) return undefined;
+    const selected = () => sameBatch(batch) && batch.selected === uuid && batch.more && batch.isForeground();
+    let reachable: boolean | undefined;
+    batch.inFlight = true;
+    return {
+      async canKeep(context) {
+        if (!selected() || context.signal.aborted) return false;
+        if (reachable === undefined) reachable = await batch.cloudReachable(context.signal);
+        return reachable && selected() && !context.signal.aborted;
+      },
+      parked() { batch.held = true; batch.inFlight = false; },
+      closed() { batch.held = false; batch.inFlight = false; },
+    };
+  };
   let recordingUploads: JsRecordingUploads | undefined;
   let recordingContext: ((operation: string, operationId: string) => Promise<JsHostContext>) | undefined;
   const emit = (event: string, value: unknown) => {
@@ -398,6 +431,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   };
   const clearConnection = async (context: JsHostContext) => {
     diagnosticOwner?.abort();
+    await ports.localWifi?.closeParkedAssociation?.();
     await closeControls(context);
     const link = connection;
     const device = link?.device;
@@ -478,7 +512,8 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           presenceSession = '';
           connectionGeneration++;
           lostLinkGeneration = generation;
-          lostLinkCleanup = Promise.all([deviceControls.close(), executor.peripheralDisconnected(device.id)])
+          lostLinkCleanup = Promise.all([deviceControls.close(), executor.peripheralDisconnected(device.id),
+            ports.localWifi?.closeParkedAssociation?.()])
             .then(() => {});
           void lostLinkCleanup.catch(failure => executor.markCleanupFailed(failure));
           emit('onDeviceDisconnected', error ? { error } : {});
@@ -541,6 +576,41 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     return work;
   };
   const adapter: JsDeviceAdapter = {
+    beginLocalWifiBatch(target, signal, cloudReachable, isForeground) {
+      if (signal.aborted || !ports.localWifi?.closeParkedAssociation) return undefined;
+      const device = captured();
+      if (device.id !== target.id || device.serialNumber !== target.serialNumber || wifiBatch)
+        throw new BotaJsHostError('operation_in_progress', 'TransferRecording');
+      const batch: Batch = { generation: connection!.generation, peripheralId: device.id,
+        serialNumber: device.serialNumber, scope: ports.persistence.namespace, signal, cloudReachable, isForeground,
+        more: false, held: false, inFlight: false };
+      wifiBatch = batch;
+      return {
+        select(uuid, more) {
+          if (!sameBatch(batch)) return;
+          batch.selected = uuid; batch.more = more;
+        },
+        hasParked() { return batch.held && !batch.inFlight; },
+        close() {
+          if (!batch.closing) batch.closing = (async () => {
+            try {
+              // Normal final file has already sent authenticated CLOSE/OFF.
+              // If the selection stopped between files, the retired session
+              // cannot be used by a different operation. Disconnect only the
+              // captured link (firmware shuts off AP on BLE loss).
+              let failure: unknown;
+              try { await ports.localWifi!.closeParkedAssociation!(); } catch (error) { failure = error; }
+              if (batch.held && connection?.generation === batch.generation &&
+                  connection.device.id === batch.peripheralId && !closing && !destroyed) {
+                try { await adapter.disconnect!(); } catch (error) { failure ??= error; }
+              }
+              if (failure) { executor.markCleanupFailed(failure); throw failure; }
+            } finally { if (wifiBatch === batch) wifiBatch = undefined; }
+          })();
+          return batch.closing;
+        },
+      };
+    },
     async exportFirmwareLogs({ id, serialNumber }, file, signal) {
       if (exportingLogs || diagnosticOwner) throw diagnosticError('operation_in_progress');
       exportingLogs = true;
@@ -836,6 +906,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         const stopped = await Promise.allSettled([active ? executor.cancel(active) : Promise.resolve(), recordingUploads?.close()]);
         for (const result of stopped) if (result.status === 'rejected') failure ??= result.reason;
         await activeControl?.settled;
+        try { await ports.localWifi?.closeParkedAssociation?.(); } catch (error) { failure ??= error; }
         try { await deviceControls.close(); } catch (error) { failure ??= error; }
         try { await disconnectObserver?.remove(); } catch (error) { executor.markCleanupFailed(error); failure ??= error; }
         try { await executor.destroy(); } catch (error) { failure ??= error; }
@@ -1048,6 +1119,9 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     const syncV2 = async (device: NativeConnectedDevice, recording: NativeEncryptedUploadV2Recording,
       operationId: string, localWifi: boolean) => {
       if (!operationId || operationId.length > 256 || operationLeases.has(operationId)) throw new BotaJsHostError('invalid_operation_id', 'TransferRecording');
+      // Do not allow a BLE fallback to race an AP still owned by the earlier
+      // confirmed file. The App ends the batch and can retry once it is drained.
+      if (!localWifi && wifiBatch?.held) throw new BotaJsHostError('cleanup_incomplete', 'TransferRecording');
       device = { ...captured(device) };
       recording = { ...recording };
       const lease: OperationLease = { device, physicalGeneration: connection!.generation,
@@ -1147,6 +1221,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                 },
                 priorCheckpoint: checkpoint === null ? null : saved!.checkpoint,
                 savedTransfer: saved, allowHotspotJoin: localWifi,
+                localWifiBatch: useWifi && localWifi ? wifiBatchFor(lease, recording.uuid) : undefined,
                 onLocalWifiProgress: onProgress,
                 expectedMarkersRequired: recording.markersRequired === true,
                 checkOwner: owner => checkWorkflowOwner(owner, device.serialNumber),

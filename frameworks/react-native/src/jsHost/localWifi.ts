@@ -44,10 +44,14 @@ export interface JsLocalWifiLease {
    * Apply Range/If-Match only for offset > 0. Resolve after response headers, before body reads.
    * If open fails or is cancelled, it must close/join every socket it created. */
   open(request: { path: string; offset: string; etag: string }, context: JsHostContext): Promise<JsLocalWifiReader>;
+  /** Park a fully drained association for a fresh authenticated session. */
+  park?(): Promise<boolean>;
   /** Release the captured network lease only; resolve after OS cleanup. */
   close(): Promise<void>;
 }
 export interface JsLocalWifiPort {
+  /** Present only on hosts with independently reusable native reader leases. */
+  closeParkedAssociation?(): Promise<void>;
   /** Verify OS availability and current App owner. Shared Rust control authentication
    * runs separately before any local command or hotspot material is accepted.
    * A full checkpoint may only need receipt delivery. Always recheck on join. */
@@ -59,7 +63,14 @@ export interface JsLocalWifiPort {
   controlRenewalRequired?(offset: string): void;
   controlExpired?(progressSaved: boolean): void;
 }
+/** The adapter owns a foreground multi-recording selection, never a grant. */
+export interface JsLocalWifiBatch {
+  canKeep(context: JsHostContext): Promise<boolean>;
+  parked(): void;
+  closed(): void;
+}
 interface Options {
+  batch?: JsLocalWifiBatch;
   savedTransfer?: SavedTransfer;
   transfer?: TransferOwner;
   allowHotspotJoin?: boolean;
@@ -107,6 +118,11 @@ export class JsLocalWifiTransfer {
   private controlAttempted = false;
   private controlFinished = false;
   private transferred = false;
+  private keepForSuccessor = false;
+  private associationDeadline = 0;
+  private retainTimer: ReturnType<typeof setTimeout> | undefined;
+  private releasing: Promise<void> | undefined;
+  get retainingForBatch(): boolean { return this.keepForSuccessor; }
   private closeContext: JsHostContext | undefined;
   private closeListener: ((frame: Uint8Array) => void) | undefined;
   private closed = false;
@@ -153,7 +169,22 @@ export class JsLocalWifiTransfer {
     this.context = { ...context, signal: this.controller.signal };
     this.active = this.transfer(this.context, authorizationSha256, manifestLength).finally(async () => {
       try {
-        await this.releaseNetwork();
+        // FINISH/EOF and a drained reader are mandatory. Keep the AP only when
+        // the host proves it can reach the cloud while still associated.
+        if (this.transferred && this.lease?.park && this.options.batch &&
+            !this.context!.signal.aborted && performance.now() < this.controlDeadline - number(this.metadata.operationTimeoutMs)) {
+          this.keepForSuccessor = await this.options.batch.canKeep(this.context!).catch(() => false);
+        }
+        if (this.keepForSuccessor) {
+          // Cloud staging may take longer than anticipated. Shut down within
+          // the current control lease rather than attempting an expired CLOSE.
+          const at = Math.min(this.controlDeadline, this.associationDeadline) - number(this.metadata.operationTimeoutMs);
+          if (at <= performance.now()) { this.keepForSuccessor = false; await this.releaseNetwork(); }
+          else this.retainTimer = setTimeout(() => {
+            this.keepForSuccessor = false;
+            void this.releaseNetwork().catch(error => { this.failure ??= error; this.cancel(); });
+          }, at - performance.now());
+        } else await this.releaseNetwork();
         if (this.renewalOffset !== undefined) {
           // No continuation on uncertain CLOSE/OFF, owner retirement, or Stop.
           this.check(this.context!);
@@ -168,6 +199,34 @@ export class JsLocalWifiTransfer {
       } finally { context.signal.removeEventListener('abort', abort); }
     });
     return this.active;
+  }
+  async afterConfirmed(context: JsHostContext, verified: boolean): Promise<void> {
+    if (this.releasing) await this.releasing;
+    if (!this.keepForSuccessor || !this.options.batch || !this.lease?.park) return;
+    this.check(context);
+    // No old grant is allowed to outlive the original control deadline.
+    if (!verified || performance.now() >= Math.min(this.controlDeadline, this.associationDeadline) - number(this.metadata.operationTimeoutMs) ||
+        !await this.options.batch.canKeep(context).catch(() => false)) {
+      this.keepForSuccessor = false;
+      await this.releaseNetwork();
+      return;
+    }
+    this.check(context);
+    if (!this.keepForSuccessor || !this.lease?.park) { await this.releasing; return; }
+    if (this.retainTimer) clearTimeout(this.retainTimer);
+    this.retainTimer = undefined;
+    if (!await this.lease.park()) {
+      this.keepForSuccessor = false;
+      await this.releaseNetwork();
+      return;
+    }
+    this.options.batch.parked();
+    this.lease = undefined;
+    this.controlAttempted = false;
+    this.keepForSuccessor = false;
+    this.retireControl();
+    this.material?.password.fill(0); this.material?.tlsSpkiSha256.fill(0); this.material?.downloadToken.fill(0);
+    this.material = undefined;
   }
   assertHealthy(context: JsHostContext): void { this.check(context); }
   cancel(): void { this.controller.abort(); this.wake?.(); }
@@ -387,6 +446,7 @@ export class JsLocalWifiTransfer {
     }
     const ttl = Math.min(this.material.expiresInSeconds, 2147483) * 1000;
     const readyDeadline = performance.now() + ttl;
+    this.associationDeadline = Math.min(readyDeadline, this.controlDeadline);
     this.expiry = setTimeout(() => this.expire(context), ttl);
     // Reserve one normal CLOSE/OFF timeout. Short READY leases keep half their
     // lifetime for useful work. Starting the hotspot never resets the control clock.
@@ -480,12 +540,21 @@ export class JsLocalWifiTransfer {
     const actual = await this.step(context, () => this.options.ports.persistence.load(this.key, context));
     if (canonical(actual) !== expected) throw new BotaJsHostError('checkpoint_commit_mismatch', context.operation);
   }
-  private async releaseNetwork(): Promise<void> {
+  private releaseNetwork(): Promise<void> {
+    if (this.releasing) return this.releasing;
+    if (this.retainTimer) clearTimeout(this.retainTimer);
+    this.retainTimer = undefined;
+    const work = this.releaseNetworkOnce().finally(() => { if (this.releasing === work) this.releasing = undefined; });
+    this.releasing = work;
+    return work;
+  }
+  private async releaseNetworkOnce(): Promise<void> {
     let failure: unknown;
     try { await this.reader?.close(); this.reader = undefined; } catch (error) { failure = error; }
     try { await this.lease?.close(); this.lease = undefined; } catch (error) { failure ??= error; }
     if (this.expiry) clearTimeout(this.expiry);
     if (this.controlAttempted && this.context) {
+      try { await this.options.ports.localWifi?.closeParkedAssociation?.(); } catch (error) { failure ??= error; }
       const cancellation = new AbortController();
       const cleanup = { ...this.context, signal: cancellation.signal };
       try {
@@ -517,6 +586,7 @@ export class JsLocalWifiTransfer {
           await this.options.gatt(cleanup, () => this.options.ports.ble.write(this.address('CHAR_LOCAL_WIFI_CONTROL'), frame, true, cleanup));
           await stopped;
           this.controlAttempted = false;
+          this.options.batch?.closed();
         } finally { clearTimeout(timer); this.closeListener = undefined; this.closeContext = undefined; frame.fill(0); }
       } catch (error) { failure ??= error; }
     }

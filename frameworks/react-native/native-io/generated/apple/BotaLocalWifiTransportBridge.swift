@@ -190,6 +190,23 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
             return nil
         }
     }
+    @objc(reopenReader:remainingMs:completion:)
+    public func reopenReader(_ id: String, remainingMs: Double, completion: @escaping @Sendable (String?, NSError?) -> Void) {
+        dispatch(completion) {
+            try self.foreground()
+            let owner = try self.entry(id)
+            guard !owner.retiring, owner.didJoin, owner.opened, owner.readerRetiring,
+                  owner.http == nil, owner.active == nil, DispatchTime.now() < owner.deadline,
+                  remainingMs.isFinite, remainingMs > 0, remainingMs <= 270_000 else {
+                throw LocalWiFiTransportError.closed
+            }
+            // Renewal of the recording's grant cannot extend the original OS association.
+            owner.deadline = min(owner.deadline, .now() + .nanoseconds(Int(remainingMs * 1_000_000)))
+            owner.opened = false
+            owner.readerRetiring = false
+            return nil
+        }
+    }
     @MainActor private func close(_ owner: Entry) async throws {
         owner.retiring = true
         if let closing = owner.closing { try await closing.value; return }

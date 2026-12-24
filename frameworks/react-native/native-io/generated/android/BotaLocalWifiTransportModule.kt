@@ -342,6 +342,18 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
     override fun closeReader(handle: String, promise: Promise) = invoke(promise) {
         synchronized(registry) { current?.takeIf { it.id == handle } }?.closeReader(); null
     }
+    override fun reopenReader(handle: String, remainingMs: Double, promise: Promise) = connected(handle, promise) { owner ->
+        require(remainingMs.isFinite() && remainingMs > 0 && remainingMs <= 270_000)
+        owner.lock.withLock {
+            check(!owner.retiring && owner.joined && owner.opened && owner.readerRetiring &&
+                !owner.readerActive && owner.http == null && !owner.expired(SystemClock.elapsedRealtime()))
+            owner.deadline = minOf(owner.deadline, System.nanoTime() + (remainingMs * 1_000_000).toLong())
+            owner.expiresAtRealtime = minOf(owner.expiresAtRealtime, SystemClock.elapsedRealtime() + remainingMs.toLong())
+            owner.opened = false
+            owner.readerRetiring = false
+        }
+        null
+    }
     private fun close(handle: String) {
         val captured = synchronized(registry) { current?.takeIf { it.id == handle } } ?: return
         captured.close()

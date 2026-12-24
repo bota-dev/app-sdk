@@ -14,6 +14,7 @@ export interface NativeLocalWifiTransport {
   open(handle: string, inputJSON: string): Promise<string>;
   read(handle: string, maximumLength: number): Promise<string | null>;
   closeReader(handle: string): Promise<void>;
+  reopenReader?(handle: string, remainingMs: number): Promise<void>;
   closeLease(handle: string): Promise<void>;
 }
 export interface NativeLocalWifiOptions {
@@ -35,6 +36,14 @@ export function createNativeLocalWifiPort(
   native: NativeLocalWifiTransport | null | undefined,
   options: NativeLocalWifiOptions,
 ): JsLocalWifiPort {
+  type Parked = { handle: string; peripheralId: string; identity: string; bearer: string; deadline: number; protectedLease: boolean; close(): Promise<void> };
+  let parked: Parked | undefined;
+  const closeParkedAssociation = async () => {
+    const old = parked;
+    if (!old) return;
+    await old.close();
+    if (parked === old) parked = undefined;
+  };
   let admission: { key: string; peripheralId: string } | undefined;
   const key = (c: JsHostContext) => JSON.stringify([c.operationId, c.generation, c.cancellationId]);
   const fail = (code: string, c: JsHostContext): never => { throw new BotaJsHostError(code, c.operation); };
@@ -65,6 +74,7 @@ export function createNativeLocalWifiPort(
     try { options.onTransferInterrupted?.(reason, saved); } catch { /* Observers cannot own cleanup. */ }
   };
   return {
+    ...(typeof native?.reopenReader === 'function' ? { closeParkedAssociation } : {}),
     ...(options.onControlRenewalRequired ? {
       controlRenewalRequired(offset: string) { options.onControlRenewalRequired!(offset); },
     } : {}),
@@ -72,7 +82,8 @@ export function createNativeLocalWifiPort(
     async preflight(peripheralId, context, requiresNetwork) {
       check(context); admission = undefined;
       const os = module(context);
-      await preflight(os, context, requiresNetwork);
+      if (parked && (parked.peripheralId !== peripheralId || parked.deadline <= performance.now())) await closeParkedAssociation();
+      if (!parked) await preflight(os, context, requiresNetwork);
       await options.assertOwner(peripheralId, context); check(context);
       admission = { key: key(context), peripheralId };
     },
@@ -92,17 +103,39 @@ export function createNativeLocalWifiPort(
       const address = { ipv4: material.ipv4.join('.'), port: material.port,
         spkiHex: Buffer.from(material.tlsSpkiSha256).toString('hex'),
         bearer: encodeBase64Url(material.downloadToken) };
-      await preflight(os, context);
+      const identity = JSON.stringify([ssid, password, address.ipv4, address.port, address.spkiHex]);
       await options.assertOwner(captured.peripheralId, context); check(context);
-      const handle = await os.createLease();
+      let reused: Parked | undefined;
+      const remainingMs = Math.min(material.expiresInSeconds * 1000, controlRemainingMs ?? Infinity, 270_000) - (performance.now() - began);
+      if (!Number.isFinite(remainingMs) || remainingMs <= 0) fail('timeout', context);
+      if (parked) {
+        const old = parked;
+        if (old.peripheralId === captured.peripheralId && old.identity === identity && old.deadline > performance.now()) {
+          if (old.bearer === address.bearer) { await closeParkedAssociation(); return fail('identity_mismatch', context); }
+          try {
+            await os.reopenReader!(old.handle, Math.min(remainingMs, old.deadline - performance.now()));
+            await options.assertOwner(captured.peripheralId, context);
+            check(context, owner);
+            if (parked !== old) return fail('stale_host_owner', context);
+            reused = old; parked = undefined;
+          } catch (error) {
+            await closeParkedAssociation();
+            check(context, owner);
+          }
+        } else await closeParkedAssociation();
+      }
+      if (!reused) await preflight(os, context);
+      const handle = reused?.handle ?? await os.createLease();
+      const deadline = Math.min(reused?.deadline ?? Infinity, Math.min(began + material.expiresInSeconds * 1000, began + (controlRemainingMs ?? Infinity), began + 270_000));
       let retired = false, closing: Promise<void> | undefined;
-      let protectedLease = false, joined = false;
+      let protectedLease = false, joined = false, parkedHere = false;
       const service = (active: boolean) => {
         if (protectedLease === active) return;
         protectedLease = active;
         try { options.onTransferServiceChange?.(active); } catch { /* Never strand a network lease. */ }
       };
       const close = (): Promise<void> => {
+        if (parkedHere) return Promise.resolve();
         retired = true;
         service(false);
         if (!closing) closing = Promise.resolve().then(() => os.closeLease(handle)).catch(() => {
@@ -134,13 +167,15 @@ export function createNativeLocalWifiPort(
       };
       try {
         check(context, owner);
-        const remainingMs = Math.min(material.expiresInSeconds * 1000, controlRemainingMs ?? Infinity) - (performance.now() - began);
-        if (!Number.isFinite(remainingMs) || remainingMs <= 0) fail('timeout', context);
-        await execute(context, async () => {
+        if (deadline <= performance.now()) fail('timeout', context);
+        if (reused) {
+          joined = true;
+          service(reused.protectedLease);
+        } else await execute(context, async () => {
           try {
             options.onSystemNetworkChooserChange?.(true);
             check(context, owner);
-            const result = await os.join(handle, JSON.stringify({ ssid, password, remainingMs }));
+            const result = await os.join(handle, JSON.stringify({ ssid, password, remainingMs: deadline - performance.now() }));
             check(context, owner);
             joined = !retired;
             if (joined && result === 'foreground_service') service(true);
@@ -149,8 +184,23 @@ export function createNativeLocalWifiPort(
           }
         });
       } catch (error) { await close(); throw error; }
-      let opened = false;
+      let opened = false, drained = false;
       return {
+        ...(typeof os.reopenReader === 'function' ? {
+          async park() {
+            check(context, owner);
+            if (retired || !joined || !opened || !drained || parked || deadline <= performance.now()) return false;
+            // The old lease object and reader can no longer operate on this handle.
+            parkedHere = true; retired = true;
+            const wasProtected = protectedLease;
+            service(false);
+            let closingParked: Promise<void> | undefined;
+            parked = { handle, peripheralId: captured.peripheralId, identity, bearer: address.bearer, deadline,
+              protectedLease: wasProtected,
+              close: () => closingParked ??= os.closeLease(handle).catch(() => { closingParked = undefined; return fail('cleanup_incomplete', context); }) };
+            return true;
+          },
+        } : {}),
         async open(request, c) {
           check(c, owner);
           if (opened) return fail('stale_host_owner', c);
@@ -190,7 +240,7 @@ export function createNativeLocalWifiPort(
               if (!readerClosing) readerClosing = Promise.resolve().then(() => os.closeReader(handle)).catch(() => {
                 readerClosing = undefined; return fail('cleanup_incomplete', c);
               });
-              return readerClosing;
+              return readerClosing.then(() => { drained = true; });
             },
           };
           return reader;

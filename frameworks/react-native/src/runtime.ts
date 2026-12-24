@@ -109,6 +109,7 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  beginLocalWifiBatch: ReturnType<typeof createJsDeviceAdapter>['beginLocalWifiBatch'];
   exportFirmwareLogs: ReturnType<typeof createJsDeviceAdapter>['exportFirmwareLogs'];
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
@@ -225,6 +226,7 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      beginLocalWifiBatch: device.beginLocalWifiBatch,
       exportFirmwareLogs: device.exportFirmwareLogs,
       openActiveDiagnostics: device.openActiveDiagnostics,
       readDiagnosticModel: device.readDiagnosticModel,

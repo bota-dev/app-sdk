@@ -4,7 +4,7 @@ import type {
 } from './contracts';
 import { verifiedPrefix } from './contracts';
 import { BotaJsHostError } from './executor';
-import { JsLocalWifiTransfer } from './localWifi';
+import { JsLocalWifiTransfer, type JsLocalWifiBatch } from './localWifi';
 import { canonical, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 
 export interface JsEncryptedUploadV2Options {
@@ -27,6 +27,7 @@ export interface JsEncryptedUploadV2Options {
   readonly priorCheckpoint?: JsValue;
   readonly savedTransfer?: SavedTransfer;
   readonly allowHotspotJoin?: boolean;
+  readonly localWifiBatch?: JsLocalWifiBatch;
   readonly onLocalWifiProgress?: (completed: string, total: string) => void;
   readonly expectedMarkersRequired?: boolean;
   readonly onCleanupFailure?: (error: unknown, context?: JsHostContext) => void;
@@ -910,6 +911,7 @@ export class JsEncryptedUploadV2Host {
       this.localWifi = new JsLocalWifiTransfer({ core: this.options.core, ports: { ...this.options.ports, ble: this.options.ports.ble! },
         savedTransfer: this.options.savedTransfer, transfer: this.options.material!.transfer,
         allowHotspotJoin: this.options.allowHotspotJoin,
+        batch: this.options.localWifiBatch,
         onProgress: this.options.onLocalWifiProgress,
         onDurableProgress: this.options.material?.onDurableProgress,
         request: this.request, sink: this.options.sink, journalKey: this.options.journalKey,
@@ -1412,7 +1414,8 @@ export class JsEncryptedUploadV2Host {
     this.receipt.bytes.fill(0);
     let rejected = false;
     let rejection: unknown;
-    const terminal = this.localWifi && this.markersRequired ? deferred<void>() : undefined;
+    const terminal = this.localWifi && (this.markersRequired || this.localWifi.retainingForBatch) ? deferred<void>() : undefined;
+    let deviceConfirmationVerified = false;
     this.confirmationError = error => { rejected = true; rejection = error; terminal?.reject(error); };
     this.confirmationListener = value => {
       try {
@@ -1447,12 +1450,16 @@ export class JsEncryptedUploadV2Host {
           await this.write(frame, 'CHAR_TRANSFER_CONTROL_V2', context);
           try {
             await catalogResult(terminal.promise, Math.min(2000, this.timeout()), context);
+            deviceConfirmationVerified = true;
           } catch (error) {
             if (rejected || !(error instanceof BotaJsHostError && error.code === 'operation_timeout')) throw error;
             // Recover a lost notification only on this connection and session.
             const value = await this.step(context, () => this.options.gatt!(context, () =>
               this.options.ports.ble!.read(address, context)));
-            if (!complete(value)) throw error;
+            deviceConfirmationVerified = complete(value);
+            // Older unmarked transfers kept the successful CONFIRM-write
+            // semantics. Without terminal evidence close the AP, never park it.
+            if (!deviceConfirmationVerified && this.markersRequired) throw error;
           }
         } finally {
           listening = false;
@@ -1471,6 +1478,7 @@ export class JsEncryptedUploadV2Host {
       if (rejected) throw rejection;
       this.confirmed = true;
       await this.step(context, () => this.options.material!.confirmed?.(context) ?? Promise.resolve());
+      await this.localWifi?.afterConfirmed(context, deviceConfirmationVerified);
       return event('RecordingConfirmed');
     } catch (error) {
       const status = error && typeof error === 'object' && 'protocolStatus' in error ? error.protocolStatus : undefined;

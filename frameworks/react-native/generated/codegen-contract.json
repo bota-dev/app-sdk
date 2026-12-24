@@ -4487,6 +4487,35 @@
               }
             },
             {
+              "name": "reopenReader",
+              "optional": false,
+              "typeAnnotation": {
+                "type": "FunctionTypeAnnotation",
+                "returnTypeAnnotation": {
+                  "type": "PromiseTypeAnnotation",
+                  "elementType": {
+                    "type": "VoidTypeAnnotation"
+                  }
+                },
+                "params": [
+                  {
+                    "name": "handle",
+                    "optional": false,
+                    "typeAnnotation": {
+                      "type": "StringTypeAnnotation"
+                    }
+                  },
+                  {
+                    "name": "remainingMs",
+                    "optional": false,
+                    "typeAnnotation": {
+                      "type": "NumberTypeAnnotation"
+                    }
+                  }
+                ]
+              }
+            },
+            {
               "name": "closeLease",
               "optional": false,
               "typeAnnotation": {
@@ -4595,7 +4624,7 @@
       },
       {
         "path": "java/dev/bota/sdk/reactnative/NativeBotaLocalWifiTransportSpec.java",
-        "sha256": "578ee6da41e8574ae3af7ed9834d0f90c224abe127cfab352d695e75d210d0f9"
+        "sha256": "a7a15e212ea5bd03d261b623946654602d0f616c1ce1487b9a4653c788559dfc"
       },
       {
         "path": "java/dev/bota/sdk/reactnative/NativeBotaUploadV2BackendSpec.java",
@@ -4603,7 +4632,7 @@
       },
       {
         "path": "jni/BotaDeviceSDKSpec-generated.cpp",
-        "sha256": "7ef3d9b05934e7e2d450ab7cd05c846607ca1f5c6cf2c1c61950098ed66dd4dc"
+        "sha256": "b67ecf1b95d7b9977bc6f26d09428e86e7495b2fbe4d9cc90529acf87d870650"
       },
       {
         "path": "jni/BotaDeviceSDKSpec.h",
@@ -4615,23 +4644,23 @@
       },
       {
         "path": "jni/react/renderer/components/BotaDeviceSDKSpec/BotaDeviceSDKSpecJSI.h",
-        "sha256": "f6747148237030821ae6c4ab9616d9ac24d70e5cea790ca55005af37c76d198e"
+        "sha256": "51e0bc2246be2896d40cd198dba7d317e018200071ad6283ea5080519e1a6e4f"
       }
     ],
     "ios": [
       {
         "path": "BotaDeviceSDKSpec/BotaDeviceSDKSpec-generated.mm",
-        "sha256": "5dcab2ab42a90f066b402c97f64990a8eb33b0efb8ff7b9d0609aa62582773ae"
+        "sha256": "486276fa0236e58ba32ab66247ffdf9321ef7778105fa78a107e0a4571a3ace7"
       },
       {
         "path": "BotaDeviceSDKSpec/BotaDeviceSDKSpec.h",
-        "sha256": "4015375e43d7a4f788dfde9a925eb5e95e36ad2c0444ed07c2fba76c99df0fe9"
+        "sha256": "67e6ad43217eb06f8ffb8fb49fee780e711f4fef51a11431e492423ebd25cb72"
       },
       {
         "path": "BotaDeviceSDKSpecJSI.h",
-        "sha256": "f6747148237030821ae6c4ab9616d9ac24d70e5cea790ca55005af37c76d198e"
+        "sha256": "51e0bc2246be2896d40cd198dba7d317e018200071ad6283ea5080519e1a6e4f"
       }
     ]
   },
-  "contractDigest": "a8dd93e3ece82f60bfe420d56458b2c4f28b5acc919d78e9e573cd85b5a54236"
+  "contractDigest": "c3dbc292e53d29429b747f7bcc2e314425edd7619f240e67039162bb6db171e5"
 }
