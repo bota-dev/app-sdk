@@ -546,7 +546,10 @@ fn callback_matches(effect: &Effect, event: &HostEventKind) -> bool {
         ) => true,
         (
             Effect::EncryptedUploadV2(EncryptedUploadV2HostEffect::LoadCheckpoint { .. }),
-            HostEventKind::EncryptedUploadV2(EncryptedUploadV2HostEvent::CheckpointLoaded(_)),
+            HostEventKind::EncryptedUploadV2(
+                EncryptedUploadV2HostEvent::CheckpointLoaded(_)
+                | EncryptedUploadV2HostEvent::WifiPrefixProposed(_),
+            ),
         )
         | (
             Effect::EncryptedUploadV2(EncryptedUploadV2HostEffect::TruncateSink { .. }),
@@ -776,6 +779,8 @@ fn validate_event(event: &HostEvent) -> Result<(), DeviceSdkError> {
         } => serial(&checkpoint.device)?,
         HostEventKind::EncryptedUploadV2(
             EncryptedUploadV2HostEvent::CheckpointLoaded(Some(checkpoint))
+            | EncryptedUploadV2HostEvent::WifiPrefixProposed(checkpoint)
+            | EncryptedUploadV2HostEvent::ResumeReconciled { checkpoint }
             | EncryptedUploadV2HostEvent::WindowStaged { checkpoint, .. }
             | EncryptedUploadV2HostEvent::WindowAcknowledged { checkpoint },
         ) => serial(&checkpoint.device)?,

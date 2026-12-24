@@ -56,6 +56,17 @@ pub struct EncryptedUploadV2Checkpoint {
     pub data_payload_bytes: u16,
 }
 
+impl EncryptedUploadV2Checkpoint {
+    /// A Wi-Fi proposal has no BLE revision ordering. Only the active peer
+    /// can supply a different, nonempty point within the verified prefix.
+    pub fn allows_wifi_prefix_offer(&self, revision: u32, offset: u64) -> bool {
+        (1..u32::MAX).contains(&revision)
+            && offset > 0
+            && offset <= self.next_ciphertext_offset
+            && (revision != self.checkpoint_revision || offset != self.next_ciphertext_offset)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EncryptedUploadV2TransferEvidence {
     pub ciphertext_length: u64,
@@ -68,6 +79,7 @@ pub struct EncryptedUploadV2TransferEvidence {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EncryptedUploadV2BatchEvent {
     CheckpointLoaded(Option<EncryptedUploadV2Checkpoint>),
+    WifiPrefixProposed(EncryptedUploadV2Checkpoint),
     SinkTruncated,
     SessionPrepared {
         authorization_sha256: [u8; 32],
@@ -173,6 +185,7 @@ pub struct EncryptedUploadV2BatchCoordinator {
     request: EncryptedUploadV2BatchRequest,
     phase: Phase,
     reconciled: bool,
+    wifi_proposal: bool,
     selected_checkpoint: Option<EncryptedUploadV2Checkpoint>,
     pending_checkpoint: Option<EncryptedUploadV2Checkpoint>,
     authorization_sha256: Option<[u8; 32]>,
@@ -364,6 +377,9 @@ impl EncryptedUploadV2Workflow {
             EncryptedUploadV2HostEvent::CheckpointLoaded(checkpoint) => {
                 EncryptedUploadV2BatchEvent::CheckpointLoaded(checkpoint)
             }
+            EncryptedUploadV2HostEvent::WifiPrefixProposed(point) => {
+                EncryptedUploadV2BatchEvent::WifiPrefixProposed(point)
+            }
             EncryptedUploadV2HostEvent::SinkTruncated => EncryptedUploadV2BatchEvent::SinkTruncated,
             EncryptedUploadV2HostEvent::SessionPrepared {
                 authorization_sha256,
@@ -447,6 +463,7 @@ impl EncryptedUploadV2BatchCoordinator {
             request,
             phase: Phase::Ready,
             reconciled: false,
+            wifi_proposal: false,
             selected_checkpoint: None,
             pending_checkpoint: None,
             authorization_sha256: None,
@@ -508,6 +525,22 @@ impl EncryptedUploadV2BatchCoordinator {
                     EncryptedUploadV2Action::Cancelled,
                 ])
             }
+            EncryptedUploadV2BatchEvent::WifiPrefixProposed(point)
+                if self.phase == Phase::LoadingCheckpoint =>
+            {
+                if !self.checkpoint_is_usable(&point)
+                    || !(1..u32::MAX).contains(&point.checkpoint_revision)
+                    || !(1..self.request.ciphertext_length).contains(&point.next_ciphertext_offset)
+                {
+                    return Ok(
+                        self.fail(protocol_failure("encrypted_upload_v2_checkpoint_mismatch"))
+                    );
+                }
+                self.wifi_proposal = true;
+                self.selected_checkpoint = Some(point);
+                self.phase = Phase::Preparing;
+                Ok(vec![EncryptedUploadV2Action::PrepareSession])
+            }
             EncryptedUploadV2BatchEvent::CheckpointLoaded(checkpoint)
                 if self.phase == Phase::LoadingCheckpoint =>
             {
@@ -550,6 +583,25 @@ impl EncryptedUploadV2BatchCoordinator {
             EncryptedUploadV2BatchEvent::ResumeReconciled { checkpoint }
                 if self.phase == Phase::Starting =>
             {
+                if self.wifi_proposal {
+                    if self.reconciled
+                        || !self.checkpoint_is_usable(&checkpoint)
+                        || !self.selected_checkpoint.as_ref().is_some_and(|old| {
+                            old.allows_wifi_prefix_offer(
+                                checkpoint.checkpoint_revision,
+                                checkpoint.next_ciphertext_offset,
+                            )
+                        })
+                    {
+                        return Ok(
+                            self.fail(protocol_failure("encrypted_upload_v2_checkpoint_mismatch"))
+                        );
+                    }
+                    // Keep the original sink and journal until the second opening is accepted.
+                    self.reconciled = true;
+                    self.selected_checkpoint = Some(checkpoint);
+                    return Ok(self.open_transfer());
+                }
                 if self.reconciled
                     || !self.checkpoint_is_usable(&checkpoint)
                     || !self.selected_checkpoint.as_ref().is_some_and(|old| {
@@ -586,7 +638,7 @@ impl EncryptedUploadV2BatchCoordinator {
             EncryptedUploadV2BatchEvent::ResumeRejected
                 if self.phase == Phase::Starting && self.selected_checkpoint.is_some() =>
             {
-                if self.reconciled {
+                if self.reconciled || self.wifi_proposal {
                     return Ok(
                         self.fail(protocol_failure("encrypted_upload_v2_checkpoint_mismatch"))
                     );

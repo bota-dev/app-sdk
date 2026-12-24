@@ -50,6 +50,8 @@ export interface JsEncryptedUploadV2BackendOptions {
   readonly relayLease?: boolean;
   /** Additionally allow a signed successor to prove an earlier BLE prefix. */
   readonly blePrefixResume?: boolean;
+  /** Test builds only. Requires a paired device that verifies a Wi-Fi prefix on RESUME. */
+  readonly wifiPrefixResume?: boolean;
   /** Send the complete file as the raw body with the granted method and headers. Refuse redirects and cookies. */
   readonly uploadFile: (target: JsV2UploadTarget, handle: OpaqueHostHandle, context: JsHostContext) => Promise<void>;
   readonly requestCredentials: (operationId: string, signal?: AbortSignal) => Promise<string>;
@@ -104,6 +106,7 @@ interface Slot {
   recoveryState?: EncryptedUploadV2RecoveryState;
   readonly recovery?: Recovery;
   checkpointOwner?: { sessionId: string; ownerRevision: number };
+  retainedBleOwner?: { sessionId: string; ownerRevision: number };
   wifiCheckpoint?: boolean;
   publishedStatus?: string;
   processing?: boolean;
@@ -495,9 +498,16 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const parents = slot.journal.localRecoveryParents ?? [];
     const previous = slot.checkpointOwner ? parents.find(p => p.sessionId === slot.checkpointOwner!.sessionId
       && p.ownerRevision === slot.checkpointOwner!.ownerRevision) : parents[parents.length - 1];
+    const prefixResume = slot.lease && options.blePrefixResume === true;
+    const ble = slot.retainedBleOwner;
+    const verifiedBle = prefixResume && slot.session.channel === 'ble' && ble && previous?.ownerRevision
+      && ble.ownerRevision < previous.ownerRevision
+      && parents.some(p => p.sessionId === ble.sessionId && p.ownerRevision === ble.ownerRevision);
     return { transport: slot.session.channel, published: slot.session.state === 'published',
-      ...(slot.session.channel === 'ble' && slot.lease && options.blePrefixResume === true
-        ? { blePrefixResume: true } : {}),
+      ...(prefixResume ? { blePrefixResume: true } : {}),
+      ...(slot.lease && options.wifiPrefixResume === true && slot.session.channel === 'ble'
+        && slot.wifiCheckpoint && previous ? { wifiPrefixResume: true } : {}),
+      ...(verifiedBle ? { previousBleOwner: ble } : {}),
       ...(previous?.sessionId && previous.ownerRevision
         ? { previousOwner: { sessionId: previous.sessionId, ownerRevision: previous.ownerRevision } } : {}) };
   };
@@ -762,6 +772,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         if (local?.transport === 'local_wifi') {
           slot.wifiCheckpoint = true;
           slot.checkpointOwner = reduce(slot.input, { type: 'CheckLocalCapture', checkpoint: local.checkpoint }) as Slot['checkpointOwner'];
+          if (local.priorBle?.native) {
+            const native = object(local.priorBle.native);
+            slot.retainedBleOwner = { sessionId: native.uploadSessionId, ownerRevision: native.ownerRevision };
+          }
         } else if (local?.native || slot.input.checkpoint) {
           const native = object(local?.native ?? slot.input.checkpoint);
           slot.checkpointOwner = { sessionId: native.uploadSessionId, ownerRevision: native.ownerRevision };

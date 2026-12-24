@@ -78,3 +78,37 @@ test('wrong cloud identity, incomplete seal, corrupt offset and ACK jumps fail c
   await assert.rejects(uploadRelayParts('session',size,async offset => JSON.stringify(offset === undefined
     ? {...sealed(0),complete:false} : sealed(size)),async () => {}),conflict);
 });
+
+test('confirm a replay beyond the submitted part before advancing the cloud checkpoint', async () => {
+  const length = 3 * CHUNK_BYTES + 7;
+  for (const complete of [false, true]) {
+    const next = complete ? length : 3 * CHUNK_BYTES;
+    const calls = [], reported = [];
+    const confirmed = { upload_id: 'session', writer_epoch: 1, current_offset: next, complete };
+    await uploadRelayParts('session', length, async (offset, count) => {
+      calls.push(offset ?? 'GET');
+      if (offset === undefined) return JSON.stringify(calls.length === 1 ? { ...confirmed, current_offset: 0, complete: false } : confirmed);
+      if (offset === 0) return JSON.stringify({ ...confirmed, result: complete ? 'staged' : 'replayed' });
+      assert.equal(count, 7);
+      return JSON.stringify(sealed(length));
+    }, async offset => reported.push(offset));
+    assert.deepEqual(calls, complete ? ['GET', 0, 'GET'] : ['GET', 0, 'GET', next]);
+    assert.deepEqual(reported, complete ? [0, length] : [0, next, length]);
+  }
+});
+
+test('a replay cannot skip parts on a stale, foreign or malformed status', async () => {
+  const length = 3 * CHUNK_BYTES;
+  const reply = { upload_id: 'session', writer_epoch: 1, current_offset: 2 * CHUNK_BYTES, complete: false };
+  for (const patch of [{ current_offset: CHUNK_BYTES }, { writer_epoch: 2 }, { upload_id: 'other' },
+    { current_offset: length - 1 }, { complete: true }, { current_offset: length }]) {
+    const reported = [];
+    let reads = 0;
+    await assert.rejects(uploadRelayParts('session', length, async offset => {
+      if (offset === undefined) return JSON.stringify(++reads === 1 ? { ...reply, current_offset: 0 } : { ...reply, ...patch });
+      return JSON.stringify({ ...reply, result: 'replayed' });
+    }, async offset => reported.push(offset)), conflict);
+    assert.deepEqual(reported, [0]);
+    assert.equal(reads, 2);
+  }
+});

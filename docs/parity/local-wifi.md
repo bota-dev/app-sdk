@@ -185,6 +185,40 @@ that limit is exceeded. The extended journal cannot be downgraded into an older
 SDK while unfinished recovery evidence is retained; preserve it until normal
 completion instead of deleting or silently rewriting it.
 
+## Returning to BLE
+
+In the generated React Native host, `backend.blePrefixResume` retains a
+verified BLE journal during a partial Wi-Fi download. A later BLE successor
+can use the original window after verifying both recovery parents and both
+prefixes. Ordinary BLE recovery still requires a strictly lower revision and
+offset to reconcile a lost ACK. A canonical empty checkpoint can authorize
+one START at zero on that path.
+
+For a paired BES test build, set `backend.relayLease` and
+`backend.wifiPrefixResume` explicitly. The managed Dashboard session must
+also enable renewable leases. This path rehashes the exact partial file
+through the last durable Wi-Fi byte, delivers the signed replacement and
+proposes that position even without prior BLE audio. Allow up to 90 seconds
+for each opening reply after the GATT write. Follow the
+[BES qualification rules](../../FIRMWARE_PROTOCOL.md#local-wi-fi-prefix-proposal-on-bes-qualification-only).
+An ambiguous attempt stays pending. Keep ordinary START for an unqualified
+device with no pending proposal or eligible BLE point.
+
+The scoped Wi-Fi journal records the proposed point before transmission.
+If the response to the second request is lost, retry the recorded offset
+and revision on the same owner after checking both the Wi-Fi prefix and
+the shorter offered prefix against local storage. Use a fresh transport.
+An owner change requires fresh admission and a new proposal.
+After acceptance the host saves and reads back the accepted prefix before
+trimming any surplus. Progress can then show the actual accepted position.
+The first clean BLE window writes its exact replacement into the Wi-Fi
+journal before committing and rereading the BLE journal. Recovery recognizes
+that exact match after a crash and retires Wi-Fi before the next ACK. An
+unmatched newer BLE journal is a conflict. A lost first ACK uses normal
+BLE recovery. Count only durable window advances toward lease renewal.
+Completion still requires full ciphertext and manifest checks, all required
+marker documents and receipts, and device confirmation.
+
 ## Standalone native packaging
 
 `/runtime` remains safe to import without a full native workflow engine.

@@ -171,9 +171,11 @@ pub enum EncryptedUploadV2HostEvent {
     Failed {
         error: crate::error::DeviceSdkError,
     },
-    /// Only emitted after the host independently proves the device's older prefix
+    /// Only emitted after the host independently proves the device's reported prefix
     /// against its durable local ciphertext for this transfer.
     ResumeReconciled {
         checkpoint: EncryptedUploadV2Checkpoint,
     },
+    /// Verified local Wi-Fi bytes offered for admission, without a BLE ACK.
+    WifiPrefixProposed(EncryptedUploadV2Checkpoint),
 }

@@ -1311,6 +1311,81 @@ test('Dashboard file range starts at the cloud offset and replays only the lost 
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
 
+for (const [option, lease, allowed] of [[true, true, true], [false, true, false], [true, false, false]]) {
+  test('Wi-Fi proposal with no BLE history requires both gates, option=' + option + ', lease=' + lease, async () => {
+    const prior = prepared({ channel: 'local_wifi' }, 6);
+    const child = prepared({ session_id: SUCCESSOR, owner_revision: 3, lease_supported: lease });
+    const f = fixture(url => response(url, 200, url.endsWith(preparePath) || url.endsWith(SESSION) ? prior : child),
+      { relayLease: true, blePrefixResume: true, wifiPrefixResume: option });
+    try {
+      const { checkpoint } = retainWifiCheckpoint(f);
+      Object.assign(checkpoint, { next_ciphertext_offset: '640', prefix_sha256: [...hash(ciphertext.subarray(0, 640))] });
+      f.nonceState.value = '07'.repeat(16);
+      const result = JSON.parse(await f.backend.prepare(requestFor('wifi-only')));
+      assert.equal(result.uploadSessionId, SUCCESSOR);
+      assert.equal(JSON.parse(f.calls[0].request.body).allow_create, false);
+      assert.equal(f.calls.filter(row => row.url.endsWith('/recover')).length, 1);
+      const transfer = f.materials.get('wifi-only').transfer;
+      assert.equal(transfer.wifiPrefixResume === true, allowed);
+      assert.deepEqual(transfer.previousOwner, { sessionId: SESSION, ownerRevision: 2 });
+      assert.equal(transfer.previousBleOwner, undefined);
+    } finally { await f.backend.dispose(); f.core.dispose(); }
+  });
+}
+
+test('a round trip proves the retained BLE owner and Wi-Fi owner independently across restarts', async () => {
+  const last = '33112233-4455-6677-8899-aabbccddeeff';
+  const grants = [
+    prepared({ lease_supported: true }, 6),
+    prepared({ channel: 'local_wifi', session_id: SUCCESSOR, owner_revision: 3, lease_supported: true }),
+    prepared({ session_id: last, owner_revision: 4, lease_supported: true }, 8),
+  ];
+  let index = 0;
+  const f = fixture((url, req) => {
+    if (url.endsWith('/recover')) {
+      assert.equal(JSON.parse(req.body).owner_revision, index + 2);
+      index++;
+    }
+    return response(url, 200, grants[index]);
+  }, { relayLease: true, blePrefixResume: true, wifiPrefixResume: true });
+  const capture = dashboardInput('round-trip');
+  const local = { scope: f.options.persistence.namespace, serialNumber: capture.scope.serialNumber, recording: capture.recording };
+  const { sinkId, journalKey } = f.core.codec('encryptedUploadV2LocalIdentity', local);
+  const key = 'encrypted-upload-v2/' + journalKey;
+  const parent = { sessionId: SESSION, ownerRevision: 2 };
+  const wifi = { sessionId: SUCCESSOR, ownerRevision: 3 };
+  const restart = async id => {
+    await f.backend.cancel(id);
+    await f.backend.dispose();
+    f.backend = createJsEncryptedUploadV2Backend(f.options);
+  };
+  try {
+    const prefix = { next_ciphertext_offset: '216', prefix_sha256: [...hash(ciphertext.subarray(0, 216))] };
+    const checkpoint = { ...prefix, device: local.serialNumber, recording: [...Buffer.from(UUID.replaceAll('-', ''), 'hex')],
+      recording_generation: 3, upload_session_uuid: [...Buffer.from(SESSION.replaceAll('-', ''), 'hex')],
+      owner_revision: 2, transport_session_id: '17', checkpoint_revision: 1, window_packets: 16, data_payload_bytes: 216 };
+    f.journal.set(key, { version: 1, scope: local.scope, sinkRegistrationId: sinkId, checkpoint,
+      receiverCheckpoint: { ...prefix, revision: 1, highest_contiguous_sequence: 1 } });
+    f.nonceState.value = '07'.repeat(16);
+    await f.backend.prepare(requestFor('out', 'local_wifi'));
+    assert.deepEqual(f.materials.get('out').transfer, { transport: 'local_wifi', published: false,
+      blePrefixResume: true, previousOwner: parent });
+    await restart('out');
+    const retained = retainWifiCheckpoint(f);
+    f.journal.get(retained.key).sinkId = sinkId;
+    Object.assign(retained.checkpoint, { upload_session_uuid: [...Buffer.from(SUCCESSOR.replaceAll('-', ''), 'hex')],
+      owner_revision: 3, next_ciphertext_offset: '640', prefix_sha256: [...hash(ciphertext.subarray(0, 640))] });
+    f.nonceState.value = '08'.repeat(16);
+    for (const id of ['back', 'reopened']) {
+      await f.backend.prepare(requestFor(id));
+      assert.deepEqual(f.materials.get(id).transfer, { transport: 'ble', published: false,
+        blePrefixResume: true, wifiPrefixResume: true, previousOwner: wifi, previousBleOwner: parent });
+      await restart(id);
+    }
+    assert.equal(index, 2);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
 test('opted-in BLE owner recovery retains exact authorized predecessor through process restart', async () => {
   const prior = prepared({ state: 'expired' });
   const child = prepared({ session_id: SUCCESSOR, owner_revision: 3, lease_supported: true });

@@ -435,8 +435,8 @@ the same active BLE parent. A changed owner still requires proof of succession.
 | Transfer | What can resume |
 | --- | --- |
 | Same channel | Use the existing validated resume protocol and the verified owner or replacement. |
-| BLE to local Wi-Fi | Recheck the durable prefix and the new manifest before requesting the remaining range. Save and read back the new checkpoint before retiring the old one. |
-| Local Wi-Fi to BLE | Validate the previous owner and checkpoint. Start the BLE transfer from zero because a Wi-Fi offset cannot establish a peer BLE acknowledgment. |
+| BLE to local Wi-Fi | Check the prefix and new manifest before requesting the remaining range. With BLE prefix migration enabled, retain the last BLE window until the Wi-Fi download completes. |
+| Local Wi-Fi to BLE | On paired builds try a verified Wi-Fi prefix, or the last eligible BLE window when only BLE migration is enabled. With no eligible point, keep the Wi-Fi journal and file until the device accepts START at zero. |
 | Ready or processing | Poll the accepted session within the existing budget. For a marked local owner replay its marker batch on the original route before polling. A BLE retry asks the caller to resume Wi-Fi. |
 | Published | Use the original owner and receipt for confirmation. Skip cloud ciphertext, manifest and marker submission. |
 
@@ -474,12 +474,35 @@ readers may reject the new journal fields. Avoid downgrading with pending work.
 Direct Rust consumers constructing modified public model variants need to
 update their initializers.
 
+#### BLE opening and manifest preparation on the generated React Native host
+
+The host waits for a successful SIGNED_BLOB_V2 RESULT matching the current
+kind and write ID before sending a resume request. After the GATT write,
+allow 90 seconds for each Wi-Fi prefix proposal or BLE RESUME on ciphertext
+files of at least 16 MiB. The size threshold is provisional pending BES cold
+and warm timings. Smaller ordinary resumes and START retain the normal
+30-second timeout. Cancellation and rejection still stop the attempt.
+
+The final durable window ACK and an accepted RESUME at the exact ciphertext
+length each allow a single 90-second wait for the first manifest chunk.
+The device may need to read the sealed file again. Replaying a final ACK
+does not renew this deadline. Once the receiver accepts a manifest chunk,
+the ordinary 30-second idle timeout applies again. Partial audio windows,
+GATT admission, authorization, the Wi-Fi path and receipt waits keep their
+existing budgets. This wait cannot extend a signed grant.
+
+A BLE receive timeout reports retryable `timeout` and retains the verified
+checkpoint. Recover the original capture. No timeout authorizes a new cloud
+recording, an unverified restart, a receipt or device deletion. An accepted
+resume at EOF can fetch fresh completion evidence without repeating audio.
+
 #### Source conformance and remaining checks
 
 | Requirement | Evidence and remaining check |
 | --- | --- |
 | Reuse a capture safely | Rust and generated-host tests exercise project mismatch, lost responses, concurrent issuance, refused creation and tombstones. Verify mixed-version rollout on the target deployment. |
 | Preserve progress only with proof | Transfer fixtures cover signed handoff, nonce mismatch, prefix corruption, interrupted checkpoint commits and a safe BLE restart. Verify real device admission, reboot and interruption on both paths. |
+| Allow bounded BLE manifest preparation | Generated-host tests exercise slow first chunks after Wi-Fi fallback and EOF resume, duplicate final windows, stalled transfers and cancellation. Verify the large marked recording, both receipts and device confirmation on hardware. |
 | Separate publication and device confirmation | Tests cover bounded polling, receipt corruption, hotspot consent, cancellation and retention until confirmation. Test firmware rejection and permanent device state on hardware. |
 | Preserve app state | Public facade tests cover callback ordering, legacy inputs and error propagation. Exercise process death and logout in the consuming app. |
 | Resume an interrupted legacy queue item | Queue and bridge fixtures cover the explicit `transferPending` flag. Older ambiguous pending tasks stay blocked. Matching native persistence adapters are required. |
@@ -489,6 +512,12 @@ update their initializers.
 Leave `backend.relayLease` disabled for existing firmware. On qualified builds
 enable it to request longer signed grants. Separately set `backend.blePrefixResume`
 only for devices that can migrate a verified checkpoint across signed owners.
+When a Wi-Fi owner intervenes, verify the Wi-Fi parent and retained BLE
+parent separately in the same managed recovery history. The BLE request
+uses the original BLE parameters and offset, even if Wi-Fi progressed further.
+The separate `backend.wifiPrefixResume` test option enables the
+[BES Wi-Fi proposal](local-wifi.md#returning-to-ble). Keep it disabled
+for unqualified devices.
 The generated React Native host requires the explicit lease option and checks
 `lease_supported` on the authenticated session response. The live lease clock
 is separate from the immutable signed document. Verified BLE progress schedules
@@ -500,7 +529,12 @@ signed recovery path and fresh proof of the exact capture.
 A compatible OS host can send same-owner ciphertext in 1 MiB ranges to Bota
 storage for files above 1 MiB through 512 MiB. After manifest reconciliation
 reports missing staging, verify the whole file and read the server offset.
-Replay only an identical part after transport ambiguity. Keep the whole-file
+Replay only an identical part after transport ambiguity. If a replay or a
+sealed response reports more than the submitted part, read the same
+session's parts status once. Require the same upload ID, epoch one, a
+valid contiguous boundary at least as far as the reply, and a consistent
+seal before reporting progress. Reject jumps on an ordinary acceptance.
+Keep the whole-file
 path for other targets and older hosts. No part acknowledgement completes
 a recording. The verified manifest, publication, signed receipt and device
 confirmation remain mandatory.
