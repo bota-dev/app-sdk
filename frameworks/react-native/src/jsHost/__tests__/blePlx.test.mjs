@@ -130,11 +130,15 @@ test('scan includes a service-filtered system connection without claiming local 
   assert.deepEqual(queries, [[metadata.SERVICE_BOTA_CONTROL]]);
   assert.deepEqual(candidates, [{ peripheral_id: 'system-note', name: 'Bota Note',
     advertised_address: null, rssi: -127 }]);
+  await scan.remove();
+  const reconnect = await port.scan(false, candidate => candidates.push(candidate), { ...context(), operation: 'Reconnect' });
+  await tick();
+  assert.equal(candidates.at(-1).systemConnected, true);
+  await reconnect.remove();
   assert.equal(connects, 0, 'retrieval alone does not acquire a local connection');
   await assert.rejects(port.discoverServices('system-note', context()), /no local connection/);
   await port.connect('system-note', context());
   assert.equal(connects, 1, 'normal connect still acquires this manager’s connection');
-  await scan.remove();
 });
 
 test('system retrieval merges with scan observations and cannot erase advertising identity', async () => {

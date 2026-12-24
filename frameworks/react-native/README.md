@@ -277,12 +277,21 @@ iOS uses the BLE PLX control-service lookup. Both paths still acquire a local
 connection and verify the full serial and link security before adoption.
 An unavailable lookup falls back to discovery.
 
-For the first foreground automatic scan on Android and iOS, an exact
-peripheral ID or advertised address starts connection immediately after
-scan teardown. A unique matching manufacturer advertisement can shorten
-the five-second scan to 400 ms after it appears. The full GATT serial and
-security checks still apply. Android requests BLE PLX LowLatency on this
-first scan. iOS keeps its Core Bluetooth options.
+For a bound device, pass `resolveBoundDeviceMac(serialNumber)` to
+`createBotaReactNativeJsRuntime`. Return the selected binding's advertised
+MAC as twelve hexadecimal digits or six colon-separated bytes, or `null`
+when unavailable. The runtime falls back to the address saved for that
+serial. With a known address, automatic and explicit reconnect scans wait
+for an exact manufacturer MAC. A scan timeout does not trigger same-name
+connections. A retained system link is eligible only if its verified
+record agrees with the address. Every link still requires a full GATT
+serial check and secure adoption.
+
+Without an address, the existing peripheral ID and legacy discovery paths
+remain available. A unique matching manufacturer advertisement can shorten
+the first foreground automatic scan to 400 ms after it appears. Android
+requests BLE PLX LowLatency on this first scan. iOS keeps its Core Bluetooth
+options.
 
 Pass `earlyReconnectProbe: false` to `createBotaReactNativeJsRuntime` to
 disable the early probe without changing exact matches or Android scan mode.

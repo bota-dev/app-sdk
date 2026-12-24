@@ -3,6 +3,13 @@ import type { DeviceType } from './models/Device';
 
 export type AdvertisedDeviceType = DeviceType | 'bota_pin_pro';
 
+export function formatAdvertisedMac(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^(?:[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2})$/i.test(value)) {
+    return null;
+  }
+  return value.replace(/:/g, '').toUpperCase().match(/.{2}/g)!.join(':');
+}
+
 export interface BotaAdvertisementMetadata {
   macAddress: string;
   version?: number;

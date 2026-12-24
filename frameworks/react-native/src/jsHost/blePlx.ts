@@ -274,6 +274,7 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
               if (!active || context.signal.aborted) return;
               if (observations.has(device.id)) continue;
               const candidate: JsHostCandidate = { peripheral_id: device.id,
+                ...(context.operation === 'Reconnect' ? { systemConnected: true } : {}),
                 name: device.name || device.localName || null, advertised_address: null, rssi: -127 };
               observations.set(device.id, candidate);
               onCandidate(candidate);

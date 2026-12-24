@@ -10,7 +10,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise both retry layers and the generated core. Only the OS and the radio are simulated.
 async function fixture(t, { platform = 'android', current = () => 'foreground', maxAttempts = 1,
-  load = async () => null, onStart, earlyReconnectProbe, observe } = {}) {
+  load = async () => null, onStart, earlyReconnectProbe, observe, resolveBoundDeviceMac } = {}) {
   const scans = [];
   const connects = [], diagnostics = [];
   let stops = 0, notify;
@@ -28,7 +28,7 @@ async function fixture(t, { platform = 'android', current = () => 'foreground', 
     apiVersion: 1, platform, ble, randomBytes: n => new Uint8Array(n).fill(1),
     persistence: { namespace: 'test', load, async save() {}, async remove() {} },
     lifecycle: current ? { current, backgroundExecution: false, observe: observe ?? (() => ({ async remove() {} })) } : undefined,
-  }, { earlyReconnectProbe, reconnect: { maxAttempts, delayMs: 10 },
+  }, { earlyReconnectProbe, resolveBoundDeviceMac, reconnect: { maxAttempts, delayMs: 10 },
     bleDiagnostics: { level: () => 'debug', onEvent(event) { diagnostics.push(event); } } });
   await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
   const devices = runtime.client.devices;
@@ -136,7 +136,66 @@ const weak = { id: 'weak', localName: 'Bota Note XWHI', rssi: -55 };
 const cached = (extra = {}) => async key => key === 'connection/' + serial ? { device: serial,
   candidate: { peripheral_id: 'previous', name: 'Bota Note', advertised_address: null, ...extra } } : null;
 
+const targetMac = '0211223344ab';
+const siblingMac = '02:11:22:33:55:CD';
+const advertisement = mac => Buffer.from('7ab0' + mac.replaceAll(':', ''), 'hex').toString('base64');
+const sibling = { id: 'sibling', name: 'Bota Note', rssi: -20, manufacturerData: advertisement(siblingMac) };
+
+test('an unusable binding MAC does not override a verified address', async t => {
+  const f = await fixture(t, { load: cached({ advertised_address: address }),
+    resolveBoundDeviceMac: () => '00:00:00:00:00:00' });
+  f.devices.enableAutoReconnect(serial);
+  await settle();
+  f.advertise(sibling);
+  f.advertise(strong);
+  await settle();
+  assert.deepEqual(f.connects, [{ id: strong.id, stops: 1 }]);
+});
+
 for (const platform of ['ios', 'android']) {
+  test(platform + ' an absent target never probes same-name neighbors on timeout or retry', async t => {
+    const f = await fixture(t, { platform, load: cached({ advertised_address: targetMac }) });
+    f.devices.enableAutoReconnect(serial);
+    await settle();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      f.advertise(sibling);
+      f.advertise({ id: 'previous', name: 'Bota Note' });
+      f.advertise({ ...sibling, id: 'previous' });
+      f.advertise({ ...weak, localName: 'Bota Note' });
+      f.advertise(strong); // even the same structured model and serial suffix are insufficient
+      await f.advance(5000);
+      assert.equal(f.stops(), attempt);
+      assert.deepEqual(f.connects, []);
+      await f.advance(1000);
+    }
+  });
+
+  test(platform + ' a fresh binding overrides a stale ID and waits for matching manufacturer data', async t => {
+    const f = await fixture(t, { platform, load: cached({ peripheral_id: sibling.id, advertised_address: siblingMac }),
+      resolveBoundDeviceMac: requested => requested === serial ? targetMac : null });
+    f.devices.enableAutoReconnect(serial);
+    await settle();
+    f.advertise({ id: sibling.id, name: sibling.name });
+    f.advertise(sibling);
+    f.advertise({ id: 'rotated', name: sibling.name });
+    await settle();
+    assert.deepEqual(f.connects, []);
+    f.advertise({ id: 'rotated', manufacturerData: advertisement(targetMac), rssi: -86 });
+    await settle();
+    assert.deepEqual(f.connects, [{ id: 'rotated', stops: 1 }]);
+    assert.doesNotMatch(JSON.stringify(f.diagnostics), /02:11|021122|sibling|rotated/i);
+  });
+
+  test(platform + ' explicit reconnect uses the bound MAC with an empty SDK cache', async t => {
+    const f = await fixture(t, { platform, resolveBoundDeviceMac: () => targetMac });
+    const done = assert.rejects(f.devices.reconnect(serial, { scanTimeout: 5000 }), { code: 'device_not_found' });
+    await settle();
+    f.advertise(sibling);
+    await f.advance(5000);
+    await done;
+    assert.deepEqual(f.connects, []);
+  });
+
   test(platform + ' waits 400 ms from the first structured match, stops once before connecting', async t => {
     const f = await fixture(t, { platform, load: cached() });
     f.devices.enableAutoReconnect(serial);

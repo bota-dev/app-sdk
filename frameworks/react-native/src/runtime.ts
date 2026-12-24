@@ -38,6 +38,8 @@ import { setCompatibilityBluetoothState } from './compatibility/bluetoothState';
 export { createBackgroundBleSession } from './backgroundBleSession';
 export { createBlePlxPort } from './jsHost/blePlx';
 export const BLE_DIAGNOSTICS_VERSION = 1;
+/** The runtime accepts resolveBoundDeviceMac and filters reconnect scans. */
+export const RECONNECT_MAC_FILTER_VERSION = 1;
 export type { BleDiagnostics, BleDiagnosticEvent } from './jsHost/bleDiagnostics';
 export { createDiagnosticBlePlxPort, createSecureBlePlxPort } from './jsHost/bleSecurity';
 export type { BleBondingBridge, BleLinkSecurityOptions } from './jsHost/bleSecurity';
@@ -97,6 +99,8 @@ export interface BotaReactNativeJsRuntimeOptions {
   };
   /** Exact authenticated binding metadata; only BOTA_DEV may fall back to this Rust-validated model. */
   resolveBoundDeviceModel?: JsDeviceAdapterOptions['resolveBoundDeviceModel'];
+  /** Current binding's advertised MAC for scan filtering. Return null when unavailable. */
+  resolveBoundDeviceMac?: JsDeviceAdapterOptions['resolveBoundDeviceMac'];
   reconnect?: BotaReconnectPolicy;
   /** Disable only the short observation window for a unique manufacturer match. */
   earlyReconnectProbe?: boolean;
@@ -151,6 +155,7 @@ export function createBotaReactNativeJsRuntime(
         if (runtime) for (const notify of statusInterruptions.get(runtime.sdk) ?? []) notify(id, error);
       },
       resolveBoundDeviceModel: options.resolveBoundDeviceModel,
+      resolveBoundDeviceMac: options.resolveBoundDeviceMac,
       fetch: backendOptions?.fetch, uploadFile: options.uploadFile,
       firmwareRecoveryTimeoutMs: options.firmwareRecovery?.timeoutMs,
       drainMaterial: operationId => managedBackend?.drain(operationId) ?? Promise.resolve() });

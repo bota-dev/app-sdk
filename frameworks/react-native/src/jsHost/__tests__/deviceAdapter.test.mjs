@@ -3739,15 +3739,38 @@ for (const platform of ['android', 'ios']) {
   }
 }
 
+test('a matching MAC with the wrong serial is released without falling back to a neighbor', async t => {
+  const serial = 'C8SU2XXWHI';
+  const f = fixture({ adapterOptions: { resolveBoundDeviceMac: () => '0211223344AB' } });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  f.values.set(f.metadata.CHAR_SERIAL_NUMBER, Buffer.from('OTHER0XWHI'));
+  let secured = false;
+  f.ports.ble.ensureSecure = async () => { secured = true; };
+  f.ports.ble.scan = async (_, notify) => {
+    notify({ peripheral_id: 'neighbor', advertised_address: '02:11:22:33:55:CD', name: 'Bota Note', rssi: -20 });
+    notify({ peripheral_id: 'matching', advertised_address: '02:11:22:33:44:AB', name: 'Bota Note', rssi: -70 });
+    return { async remove() {} };
+  };
+  await f.adapter.configure();
+  await assert.rejects(f.adapter.reconnect(serial, { scanTimeoutMs: 5000, connectionTimeoutMs: 1000 }),
+    { code: 'device_not_found' });
+  assert.deepEqual(f.calls.filter(c => c[0] === 'connect' || c[0] === 'disconnect'),
+    [['connect', 'matching'], ['disconnect', 'matching']]);
+  assert.equal(f.saved.has('connection/' + serial), false);
+  assert.equal(secured, false);
+});
+
 test('known recovery preserves the address for a later rotated OS ID, then fresh fields take precedence',
   { timeout: 5000 }, async t => {
     const f = fixture();
     t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
     const serial = 'C8SU2XXWHI', key = 'connection/' + serial;
     const advertised_address = '12:34:56:78:9A:BC';
-    f.saved.set(key, { device: serial, candidate: { peripheral_id: 'old', name: 'Bota Note', advertised_address, rssi: -50 } });
+    f.saved.set(key, { device: serial, candidate: { peripheral_id: 'old', name: 'Bota Note',
+      advertised_address: '123456789abc', rssi: -50 } });
     await f.adapter.configure();
     await f.adapter.reconnectKnown(serial, 'old', new AbortController().signal);
+    assert.equal(f.saved.get(key).candidate.advertised_address, advertised_address);
     await f.adapter.disconnect();
     const rotated = { peripheral_id: 'new', name: 'Bota Note XWHI', advertised_address, rssi: -43 };
     f.ports.ble.scan = async (_, notify) => {
@@ -3760,7 +3783,11 @@ test('known recovery preserves the address for a later rotated OS ID, then fresh
     assert.deepEqual(f.saved.get(key).candidate, rotated);
     await f.adapter.disconnect();
     const partial = { ...rotated, advertised_address: null, name: 'Bota Note', rssi: -37 };
-    f.ports.ble.scan = async (_, notify) => { notify(partial); return { async remove() {} }; };
+    f.ports.ble.scan = async (_, notify) => {
+      notify({ ...partial, peripheral_id: 'unrelated-system-link', systemConnected: true });
+      notify({ ...partial, systemConnected: true });
+      return { async remove() {} };
+    };
     await f.adapter.reconnect(serial, { scanTimeoutMs: 5000, connectionTimeoutMs: 10000 });
     assert.deepEqual(f.saved.get(key).candidate, { ...partial, advertised_address });
   });
@@ -3923,11 +3950,12 @@ for (const fail of [false, true]) {
 }
 
 for (const platform of ['android', 'ios']) {
-  for (const scenario of ['connected', 'absent', 'refused', 'timeout', 'wrong scope', 'wrong serial', 'cancelled', 'link failed']) {
+  for (const scenario of ['connected', 'absent', 'refused', 'timeout', 'wrong scope', 'wrong serial', 'changed MAC', 'cancelled', 'link failed']) {
     test(platform + ' retained system GATT on cold start: ' + scenario, { timeout: 4500 }, async t => {
       const serial = 'C8SU2XXWHI', key = 'connection/' + serial;
       const id = platform === 'android' ? '12:34:56:78:9A:BC' : 'CB21E55D-0CEC-4642-99DA-2AF36CD16B08';
       const initial = new AbortController();
+      const address = scenario === 'changed MAC' ? '02:11:22:33:44:AB' : '12:34:56:78:9A:BC';
       const events = [];
       const queried = async target => {
         assert.equal(target, id);
@@ -3939,6 +3967,7 @@ for (const platform of ['android', 'ios']) {
       };
       const f = fixture({ platform, adapterOptions: {
         ...(platform === 'android' ? { isGattConnected: queried } : {}),
+        resolveBoundDeviceMac: () => scenario === 'changed MAC' ? address : null,
         bleDiagnostics: { level: () => 'debug', onEvent() {} },
       }, preparePorts(ports) {
         ports.lifecycle = { current: () => 'foreground', backgroundExecution: false, observe: () => ({ async remove() {} }) };
@@ -3946,7 +3975,7 @@ for (const platform of ['android', 'ios']) {
         ports.ble.ensureSecure = async () => { events.push('security'); };
         ports.ble.scan = async (_, notify) => {
           events.push('scan');
-          notify({ peripheral_id: id, advertised_address: null, name: 'Bota Note XWHI', rssi: -42 });
+          notify({ peripheral_id: id, advertised_address: address, name: 'Bota Note XWHI', rssi: -42 });
           return { async remove() { events.push('stop'); } };
         };
         ports.ble.connect = async (target, context, mode) => {
@@ -3979,7 +4008,7 @@ for (const platform of ['android', 'ios']) {
         return;
       }
       assert.equal((await work).serialNumber, serial);
-      assert.deepEqual(events, [...(scenario === 'wrong scope' ? [] : ['query']),
+      assert.deepEqual(events, [...(scenario === 'wrong scope' || scenario === 'changed MAC' ? [] : ['query']),
         ...(scenario === 'connected' ? [] : ['scan','stop']), 'connect','security']);
       if (scenario === 'connected') assert.equal(f.saved.get(key).candidate.name, prior.candidate.name);
     });
