@@ -5,7 +5,7 @@ import { readTransferCheckpoint, retireCheckpoint, type TransferOwner } from './
 import type { EncryptedUploadV2PendingCreate, EncryptedUploadV2RecoveryState } from '../encryptedUploadV2Backend';
 import type { BotaUploadBackendAdapter } from '../runtimeAdapter';
 import type {
-  JsFilePort, JsHostContext, JsPersistencePort, JsValue, OpaqueHostHandle, RawJsCoreFactory,
+  JsFilePort, JsHostContext, JsLifecyclePort, JsPersistencePort, JsValue, OpaqueHostHandle, RawJsCoreFactory,
 } from './contracts';
 import type { JsEncryptedUploadV2Material, JsEncryptedUploadV2MarkerDocument } from './encryptedUploadV2';
 import { verifiedPrefix } from './contracts';
@@ -67,6 +67,7 @@ export interface JsEncryptedUploadV2BackendOptions {
   readonly signal?: AbortSignal;
   readonly checkScope?: () => void;
   readonly now?: () => number;
+  readonly lifecycle?: Pick<JsLifecyclePort, 'waitForBlePoll'>;
   readonly wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 }
 export type JsEncryptedUploadV2Backend = Pick<BotaUploadBackendAdapter, 'prepare' | 'cancel' | 'complete' | 'prepareWithRecovery' | 'inspectManagedRecovery' | 'listOfflineDeliveries'> & {
@@ -149,7 +150,16 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   const used = new Set<string>();
   const leases = new Map<string, Slot>();
   const now = options.now ?? Date.now;
-  const wait = options.wait ?? delay;
+  const wait = async (ms: number, signal: AbortSignal) => {
+    if (signal.aborted) throw failure('BOTA_UPLOAD_CANCELLED');
+    try {
+      await (options.wait?.(ms, signal) ?? options.lifecycle?.waitForBlePoll?.(ms, signal) ?? delay(ms, signal));
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+    // Native cancellation can settle the pending timer successfully.
+    if (signal.aborted) throw failure('BOTA_UPLOAD_CANCELLED');
+  };
   let disposed = false;
   let disposal: Promise<void> | undefined;
   const checkScope = () => {
@@ -265,7 +275,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     validateRenewal?.();
     const controller = new AbortController();
     const limits = reduce(slot.input, { type: 'Limits' });
-    const deadline = setTimeout(() => controller.abort(), drain || parts?.range ? limits.drainTimeoutMs : limits.requestTimeoutMs);
+    const stopDeadline = requestDeadline(controller, drain || parts?.range ? limits.drainTimeoutMs : limits.requestTimeoutMs,
+      options.lifecycle);
     if (!drain) slot.cancellable.add(controller);
     const request = (async () => {
       try {
@@ -305,7 +316,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           }
         }
         throw failure('BOTA_UPLOAD_TRANSPORT');
-      } finally { clearTimeout(deadline); slot.cancellable.delete(controller); }
+      } finally { stopDeadline(); slot.cancellable.delete(controller); }
     })();
     return track(slot, request);
   };
@@ -1293,6 +1304,27 @@ async function readBody(response: JsV2HttpResponse, maximum: number, signal: Abo
     await reader.cancel().catch(() => {}); reader.releaseLock?.();
   }
 }
+
+// Keep the JS deadline as a backstop if the native task disappears. Draining
+// creates have their own deadline even after the caller cancels the operation.
+function requestDeadline(request: AbortController, ms: number, lifecycle: JsEncryptedUploadV2BackendOptions['lifecycle']) {
+  const deadline = setTimeout(() => request.abort(), ms);
+  if (!lifecycle?.waitForBlePoll) return () => clearTimeout(deadline);
+  const clock = new AbortController();
+  const nativeDeadline = async () => {
+    // Both native bridges accept at most 30 seconds per wait.
+    for (let remaining = ms; remaining > 0; remaining -= 30_000) {
+      const pending = lifecycle.waitForBlePoll?.(Math.min(remaining, 30_000), clock.signal);
+      if (!pending) return;
+      await pending;
+      if (clock.signal.aborted || request.signal.aborted) return;
+    }
+    request.abort();
+  };
+  void nativeDeadline().catch(() => { /* The JS deadline remains armed. */ });
+  return () => { clearTimeout(deadline); clock.abort(); };
+}
+
 function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const abort = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); reject(failure('BOTA_UPLOAD_CANCELLED')); };
