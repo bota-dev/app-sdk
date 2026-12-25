@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "sdkFamily": "bota-app-sdk",
   "sdkVersion": "2.0.0-beta.27",
-  "sourceRevision": "a2c151cf8cedd924888c1ea67bc8cdfe3137b097",
+  "sourceRevision": "bc1ddd083b1633699d46cab338f216926529493e",
   "protocolFixtureDigest": "e3803e1e7774b9a7513d1c8059a7ea6ee30bf37d91a8b6662bf2f6fb06dd9639",
   "firmwareCompatibility": {
     "minimum": "1.0.17",
@@ -16,7 +16,7 @@
       "name": "BotaDeviceSDKCore.xcframework.zip",
       "ecosystem": "swiftpm",
       "version": "2.0.0-beta.27",
-      "checksumSha256": "4256cd19febd9da708a01a50d3d3d66fef48e2e6746fd7834bd1947f087ff14c",
+      "checksumSha256": "072a190224bba878d4992994f396f2592cb6015c4648ecc539c46f1f5cd77863",
       "capabilities": [
         "connection_settings",
         "device_logs",
@@ -73,9 +73,9 @@
       "name": "bota_app_sdk-2.0.0-beta.27.tar.gz",
       "ecosystem": "pub",
       "version": "2.0.0-beta.27",
-      "checksumSha256": "a894d19a8baf442d8a3468df5649834f900c0876c5f09bc98170a84a5d5b55dd",
-      "sourceRevision": "a2c151cf8cedd924888c1ea67bc8cdfe3137b097",
-      "normalizedArchiveSha256": "0d1bcfea22f3b43226663422c338809a96b73feb424d08a749c20b12589cb1ec",
+      "checksumSha256": "4335094cd0975754830e877bb42b832a9872d958de8392ccdbc78b4686e66149",
+      "sourceRevision": "bc1ddd083b1633699d46cab338f216926529493e",
+      "normalizedArchiveSha256": "8fc37754e065c8e769aab470ce9818fe54e8e7b47dcc852db8f755166cd93523",
       "generator": {
         "name": "pigeon",
         "version": "28.0.0"
@@ -88,8 +88,8 @@
         },
         {
           "path": "CHANGELOG.md",
-          "byteLength": 12194,
-          "sha256": "0964a554899fea6117c306d19aeb7ae257f4569900acc449d585366e91dc7013"
+          "byteLength": 12425,
+          "sha256": "efef7d18915a795579a4d5b7dda39ae464eb9ee02b2313a658e6a548b75a118c"
         },
         {
           "path": "LICENSE",
@@ -114,7 +114,7 @@
         {
           "path": "android/sdk-version.toml",
           "byteLength": 26,
-          "sha256": "a938dfccb3a1fb50c70f95a5c1995856dfc3e4a04fa2681d25510a17a9b92ca3"
+          "sha256": "8287aadff5c378d83d5c06af9d7951eae07eb6e2da4ddf4eb9179c242b1e0888"
         },
         {
           "path": "android/settings.gradle.kts",
@@ -229,7 +229,7 @@
         {
           "path": "ios/bota_app_sdk/Package.swift",
           "byteLength": 753,
-          "sha256": "89c26519de8056ab0630ae57a78b4e017b13d4b7905ed45f8d8f8549200259e2"
+          "sha256": "41828546d674cd7207852d7db697e6a8694b64a5c78b4c4b54be60735a7c8d18"
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaApi.g.swift",
@@ -349,7 +349,7 @@
         {
           "path": "lib/src/sdk_identity.dart",
           "byteLength": 138,
-          "sha256": "f7f1f208fb333fbe7a867c77e8dc762ea3f1e0002403b279a037e42fc03a9717"
+          "sha256": "3a0805215d380af21696976da75e989115689ade937972ab94d6829cbda5ec2a"
         },
         {
           "path": "lib/src/speech/client.dart",
@@ -384,7 +384,7 @@
         {
           "path": "pubspec.yaml",
           "byteLength": 646,
-          "sha256": "4bf75be9eb501ef3b7506fd7e733f03a59f2a6e8c9921d2d6c5ce0b5d4d1038c"
+          "sha256": "81919b674265ed263ca17db91632c5fc1a926768b0f82f341407c3d4b58a4da8"
         },
         {
           "path": "test/bridge_contract_test.dart",
