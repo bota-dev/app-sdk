@@ -3,3 +3,7 @@ source "https://rubygems.org"
 gem "cocoapods", "1.16.2"
 gem "nkf", "0.2.0"
 gem "xcodeproj", "1.27.0"
+
+# CocoaPods 1.16 asks for activesupport below 8, which no longer gets updates.
+# Remove this once a CocoaPods release accepts activesupport 8.
+override "activesupport", version: "~> 8.0.5.2"

@@ -1075,7 +1075,7 @@ before the cancellation check starts. This is test ordering, not a runtime chang
   local source and CI verification.
 - React Native Apple CI selects Xcode 26.3, explicitly installs Ruby 3.3.13
   independently of the runner image, and uses
-  `frameworks/react-native/Gemfile.lock` for Bundler 2.6.9, CocoaPods 1.16.2,
+  `frameworks/react-native/Gemfile.lock` for Bundler 4.1.2, CocoaPods 1.16.2,
   and xcodeproj 1.27.0. Main-branch lifecycle and linked-consumer gates use the
   nested local package at `platforms/apple/Package.swift` because the
   repository-root package resolves a release binary URL that does not exist
@@ -1382,10 +1382,10 @@ npm run sync:apple-fixtures
 npm run test:workflows -- --sdk-path ../react-native-sdk
 (cd frameworks/react-native && npm ci && npm run verify)
 (cd frameworks/react-native && npm run test:apple:lifecycle)
-(cd frameworks/react-native && bundle _2.6.9_ install)
-(cd frameworks/react-native && bundle _2.6.9_ exec npm run test:apple:integration)
+(cd frameworks/react-native && bundle _4.1.2_ install)
+(cd frameworks/react-native && bundle _4.1.2_ exec npm run test:apple:integration)
 # Run only after the matching public tag and Apple archive exist:
-(cd frameworks/react-native && bundle _2.6.9_ exec npm run test:apple:remote-resolution)
+(cd frameworks/react-native && bundle _4.1.2_ exec npm run test:apple:remote-resolution)
 tools/flutter/run-flutter.sh test frameworks/flutter/bota_app_sdk/test
 tools/flutter/test-android-adapter.sh
 tools/flutter/test-consumers.sh
