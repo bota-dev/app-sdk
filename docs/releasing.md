@@ -1202,8 +1202,13 @@ The single tag-triggered release workflow then:
    path or direct podspec override. Registry metadata alone does not establish
    customer readiness. Historical tagged workflows keep their original Trunk/
    CDN readiness checks and retry budget; they are not rewritten by this change.
-6. Verifies the already preserved Flutter payload against the tag inventory;
-   it does not rebuild the package, native libraries or local Flutter examples.
+6. Verifies the preserved Flutter payload against the tag inventory. The
+   CocoaPods consumer keeps the original `bota_app_sdk-VERSION.tar.gz` filename
+   when copying the archive into its temporary directory. The candidate check
+   verifies that name, the archive checksum and every package file before the
+   consumer extracts the same copy. The Specs regression tests exercise this
+   path with the real archive verifier. Run `npm ci --include=dev --ignore-scripts`
+   at the repository root before those tests to install the pinned `tar` package.
 7. Publishes Flutter in the same dependency graph, respecting workflow
    cancellation through `!cancelled()`. On every attempt,
    `tools/flutter/prepare-publication.mjs` first verifies the candidate and any
