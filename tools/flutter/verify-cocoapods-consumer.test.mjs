@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -293,16 +293,63 @@ const bashBinary = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash
 const bashProbe = spawnSync(bashBinary, ['--version'], { encoding: 'utf8' });
 const shellPath = value => process.platform === 'win32'
   ? value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`) : value;
-test('the actual consumer toolchain pins Flutter and direct pod calls without changing the gem environment', async context => {
-  const script = (await readFile(new URL('./test-public-cocoapods-consumer.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
-  const setup = script.match(/# BEGIN CONSUMER POD TOOLCHAIN\n([\s\S]*?)# END CONSUMER POD TOOLCHAIN/)?.[1];
-  assert.ok(setup, 'the actual consumer pod setup was not found');
+
+function hasConsumerBash(context) {
   if (process.platform === 'win32' && bashProbe.error?.code === 'ENOENT') {
     context.skip('Git Bash is unavailable on Windows; this execution is required on Linux and macOS');
-    return;
+    return false;
   }
   assert.ifError(bashProbe.error);
   assert.equal(bashProbe.status, 0, bashProbe.stderr);
+  return true;
+}
+
+test('the Flutter consumer verifies and extracts the preserved archive under its original name', async context => {
+  if (!hasConsumerBash(context)) return;
+  const script = (await readFile(new URL('./test-public-cocoapods-consumer.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  const stage = script.match(/# BEGIN PRESERVED FLUTTER CANDIDATE\n([\s\S]*?)# END PRESERVED FLUTTER CANDIDATE/)?.[1];
+  assert.ok(stage, 'the preserved Flutter consumer step was not found');
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const source = await mkdtemp(join(tmpdir(), 'bota flutter candidate '));
+  context.after(() => rm(source, { recursive: true, force: true }));
+  const archive = join(source, `bota_app_sdk-${version}.tar.gz`);
+  const inventory = join(source, 'package-inventory.json');
+  const pubspec = `name: bota_app_sdk\nversion: ${version}\n`;
+  await writeFile(join(source, 'pubspec.yaml'), pubspec);
+  await writeFile(join(source, 'files.txt'), 'pubspec.yaml\n');
+  const created = spawnSync(process.execPath, [
+    join(root, 'tools/flutter/verify-publication.mjs'), 'create-candidate',
+    '--package-root', source, '--files', join(source, 'files.txt'), '--source-revision', 'a'.repeat(40),
+    '--archive', archive, '--inventory', inventory,
+  ], { encoding: 'utf8' });
+  assert.equal(created.status, 0, created.stderr);
+
+  const run = (file, destination) => spawnSync(bashBinary, ['-c', `set -euo pipefail\n${stage}`], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, ROOT: shellPath(root), VERSION: version, archive: shellPath(file),
+      inventory: shellPath(inventory), temporary: shellPath(destination),
+    },
+  });
+  const valid = await mkdtemp(join(source, 'valid-'));
+  const accepted = run(archive, valid);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(await readFile(join(valid, 'plugin/pubspec.yaml'), 'utf8'), pubspec);
+
+  const renamed = join(source, 'plugin.tar.gz');
+  await copyFile(archive, renamed);
+  const invalid = await mkdtemp(join(source, 'invalid-'));
+  const refused = run(renamed, invalid);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /archive file name does not match candidate inventory/);
+  await assert.rejects(readFile(join(invalid, 'plugin/pubspec.yaml')), { code: 'ENOENT' });
+});
+
+test('the actual consumer toolchain pins Flutter and direct pod calls without changing the gem environment', async context => {
+  if (!hasConsumerBash(context)) return;
+  const script = (await readFile(new URL('./test-public-cocoapods-consumer.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  const setup = script.match(/# BEGIN CONSUMER POD TOOLCHAIN\n([\s\S]*?)# END CONSUMER POD TOOLCHAIN/)?.[1];
+  assert.ok(setup, 'the actual consumer pod setup was not found');
   const temporary = await mkdtemp(join(tmpdir(), 'bota-pod-wrapper-'));
   try {
     const underlying = join(temporary, 'underlying tool with spaces', 'pod');
@@ -347,12 +394,7 @@ pod install --repo-update "argument with spaces"
 });
 
 test('both real consumer install blocks add only the explicitly selected canonical candidate source', async context => {
-  if (process.platform === 'win32' && bashProbe.error?.code === 'ENOENT') {
-    context.skip('Git Bash is unavailable on Windows; this execution is required on Linux and macOS');
-    return;
-  }
-  assert.ifError(bashProbe.error);
-  assert.equal(bashProbe.status, 0, bashProbe.stderr);
+  if (!hasConsumerBash(context)) return;
   const temporary = await mkdtemp(join(tmpdir(), 'bota-index-install-'));
   try {
     const pod = join(temporary, 'selected pod');

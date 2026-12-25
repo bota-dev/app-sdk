@@ -81,12 +81,14 @@ test "$("${pod_command[@]}" --version)" = "$required_cocoapods_version"
   --org=dev.bota --project-name=bota_public_cocoapods_consumer "$consumer" >/dev/null
 
 if [[ -n "$archive" ]]; then
+  # BEGIN PRESERVED FLUTTER CANDIDATE
   # The release job first binds these preserved inputs to the tag's candidate inventory.
   # Copy before verification/extraction so this consumer uses one immutable local input.
-  cp "$archive" "$temporary/plugin.tar.gz"
+  candidate_archive="$temporary/${archive##*/}"
+  cp "$archive" "$candidate_archive"
   cp "$inventory" "$temporary/plugin-inventory.json"
   node "$ROOT/tools/flutter/verify-publication.mjs" verify-candidate \
-    --archive "$temporary/plugin.tar.gz" --inventory "$temporary/plugin-inventory.json"
+    --archive "$candidate_archive" --inventory "$temporary/plugin-inventory.json"
   node -e '
     const inventory = require(process.argv[1]);
     if (inventory.packageName !== "bota_app_sdk" || inventory.version !== process.argv[2]) {
@@ -94,7 +96,8 @@ if [[ -n "$archive" ]]; then
     }
   ' "$temporary/plugin-inventory.json" "$VERSION"
   mkdir "$temporary/plugin"
-  tar -xzf "$temporary/plugin.tar.gz" -C "$temporary/plugin"
+  tar -xzf "$candidate_archive" -C "$temporary/plugin"
+  # END PRESERVED FLUTTER CANDIDATE
   "$ROOT/tools/flutter/run-flutter.sh" pub add --directory="$consumer" \
     "bota_app_sdk@{path: $temporary/plugin}" >/dev/null
   flutter_source="path"
