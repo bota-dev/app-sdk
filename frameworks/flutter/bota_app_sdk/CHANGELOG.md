@@ -1,3 +1,7 @@
+## 2.0.0-beta.27 (candidate)
+
+- Synchronize the Flutter package and native dependencies with SDK beta.27. Surface device-busy results for deprovisioning and factory reset. The new SoftAP takeover flow is specific to React Native.
+
 ## 2.0.0-beta.26 (candidate)
 
 - Synchronize the Flutter package and native dependency versions with SDK beta.26. The React Native foreground scan and Stop receipt handling are specific to the React Native host.

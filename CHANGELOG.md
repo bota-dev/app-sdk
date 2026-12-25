@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 2.0.0-beta.27 (candidate)
+
+- On compatible devices, React Native can take over a SoftAP download over HTTPS and defer delivery until internet access returns. Preserve verified progress when switching from Wi-Fi to BLE and check receipts for marked recordings.
+- Allow recording and Find controls during eligible completed-file transfers. Match a bound device by MAC before reconnecting and use the BLE host clock for upload receipt deadlines.
+- Manage saved Wi-Fi networks and distinguish password rejection from other connection errors. Surface device-busy refusals during deprovisioning and factory reset.
 - Reduce React Native BLE processing time by passing encrypted DATA frames directly to the shared receiver. Keep window verification and durable checkpoints before ACK.
 - Support explicit BLE window limits for new transfers, verified duplicate ACK recovery and optional renewable Dashboard staging on qualified hosts.
 - Add optional Highlight support to React Native local Wi-Fi transfers on compatible firmware. Verify BLE marker documents before opening the hotspot and retain evidence until the paired receipts and matching device completion are confirmed. Ordinary transfers keep their existing order.
