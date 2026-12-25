@@ -227,6 +227,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
+      - name: Install locked Node.js dependencies for Specs tests
+        run: npm ci --include=dev --ignore-scripts
       - name: Verify owned-source admission
         run: node --test tools/release/owned-cocoapods.test.mjs tools/flutter/verify-cocoapods-consumer.test.mjs
       - name: Install isolated CocoaPods toolchain
