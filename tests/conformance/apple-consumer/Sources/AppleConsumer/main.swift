@@ -4,7 +4,7 @@ import Foundation
 @main
 enum AppleConsumer {
     static func main() {
-        precondition(BotaAppleSDKVersion.current == "2.0.0-beta.26")
+        precondition(BotaAppleSDKVersion.current == "2.0.0-beta.27")
         _ = BotaConfiguration()
         _ = BotaDeviceClient()
         print("BotaAppSDK \(BotaAppleSDKVersion.current) consumer import passed")

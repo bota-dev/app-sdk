@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "bota-device-sdk-core"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "bota-device-sdk-ffi"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "bota-device-sdk-core",
  "serde_json",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "bota-device-sdk-ffi-smoke"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "bota-device-sdk-core",
  "serde_json",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "bota-device-sdk-js"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "base64",
  "bota-device-sdk-core",
@@ -177,14 +177,14 @@ dependencies = [
 
 [[package]]
 name = "bota-device-sdk-uniffi-bindgen"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "bota-device-sdk-wasm"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "bota-device-sdk-core",
  "serde",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "2.0.0-beta.26"
+version = "2.0.0-beta.27"
 dependencies = [
  "bota-device-sdk-core",
  "chacha20poly1305",
