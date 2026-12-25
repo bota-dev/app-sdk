@@ -6,16 +6,18 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-import { create, Parser } from 'tar';
+import { create } from 'tar';
 
 import { parsePubspec } from './verify-package.mjs';
 
 import { publicPackageIdentifier } from '../release/package-identities.mjs';
+import { readTarGz } from '../release/read-tar.mjs';
 const EXPECTED_GENERATOR = Object.freeze({ name: 'pigeon', version: '28.0.0' });
 const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRIES = 2048;
+const MAX_META_ENTRY_BYTES = 1024 * 1024;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const REVISION_PATTERN = /^[0-9a-f]{40}$/;
 const VERSION_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
@@ -93,76 +95,36 @@ export async function inspectFlutterArchive(archive) {
   let entryCount = 0;
   let totalBytes = 0;
 
-  await new Promise((resolvePromise, rejectPromise) => {
-    let settled = false;
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      rejectPromise(error instanceof Error ? error : new Error(String(error)));
-    };
-    const parser = new Parser({
-      strict: true,
-      maxMetaEntrySize: 1024 * 1024,
-      maxDecompressionRatio: 200,
-    });
-    parser.on('error', fail);
-    parser.on('warn', (code, message) => fail(new Error(`invalid tar archive (${code}): ${message}`)));
-    parser.on('entry', (entry) => {
-      try {
-        entryCount += 1;
-        if (entryCount > MAX_ENTRIES) throw new Error(`archive exceeds ${MAX_ENTRIES} entries`);
-        assertSafePath(entry.path);
-        if (paths.has(entry.path)) throw new Error(`duplicate archive path ${entry.path}`);
-        paths.add(entry.path);
+  for (const entry of readTarGz(contents, {
+    maxMetaEntrySize: MAX_META_ENTRY_BYTES,
+    maxDecompressionRatio: 200,
+    maxOutputBytes: 2 * MAX_TOTAL_BYTES,
+  })) {
+    entryCount += 1;
+    if (entryCount > MAX_ENTRIES) throw new Error(`archive exceeds ${MAX_ENTRIES} entries`);
+    assertSafePath(entry.path);
+    if (paths.has(entry.path)) throw new Error(`duplicate archive path ${entry.path}`);
+    paths.add(entry.path);
 
-        if (entry.type === 'Directory') {
-          entry.resume();
-          return;
-        }
-        if (entry.type === 'SymbolicLink' || entry.type === 'Link') {
-          throw new Error(`archive symbolic links are not allowed: ${entry.path}`);
-        }
-        if (entry.type !== 'File' && entry.type !== 'OldFile') {
-          throw new Error(`unsupported archive entry type ${entry.type}: ${entry.path}`);
-        }
-        if (entry.size > MAX_FILE_BYTES) {
-          throw new Error(`archive file exceeds ${MAX_FILE_BYTES} bytes: ${entry.path}`);
-        }
-        totalBytes += entry.size;
-        if (totalBytes > MAX_TOTAL_BYTES) {
-          throw new Error(`archive contents exceed ${MAX_TOTAL_BYTES} bytes`);
-        }
-        const chunks = [];
-        let received = 0;
-        entry.on('data', (chunk) => {
-          received += chunk.length;
-          if (received > entry.size || received > MAX_FILE_BYTES) {
-            fail(new Error(`archive file size is invalid: ${entry.path}`));
-            parser.abort(new Error(`archive file size is invalid: ${entry.path}`));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        entry.on('end', () => {
-          if (settled) return;
-          if (received !== entry.size) {
-            fail(new Error(`archive file size is invalid: ${entry.path}`));
-            return;
-          }
-          archivedFiles.push({ path: entry.path, contents: Buffer.concat(chunks) });
-        });
-      } catch (error) {
-        fail(error);
-        parser.abort(error);
-      }
-    });
-    parser.on('end', () => {
-      if (settled) return;
-      settled = true;
-      resolvePromise();
-    });
-    parser.end(contents);
-  });
+    if (entry.type === 'Directory') continue;
+    if (entry.type === 'SymbolicLink' || entry.type === 'Link') {
+      throw new Error(`archive symbolic links are not allowed: ${entry.path}`);
+    }
+    if (entry.type !== 'File' && entry.type !== 'OldFile') {
+      throw new Error(`unsupported archive entry type ${entry.type}: ${entry.path}`);
+    }
+    if (entry.size > MAX_FILE_BYTES) {
+      throw new Error(`archive file exceeds ${MAX_FILE_BYTES} bytes: ${entry.path}`);
+    }
+    totalBytes += entry.size;
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      throw new Error(`archive contents exceed ${MAX_TOTAL_BYTES} bytes`);
+    }
+    if (entry.body.length !== entry.size) {
+      throw new Error(`archive file size is invalid: ${entry.path}`);
+    }
+    archivedFiles.push({ path: entry.path, contents: entry.body });
+  }
 
   archivedFiles.sort((left, right) => comparePaths(left.path, right.path));
   const pubspecFile = archivedFiles.find(({ path }) => path === 'pubspec.yaml');

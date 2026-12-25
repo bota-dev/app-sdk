@@ -90,12 +90,10 @@ export async function publishExactNpmArtifact({
 async function packageMetadata(file) {
   const values = [];
   let invalid = false;
-  await list({ file, strict: true, onReadEntry(entry) {
-    if (entry.path !== 'package/package.json') { entry.resume(); return; }
-    if (entry.type !== 'File' || entry.size > 1_048_576) { invalid = true; entry.resume(); return; }
-    const chunks = [];
-    entry.on('data', (chunk) => chunks.push(chunk));
-    entry.on('end', () => values.push(Buffer.concat(chunks).toString('utf8')));
+  await list({ file, strict: true, async onEntry(entry) {
+    if (entry.path !== 'package/package.json') return;
+    if (entry.type !== 'File' || entry.size > 1_048_576) { invalid = true; return; }
+    values.push(await entry.text());
   } });
   if (invalid || values.length !== 1) throw new Error('npm artifact must contain one regular package.json');
   return JSON.parse(values[0]);

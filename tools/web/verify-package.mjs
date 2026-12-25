@@ -12,9 +12,9 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Parser } from 'tar'
 
 import { publicPackageIdentifier } from '../release/package-identities.mjs'
+import { readTarGz } from '../release/read-tar.mjs'
 const EXPECTED_PACKAGE_MANAGER = 'npm@12.0.2'
 const EXPECTED_WASM_PATH =
   'package/dist/generated/bota_device_sdk_core_bg.wasm'
@@ -349,61 +349,27 @@ function parsePackageArchive(tarballContents) {
   const contents = new Map()
   let totalBytes = 0
   let validationError = null
-  let parserError = null
-  const parser = new Parser({
-    strict: true,
-    maxMetaEntrySize: MAX_META_ENTRY_BYTES,
-    maxDecompressionRatio: 100,
-  })
-
-  parser.on('error', (error) => {
-    parserError ??= error
-  })
-  parser.on('meta', () => {
-    validationError ??= new Error('archive metadata headers are not allowed')
-  })
-  parser.on('ignoredEntry', (entry) => {
-    validationError ??= new Error(
-      `ignored archive entries are not allowed: ${entry.type} ${entry.path}`,
-    )
-  })
-  parser.on('entry', (entry) => {
-    const chunks = []
-    if (validationError) {
-      entry.resume()
-      return
-    }
-    try {
-      assertArchiveEntry(entry, contents, totalBytes)
-      totalBytes += entry.size
-      entry.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
-      entry.on('end', () => {
-        const body = Buffer.concat(chunks)
-        if (body.byteLength !== entry.size) {
-          validationError ??= new Error('malformed or truncated archive entry')
-          return
-        }
-        contents.set(entry.path, body)
-      })
-    } catch (error) {
-      validationError ??= error
-    }
-    entry.resume()
-  })
-
-  let parserCompleted = false
   try {
-    parser.end(tarballContents, () => {
-      parserCompleted = true
-    })
+    for (const entry of readTarGz(tarballContents, {
+      maxMetaEntrySize: MAX_META_ENTRY_BYTES,
+      maxDecompressionRatio: 100,
+      maxOutputBytes: 2 * MAX_TOTAL_BYTES,
+      rejectMetadata: true,
+    })) {
+      try {
+        assertArchiveEntry(entry, contents, totalBytes)
+      } catch (error) {
+        validationError = error
+        break
+      }
+      totalBytes += entry.size
+      contents.set(entry.path, entry.body)
+    }
   } catch (error) {
-    parserError ??= error
+    throw new Error(`malformed or truncated archive: ${error.message}`, { cause: error })
   }
   if (validationError) throw validationError
-  if (parserError || !parserCompleted || contents.size === 0) {
-    const detail = parserError instanceof Error ? `: ${parserError.message}` : ''
-    throw new Error(`malformed or truncated archive${detail}`)
-  }
+  if (contents.size === 0) throw new Error('malformed or truncated archive')
   return contents
 }
 
