@@ -13,16 +13,17 @@ const matcher = createRequire(builder.resolve('glob/package.json'));
 
 test('the build glob bounds advisory pattern amplification', () => {
   const { Minimatch } = matcher('minimatch');
-  const pattern = Array(8).fill('**/../a/b').join('/');
-  const result = new Minimatch(pattern, { optimizationLevel: 2, braceExpandMax: 16 });
-  assert.equal(result.set.length, 16);
+  const limits = { optimizationLevel: 2, braceExpandMax: 16 };
+  const repeated = count => Array(count).fill('**/../a/b').join('/');
+  assert.equal(new Minimatch(repeated(4), limits).set.length, 16);
+  assert.throws(() => new Minimatch(repeated(8), limits), RangeError);
   const ordinary = new Minimatch('**/../a/b/**/../c/d', { optimizationLevel: 2 });
   assert.equal(ordinary.match('../a/b/../c/d'), true);
   assert.equal(ordinary.match('x/a/b/y/c/d'), true);
   assert.equal(ordinary.match('x/a/b/y/c/e'), false);
-  assert.equal(matcher('minimatch/package.json').version, '11.0.1');
+  assert.equal(matcher('minimatch/package.json').version, '11.0.15');
   const fixed = createRequire(matcher.resolve('minimatch/package.json'));
-  assert.equal(fixed('@isaacs/nonrecursive-glob-match/package.json').version, '1.0.1');
+  assert.equal(fixed('@isaacs/nonrecursive-glob-match/package.json').version, '1.1.4');
 });
 
 test('the actual build glob preserves file, brace, dot and ignore selection', async () => {

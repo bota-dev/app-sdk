@@ -123,8 +123,8 @@
   "overrides": {
     "glob@13.0.6": {
       "minimatch": {
-        ".": "11.0.1",
-        "@isaacs/nonrecursive-glob-match": "1.0.1"
+        ".": "11.0.15",
+        "@isaacs/nonrecursive-glob-match": "1.1.4"
       }
     }
   }

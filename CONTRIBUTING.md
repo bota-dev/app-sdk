@@ -134,7 +134,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The React Native development build scopes minimatch 11.0.1 and its helper 1.0.1
+The React Native development build scopes minimatch 11.0.15 and its helper 1.1.4
 to the existing Bob 0.43.0 → glob 13.0.6 dependency chain for
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
 Keep the override scoped to that exact glob parent, whose sole owner is Bob.
