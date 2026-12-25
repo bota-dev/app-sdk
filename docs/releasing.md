@@ -1206,8 +1206,9 @@ The single tag-triggered release workflow then:
    CocoaPods consumer keeps the original `bota_app_sdk-VERSION.tar.gz` filename
    when copying the archive into its temporary directory. The candidate check
    verifies that name, the archive checksum and every package file before the
-   consumer extracts the same copy. This step skips rebuilding the package,
-   native libraries and local Flutter examples.
+   consumer extracts the same copy. The Specs regression tests exercise this
+   path with the real archive verifier. Run `npm ci --include=dev --ignore-scripts`
+   at the repository root before those tests to install the pinned `tar` package.
 7. Publishes Flutter in the same dependency graph, respecting workflow
    cancellation through `!cancelled()`. On every attempt,
    `tools/flutter/prepare-publication.mjs` first verifies the candidate and any
