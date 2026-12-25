@@ -877,7 +877,14 @@ jobs:
       - name: Build and link-test standalone static iOS SDK
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-        run: bash tools/apple/build-static-ios-sdk.sh
+        run: |
+          bash tools/apple/build-static-ios-sdk.sh
+          (
+            cd target/apple-static-ios
+            shasum -a 256 -c BotaAppSDK.xcframework.zip.sha256
+          )
+          # Promote the link-tested bytes with the tag-bound Apple inventory.
+          cp target/apple-static-ios/BotaAppSDK.xcframework.zip{,.sha256} target/apple-release/
 
       - name: Preserve verified static iOS SDK candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

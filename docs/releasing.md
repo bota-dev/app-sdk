@@ -1324,3 +1324,18 @@ React Native beta.11 includes an optional native encrypted-v2 backend adapter
 for a customer-authenticated proxy. Hosts still provide fresh app credentials,
 exact identity and lifecycle wiring; this is not the separate Bota API SDK.
 Other facades and custom providers retain host-managed backend integration.
+
+## Standalone static iOS binary
+
+Each new protected SDK release attaches `BotaAppSDK.xcframework.zip` and its
+SHA-256 sidecar. These are the exact files produced by the clean-consumer
+link test on the tag's main CI run and covered by its candidate inventory.
+Publication does not rebuild them or change the CocoaPods and SwiftPM products.
+Retries compare existing assets without replacing them; older recovery inputs
+without the binary pair remain supported.
+
+For manual integration, verify the SHA-256, extract the ZIP, and add only
+`BotaAppSDK.xcframework` to Xcode with **Do Not Embed**. Keep
+`import BotaAppSDK`. Do not also link the Rust core or the source SDK.
+The deployment target is iOS 15.0; the supported architectures are arm64 on
+device and arm64/x86_64 on Simulator. Public `.swiftinterface` files are included.
