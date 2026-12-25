@@ -33,6 +33,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
+      - name: Install locked Node.js dependencies for Specs tests
+        run: npm ci --include=dev --ignore-scripts
       - name: Validate version and run source admission checks
         run: |
           node --input-type=module -e 'import {ownedSpecPath} from "./tools/release/owned-cocoapods.mjs"; console.log(ownedSpecPath(process.env.SDK_VERSION));'
