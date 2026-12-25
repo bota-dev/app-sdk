@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sdkVersion": "2.0.0-beta.26",
+  "sdkVersion": "2.0.0-beta.27",
   "firmwareLogArchive": {
     "version": 1,
     "status": "optional_external_firmware",
