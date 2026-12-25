@@ -736,10 +736,10 @@ jobs:
           test "$(ruby -e 'print RUBY_VERSION')" = "$BOTA_EXPECTED_RUBY_VERSION"
           test "$(xcodebuild -version | sed -n '1s/^Xcode //p')" = "$BOTA_EXPECTED_XCODE_VERSION"
           test "$(xcodebuild -version | sed -n '2s/^Build version //p')" = "$BOTA_EXPECTED_XCODE_BUILD"
-          gem install --no-document bundler -v 2.6.9
-          bundle _2.6.9_ config set path "$RUNNER_TEMP/bota-rn-apple-bundle"
-          bundle _2.6.9_ install
-          bundle _2.6.9_ exec ruby -e 'require "cocoapods"; require "xcodeproj"; abort unless Pod::VERSION == "1.16.2" && Xcodeproj::VERSION == "1.27.0"'
+          gem install --no-document bundler -v 4.1.2
+          bundle _4.1.2_ config set path "$RUNNER_TEMP/bota-rn-apple-bundle"
+          bundle _4.1.2_ install
+          bundle _4.1.2_ exec ruby -e 'require "cocoapods"; require "xcodeproj"; abort unless Pod::VERSION == "1.16.2" && Xcodeproj::VERSION == "1.27.0"'
 
       - name: Test Apple lifecycle coordinator
         working-directory: frameworks/react-native
@@ -750,11 +750,11 @@ jobs:
 
       - name: Test React Native Apple SPM compatibility
         working-directory: frameworks/react-native
-        run: bundle _2.6.9_ exec npm run test:apple:spm-workaround
+        run: bundle _4.1.2_ exec npm run test:apple:spm-workaround
 
       - name: Build linked iOS consumer
         working-directory: frameworks/react-native
-        run: bundle _2.6.9_ exec npm run test:apple:integration
+        run: bundle _4.1.2_ exec npm run test:apple:integration
 
       - name: Build React Native iOS speech companion with bundled JavaScript
         env:
