@@ -74,7 +74,8 @@ Its known test private key must never be used in a device or deployment.
 Service B07A000A-0000-1000-8000-00805F9B34FB, write-with-response characteristic
 B07A000A-0001-1000-8000-00805F9B34FB. Existing handles are unchanged. Each write
 is `[index:u8, total:u8, bytes...]`, index zero-based, at most 64 fragments and
-768 reassembled bytes. SDK chunk capacity remains MTU−7. Minimum MTU is 23.
+768 reassembled bytes. The SDK sends at most min(MTU−7, 178) data bytes per
+fragment to accommodate small credential attributes. Minimum MTU is 23.
 Fragments are ordered; only an immediately repeated identical fragment is
 idempotent. A new index0 starts a new assembly. Incomplete assemblies expire
 on the next received fragment after 30 seconds and are cleared on disconnect.
