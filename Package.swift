@@ -16,8 +16,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "BotaDeviceSDKC",
-            url: "https://github.com/bota-dev/app-sdk/releases/download/v2.0.0-beta.27/BotaDeviceSDKCore.xcframework.zip",
-            checksum: "072a190224bba878d4992994f396f2592cb6015c4648ecc539c46f1f5cd77863"
+            url: "https://github.com/bota-dev/app-sdk/releases/download/v2.0.0-beta.28/BotaDeviceSDKCore.xcframework.zip",
+            checksum: "1396c427bf5bf32da833ea067cb7393e52e70f60b1507d4150561cf01f682152"
         ),
         .target(
             name: "BotaAppSDK",
