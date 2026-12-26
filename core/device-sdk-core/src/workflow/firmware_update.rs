@@ -10,21 +10,24 @@ use crate::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol::{
         CHAR_FIRMWARE_REVISION, CHAR_RECORDING_TRANSFER, CHAR_SERIAL_NUMBER, CHAR_TRANSFER_CONTROL,
-        CHAR_TRANSFER_STATUS, FIRMWARE_ACK, FIRMWARE_CHUNK_SIZE, FIRMWARE_UPLOAD_START,
-        FIRMWARE_UPLOAD_VERIFY, SERVICE_BOTA_STORAGE, SERVICE_DEVICE_INFO,
+        CHAR_TRANSFER_STATUS, FIRMWARE_ACK, FIRMWARE_ACK_WINDOW, FIRMWARE_CHUNK_SIZE,
+        FIRMWARE_UPLOAD_START, FIRMWARE_UPLOAD_VERIFY, FIRMWARE_WINDOW_NACK, SERVICE_BOTA_STORAGE,
+        SERVICE_DEVICE_INFO,
     },
     model::{
         DeviceSerialNumber, FirmwareImage, FirmwareUpdatePhase, FirmwareUpdateProgress,
         ReconnectHint,
     },
     protocol::{
-        encode_firmware_data, encode_firmware_upload_start, encode_firmware_upload_verify,
-        parse_ota_status,
+        FirmwareWindowOffer, FirmwareWindowReply, encode_firmware_data,
+        encode_firmware_upload_start, encode_firmware_upload_verify, encode_window_data,
+        firmware_window_end, firmware_window_offer, firmware_window_reply, parse_ota_status,
     },
     workflow::{ConnectionWorkflow, WorkflowContext, WorkflowReducer},
 };
 
-const ACK_WINDOW: u16 = 8;
+const ACK_WINDOW: u16 = FIRMWARE_ACK_WINDOW as u16;
+const MAX_WINDOW_RETRIES: u8 = 3;
 const ACK_TIMEOUT_ID: u64 = 101;
 const ACK_TIMEOUT_MS: u64 = 5_000;
 const VERSION_POLL_ID: u64 = 102;
@@ -45,6 +48,8 @@ enum Phase {
     AwaitingReady,
     ReadingChunk,
     WritingChunk,
+    WritingWindowEnd,
+    RepairingWindow,
     WaitingAck,
     Verifying,
     AwaitingVerify,
@@ -55,6 +60,46 @@ enum Phase {
     CheckingSerial,
     Completed,
     Failed,
+}
+
+// One window of encoded frames is retained until peer commit. Retransmission
+// never reopens the blob, re-hashes a byte, or advances the progress counter.
+struct TransferWindow {
+    offer: FirmwareWindowOffer,
+    limit: u8,
+    base: u16,
+    frames: Vec<Vec<u8>>,
+    missing: u32,
+    retries: u8,
+    early_reply: Option<FirmwareWindowReply>,
+}
+
+impl TransferWindow {
+    fn new(offer: FirmwareWindowOffer) -> Self {
+        Self {
+            limit: offer.max_window.min(16),
+            offer,
+            base: 0,
+            frames: Vec::with_capacity(usize::from(offer.max_window)),
+            missing: 0,
+            retries: 0,
+            early_reply: None,
+        }
+    }
+
+    fn committed(&mut self, next_max: u8, next_sequence: u16) {
+        self.limit = if self.retries == 0 {
+            self.limit * 2
+        } else {
+            (self.limit / 2).max(8)
+        }
+        .min(next_max);
+        self.frames.clear();
+        self.base = next_sequence;
+        self.retries = 0;
+        self.missing = 0;
+        self.early_reply = None;
+    }
 }
 
 pub(crate) struct FirmwareUpdateWorkflow {
@@ -68,6 +113,7 @@ pub(crate) struct FirmwareUpdateWorkflow {
     next_sequence: u16,
     pending_chunk_units: u64,
     latest_ack: Option<u16>,
+    window: Option<TransferWindow>,
     waiting_ack: Option<u16>,
     ready_result: Option<u8>,
     pending_verify_write: Option<RequestId>,
@@ -107,6 +153,7 @@ impl FirmwareUpdateWorkflow {
             next_sequence: 0,
             pending_chunk_units: 0,
             latest_ack: None,
+            window: None,
             waiting_ack: None,
             ready_result: None,
             pending_verify_write: None,
@@ -211,6 +258,7 @@ impl FirmwareUpdateWorkflow {
     fn write_start(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
         self.phase = Phase::Starting;
         self.ready_result = None;
+        self.window = None;
         let request = context.request(Effect::Ble(BleEffect::Write {
             service_uuid: SERVICE_BOTA_STORAGE.into(),
             characteristic_uuid: CHAR_TRANSFER_CONTROL.into(),
@@ -223,6 +271,15 @@ impl FirmwareUpdateWorkflow {
     }
 
     fn begin_transfer(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
+        if let Some(w) = &self.window
+            && self.image.size_bytes.div_ceil(u32::from(w.offer.payload)) > u32::from(u16::MAX)
+        {
+            return self.fail(
+                DeviceSdkError::new(ErrorCode::InvalidInput, Operation::UpdateFirmware, false)
+                    .with_detail("firmware exceeds the negotiated sequence space"),
+                context,
+            );
+        }
         // Firmware recreates update.ufw on every UPLOAD_START.
         self.offset = 0;
         self.next_sequence = 0;
@@ -240,7 +297,7 @@ impl FirmwareUpdateWorkflow {
         }
         self.phase = Phase::ReadingChunk;
         let remaining = u64::from(self.image.size_bytes).saturating_sub(self.offset);
-        let max_length = remaining.min(FIRMWARE_CHUNK_SIZE as u64) as u16;
+        let max_length = remaining.min(self.payload_limit()) as u16;
         let request = context.request(Effect::FirmwareBlob(FirmwareBlobEffect::ReadChunk {
             download_id: self.download_id,
             offset: self.offset,
@@ -250,6 +307,12 @@ impl FirmwareUpdateWorkflow {
         vec![request]
     }
 
+    fn payload_limit(&self) -> u64 {
+        self.window
+            .as_ref()
+            .map_or(FIRMWARE_CHUNK_SIZE as u64, |w| u64::from(w.offer.payload))
+    }
+
     fn write_chunk(
         &mut self,
         bytes: Vec<u8>,
@@ -257,14 +320,89 @@ impl FirmwareUpdateWorkflow {
     ) -> Result<Vec<EffectRequest>, DeviceSdkError> {
         self.phase = Phase::WritingChunk;
         self.pending_chunk_units = bytes.len() as u64;
+        let payload = if let Some(w) = &mut self.window {
+            let packet = encode_window_data(self.next_sequence, &bytes)?;
+            w.frames.push(packet.clone());
+            packet
+        } else {
+            encode_firmware_data(self.next_sequence, &bytes)?
+        };
+        Ok(self.write_transfer(payload, context))
+    }
+
+    fn write_transfer(
+        &mut self,
+        payload: Vec<u8>,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
         let request = context.request(Effect::Ble(BleEffect::Write {
             service_uuid: SERVICE_BOTA_STORAGE.into(),
             characteristic_uuid: CHAR_RECORDING_TRANSFER.into(),
-            payload: encode_firmware_data(self.next_sequence, &bytes)?,
+            payload,
             with_response: false,
         }));
         self.write_request_id = Some(request.request_id);
-        Ok(vec![request])
+        vec![request]
+    }
+
+    fn repair_or_end(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
+        let w = self.window.as_mut().expect("negotiated window");
+        let packet = if w.missing != 0 {
+            self.phase = Phase::RepairingWindow;
+            let index = w.missing.trailing_zeros() as usize;
+            w.missing &= w.missing - 1;
+            w.frames[index].clone()
+        } else {
+            self.phase = Phase::WritingWindowEnd;
+            firmware_window_end(w.base, w.frames.len() as u8)
+        };
+        self.write_transfer(packet, context)
+    }
+
+    fn window_result(
+        &mut self,
+        reply: Option<FirmwareWindowReply>,
+        context: &mut WorkflowContext<'_>,
+    ) -> Vec<EffectRequest> {
+        let mut effects = self.cancel_timer(context);
+        self.waiting_ack = None;
+        let w = self.window.as_mut().expect("negotiated window");
+        if let Some(FirmwareWindowReply::Committed(next_max)) = reply {
+            w.committed(next_max, self.next_sequence);
+            effects.push(self.checkpoint(CheckpointPhase::Transferring, context));
+            effects.push(self.progress(
+                FirmwareUpdatePhase::Transferring,
+                self.offset,
+                self.image.size_bytes.into(),
+                context,
+            ));
+            effects.extend(self.read_next_or_verify(context));
+        } else if w.retries == MAX_WINDOW_RETRIES {
+            effects.extend(
+                self.fail(
+                    DeviceSdkError::new(
+                        if reply.is_some() {
+                            ErrorCode::ProtocolRejected
+                        } else {
+                            ErrorCode::Timeout
+                        },
+                        Operation::UpdateFirmware,
+                        true,
+                    )
+                    .with_detail("firmware window retry limit reached"),
+                    context,
+                ),
+            );
+        } else {
+            w.retries += 1;
+            // On timeout the ACK itself may have been lost. Probe with END
+            // alone and let the receiver name the frames that need repair.
+            if let Some(FirmwareWindowReply::Missing(bits)) = reply {
+                w.missing = bits;
+            }
+            effects.extend(self.repair_or_end(context));
+        }
+        effects
     }
 
     fn wait_for_ack(
@@ -487,6 +625,21 @@ impl FirmwareUpdateWorkflow {
         value: &[u8],
         context: &mut WorkflowContext<'_>,
     ) -> Result<Vec<EffectRequest>, DeviceSdkError> {
+        if let Some(w) = &mut self.window
+            && matches!(value.first(), Some(&FIRMWARE_ACK | &FIRMWARE_WINDOW_NACK))
+        {
+            let Some(reply) =
+                firmware_window_reply(value, w.base, w.frames.len() as u8, w.offer.max_window)
+            else {
+                return Ok(Vec::new());
+            };
+            if self.phase == Phase::WritingWindowEnd {
+                w.early_reply.get_or_insert(reply);
+            } else if self.phase == Phase::WaitingAck {
+                return Ok(self.window_result(Some(reply), context));
+            }
+            return Ok(Vec::new());
+        }
         let status = parse_ota_status(value)?;
         match status.command {
             FIRMWARE_UPLOAD_START => {
@@ -503,11 +656,15 @@ impl FirmwareUpdateWorkflow {
                     ));
                 }
                 match self.phase {
-                    Phase::Starting => {
+                    Phase::Starting if self.ready_result.is_none() => {
+                        self.window = firmware_window_offer(value).map(TransferWindow::new);
                         self.ready_result = Some(status.result);
                         Ok(Vec::new())
                     }
-                    Phase::AwaitingReady => Ok(self.begin_transfer(context)),
+                    Phase::AwaitingReady => {
+                        self.window = firmware_window_offer(value).map(TransferWindow::new);
+                        Ok(self.begin_transfer(context))
+                    }
                     _ => Ok(Vec::new()),
                 }
             }
@@ -515,7 +672,9 @@ impl FirmwareUpdateWorkflow {
                 let Some(sequence) = status.sequence else {
                     return Ok(Vec::new());
                 };
-                self.latest_ack = Some(sequence);
+                if self.phase == Phase::WritingChunk && sequence == self.next_sequence {
+                    self.latest_ack = Some(sequence);
+                }
                 if self.phase == Phase::WaitingAck && self.waiting_ack == Some(sequence) {
                     self.waiting_ack = None;
                     let mut effects = self.cancel_timer(context);
@@ -909,6 +1068,8 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                 if bytes.is_empty()
                     || bytes.len() > FIRMWARE_CHUNK_SIZE
                     || bytes.len() as u64 > remaining
+                    || (self.window.is_some()
+                        && bytes.len() as u64 != remaining.min(self.payload_limit()))
                 {
                     return Ok(self.fail(
                         DeviceSdkError::new(
@@ -930,17 +1091,27 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                 self.next_sequence = self.next_sequence.wrapping_add(1);
                 self.offset = self.offset.saturating_add(self.pending_chunk_units);
                 self.pending_chunk_units = 0;
-                let mut effects = vec![
-                    self.checkpoint(CheckpointPhase::Transferring, context),
-                    self.progress(
-                        FirmwareUpdatePhase::Transferring,
-                        self.offset,
-                        u64::from(self.image.size_bytes),
-                        context,
-                    ),
-                ];
-                if self.next_sequence.is_multiple_of(ACK_WINDOW) {
-                    if self.latest_ack == Some(sent_sequence) {
+                let last_packet = self.offset == u64::from(self.image.size_bytes);
+                if let Some(w) = &self.window {
+                    return Ok(if last_packet || w.frames.len() == usize::from(w.limit) {
+                        self.repair_or_end(context)
+                    } else {
+                        self.read_next_or_verify(context)
+                    });
+                }
+                let boundary = self.next_sequence.is_multiple_of(ACK_WINDOW);
+                let mut effects = Vec::new();
+                if boundary || last_packet {
+                    effects.push(self.checkpoint(CheckpointPhase::Transferring, context));
+                }
+                effects.push(self.progress(
+                    FirmwareUpdatePhase::Transferring,
+                    self.offset,
+                    u64::from(self.image.size_bytes),
+                    context,
+                ));
+                if boundary {
+                    if self.latest_ack.take() == Some(sent_sequence) {
                         effects.extend(self.read_next_or_verify(context));
                     } else {
                         effects.extend(self.wait_for_ack(sent_sequence, context));
@@ -950,16 +1121,40 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                 }
                 Ok(effects)
             }
+            (Phase::RepairingWindow, HostEventKind::Ble(BleEvent::WriteCompleted))
+                if Some(request_id) == self.write_request_id =>
+            {
+                self.write_request_id = None;
+                Ok(self.repair_or_end(context))
+            }
+            (Phase::WritingWindowEnd, HostEventKind::Ble(BleEvent::WriteCompleted))
+                if Some(request_id) == self.write_request_id =>
+            {
+                self.write_request_id = None;
+                if let Some(reply) = self.window.as_mut().and_then(|w| w.early_reply.take()) {
+                    Ok(self.window_result(Some(reply), context))
+                } else {
+                    Ok(self.wait_for_ack(self.next_sequence - 1, context))
+                }
+            }
             (
-                Phase::WaitingAck,
+                _,
                 HostEventKind::TimerFired {
                     timer_id: ACK_TIMEOUT_ID,
                 },
-            ) if Some(request_id) == self.timer_request_id => Ok(self.fail(
-                DeviceSdkError::new(ErrorCode::Timeout, Operation::UpdateFirmware, true)
-                    .with_detail("firmware flow-control acknowledgement timed out"),
-                context,
-            )),
+            ) => {
+                if self.phase != Phase::WaitingAck || Some(request_id) != self.timer_request_id {
+                    return Ok(Vec::new());
+                }
+                if self.window.is_some() {
+                    return Ok(self.window_result(None, context));
+                }
+                Ok(self.fail(
+                    DeviceSdkError::new(ErrorCode::Timeout, Operation::UpdateFirmware, true)
+                        .with_detail("firmware flow-control acknowledgement timed out"),
+                    context,
+                ))
+            }
             (Phase::Verifying, HostEventKind::Ble(BleEvent::WriteCompleted))
                 if Some(request_id) == self.write_request_id =>
             {

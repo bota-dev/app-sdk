@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Negotiate BLE firmware upload windows with compatible devices and retry missing packets from the current window. Devices that return a legacy READY keep the existing eight-packet acknowledgement cadence.
+
 ## 2.0.0-beta.27 (candidate)
 
 - On compatible devices, React Native can take over a SoftAP download over HTTPS and defer delivery until internet access returns. Preserve verified progress when switching from Wi-Fi to BLE and check receipts for marked recordings.

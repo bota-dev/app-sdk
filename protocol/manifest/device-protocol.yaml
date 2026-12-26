@@ -402,6 +402,11 @@ constantGroups:
     FIRMWARE_UPLOAD_VERIFY: 9
     FIRMWARE_DATA: 32
     FIRMWARE_ACK: 16
+    FIRMWARE_WINDOW_MAGIC: 87
+    FIRMWARE_WINDOW_VERSION: 2
+    FIRMWARE_WINDOW_DATA: 33
+    FIRMWARE_WINDOW_END: 34
+    FIRMWARE_WINDOW_NACK: 17
   ble_errors:
     BLE_ERROR_SUCCESS: 0
     BLE_ERROR_INVALID_COMMAND: 1
@@ -1060,6 +1065,37 @@ layouts:
       - { name: command, offset: 0, width: 1, encoding: enum_u8 }
       - { name: sequence, offset: 1, width: 2, encoding: u16_le }
       - { name: payload, offset: 3, width: 0, encoding: bytes_tail }
+  FIRMWARE_WINDOW_READY:
+    minimumLength: 7
+    fixedLength: 7
+    fields:
+      - { name: command, offset: 0, width: 1, encoding: enum_u8 }
+      - { name: result, offset: 1, width: 1, encoding: enum_u8 }
+      - { name: magic, offset: 2, width: 1, encoding: u8 }
+      - { name: version, offset: 3, width: 1, encoding: u8 }
+      - { name: max_window, offset: 4, width: 1, encoding: u8 }
+      - { name: payload, offset: 5, width: 2, encoding: u16_le }
+  FIRMWARE_WINDOW_END_PACKET:
+    minimumLength: 4
+    fixedLength: 4
+    fields:
+      - { name: command, offset: 0, width: 1, encoding: enum_u8 }
+      - { name: base_sequence, offset: 1, width: 2, encoding: u16_le }
+      - { name: count, offset: 3, width: 1, encoding: u8 }
+  FIRMWARE_WINDOW_RESPONSE:
+    minimumLength: 4
+    fixedLength: 4
+    fields:
+      - { name: command, offset: 0, width: 1, encoding: enum_u8 }
+      - { name: sequence, offset: 1, width: 2, encoding: u16_le }
+      - { name: next_max, offset: 3, width: 1, encoding: u8 }
+  FIRMWARE_WINDOW_MISSING:
+    minimumLength: 7
+    fixedLength: 7
+    fields:
+      - { name: command, offset: 0, width: 1, encoding: enum_u8 }
+      - { name: base_sequence, offset: 1, width: 2, encoding: u16_le }
+      - { name: bitmap, offset: 3, width: 4, encoding: u32_le }
   FIRMWARE_UPLOAD_VERIFY:
     minimumLength: 5
     fixedLength: 5

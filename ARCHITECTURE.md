@@ -1413,6 +1413,12 @@ journal mutation, or OTA GATT. Cleanup-only recovery remains local and BLE-free.
 A compatible verified blob can be reused after reload, while an
 incomplete blob restarts from byte zero with a freshly resolved request.
 
+The [candidate window protocol](FIRMWARE_PROTOCOL.md#windowed-ble-firmware-upload-unreleased)
+keeps one outstanding window in the Rust firmware reducer. Reply parsing
+is scoped to the current END submission and base sequence. In legacy mode the
+candidate checkpoints at eight-packet boundaries and the tail. Negotiated transfers
+checkpoint receiver commits. Neither checkpoint permits partial BLE resume.
+
 Rust owns OTA transfer, device status handling, verification, reboot, reconnect,
 and public workflow errors. After successful image verification, loss of the
 transfer-status stream enters reboot recovery instead of failing immediately.
