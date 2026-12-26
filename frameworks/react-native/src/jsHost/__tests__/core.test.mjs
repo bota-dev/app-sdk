@@ -52,7 +52,6 @@ test('generated provisioning relays an opaque envelope only through the credenti
     } } });
     const subscribe = ble(effects, 'Subscribe');
     effects = complete(subscribe, { Ble: { Subscribed: { characteristic_uuid: subscribe.effect.Ble.Subscribe.characteristic_uuid } } });
-    effects = complete(ble(effects, 'Write'), { Ble: 'WriteCompleted' });
     const received = [];
     for (let index = 0; index < 15; index++) {
       const request = ble(effects, 'Write');
