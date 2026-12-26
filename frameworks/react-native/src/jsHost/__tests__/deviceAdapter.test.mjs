@@ -1339,6 +1339,9 @@ function otaFixture(options = {}) {
   };
   f.ports.ble.write = async (address, bytes) => {
     f.calls.push(['write', address, [...bytes]]);
+    if (options.onStorageWrite && address.serviceUuid === f.metadata.SERVICE_BOTA_STORAGE) {
+      return options.onStorageWrite(address.characteristicUuid, [...bytes], status => notifyStatus(Uint8Array.from(status)));
+    }
     if (address.serviceUuid !== f.metadata.SERVICE_BOTA_STORAGE
       || address.characteristicUuid !== f.metadata.CHAR_TRANSFER_CONTROL) return;
     if (bytes[0] === start) {
@@ -1366,6 +1369,34 @@ function otaFixture(options = {}) {
 const firmwareDataWrites = f => f.calls.filter(call => Array.isArray(call) && call[0] === 'write'
   && call[1].serviceUuid === f.metadata.SERVICE_BOTA_STORAGE
   && call[1].characteristicUuid === f.metadata.CHAR_RECORDING_TRANSFER && call[2][0] === f.data);
+
+test('generated OTA repairs a missing tail packet from memory before VERIFY', { timeout: 15000 }, async t => {
+  const frames = [];
+  let ends = 0;
+  const f = otaFixture({
+    onStorageWrite(characteristic, bytes, notify) {
+      frames.push(bytes);
+      if (characteristic === f.metadata.CHAR_TRANSFER_CONTROL) {
+        if (bytes[0] === 8) notify([8, 0, 0x57, 2, 16, 2, 0]);
+        else if (bytes[0] === 9) notify([9, 0]);
+      } else if (characteristic === f.metadata.CHAR_RECORDING_TRANSFER && bytes[0] === 0x22) {
+        notify(++ends === 1 ? [0x11, 0, 0, 2, 0, 0, 0] : [0x10, 1, 0, 8]);
+      }
+    },
+  });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  const reads = [], read = f.ports.files.read;
+  f.ports.files.read = async (...args) => { reads.push(args.slice(1, 3)); return read(...args); };
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  await f.adapter.updateFirmware(device, { ...f.image, sha256: releaseHash });
+  assert.deepEqual(reads, [['0', 2], ['2', 1]]);
+  assert.deepEqual(frames, [
+    [8, 3, 0, 0, 0], [0x21, 0, 0, 1, 2], [0x21, 1, 0, 3], [0x22, 0, 0, 2],
+    [0x21, 1, 0, 3], [0x22, 0, 0, 2], f.core.codec('encodeFirmwareVerify', { crc32: crc32(releaseBytes) }),
+  ]);
+  assert.ok(await f.adapter.nextClientPresence('rebooted'));
+});
 
 for (const [description, content] of [
   ['empty', Uint8Array.of()], ['truncated', Uint8Array.of(1, 2)], ['modified', Uint8Array.of(1, 2, 4)],

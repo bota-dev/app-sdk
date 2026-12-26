@@ -139,6 +139,14 @@ fn start_device_transfer(
     engine: &mut WorkflowEngine,
     subscribing: &[EffectRequest],
 ) -> (RequestId, Vec<EffectRequest>) {
+    start_device_transfer_with_ready(engine, subscribing, vec![FIRMWARE_UPLOAD_START, 0])
+}
+
+fn start_device_transfer_with_ready(
+    engine: &mut WorkflowEngine,
+    subscribing: &[EffectRequest],
+    ready: Vec<u8>,
+) -> (RequestId, Vec<EffectRequest>) {
     let subscription_request = request_id(subscribing, |effect| {
         matches!(
             effect,
@@ -173,7 +181,7 @@ fn start_device_transfer(
             subscription_request,
             HostEventKind::Ble(BleEvent::Notification {
                 characteristic_uuid: CHAR_TRANSFER_STATUS.into(),
-                value: vec![FIRMWARE_UPLOAD_START, 0],
+                value: ready,
             }),
         ))
         .unwrap();
@@ -685,6 +693,310 @@ fn early_window_ack_is_cached_and_ack_timeout_is_retryable() {
         WorkflowStatus::Failed { error }
             if error.code == ErrorCode::Timeout && error.retryable
     ));
+}
+
+mod windowed {
+    use super::*;
+
+    // Drive real host callbacks. The small negotiated payload keeps the expected
+    // wire frames readable, while each sequence carries distinct firmware bytes.
+    const PAYLOAD: u8 = 4;
+
+    struct Session {
+        engine: WorkflowEngine,
+        subscription: RequestId,
+        effects: Vec<EffectRequest>,
+        size: u32,
+    }
+
+    impl Session {
+        fn new(size: u32, max_window: u8) -> Self {
+            let mut engine = WorkflowEngine::default();
+            let (_, subscribing) = complete_download(&mut engine, size);
+            let (subscription, effects) = start_device_transfer_with_ready(
+                &mut engine,
+                &subscribing,
+                vec![0x08, 0, 0x57, 2, max_window, PAYLOAD, 0],
+            );
+            Self {
+                engine,
+                subscription,
+                effects,
+                size,
+            }
+        }
+
+        fn status(&mut self, bytes: &[u8]) -> Vec<EffectRequest> {
+            self.engine
+                .dispatch(host(
+                    self.subscription,
+                    HostEventKind::Ble(BleEvent::Notification {
+                        characteristic_uuid: CHAR_TRANSFER_STATUS.into(),
+                        value: bytes.to_vec(),
+                    }),
+                ))
+                .unwrap()
+        }
+
+        fn complete_write(&mut self, expected: &[u8]) {
+            let write = request_id(&self.effects, |effect| {
+                matches!(
+                    effect,
+                    Effect::Ble(BleEffect::Write {
+                        characteristic_uuid, payload, with_response: false, ..
+                    }) if characteristic_uuid == CHAR_RECORDING_TRANSFER && payload == expected
+                )
+            });
+            self.effects = self
+                .engine
+                .dispatch(host(write, HostEventKind::Ble(BleEvent::WriteCompleted)))
+                .unwrap();
+            if expected[0] == 0x21 {
+                assert!(!self.effects.iter().any(|request| matches!(
+                    request.effect,
+                    Effect::Persistence(PersistenceEffect::SaveCheckpoint { .. })
+                )));
+            }
+        }
+
+        fn data(&mut self, base: u16, count: u16) {
+            for seq in base..base + count {
+                let offset = u64::from(seq) * u64::from(PAYLOAD);
+                let len = (u64::from(self.size) - offset).min(u64::from(PAYLOAD)) as u16;
+                let read = request_id(&self.effects, |effect| {
+                    *effect
+                        == Effect::FirmwareBlob(FirmwareBlobEffect::ReadChunk {
+                            download_id: DOWNLOAD_ID,
+                            offset,
+                            max_length: len,
+                        })
+                });
+                let [lo, hi] = seq.to_le_bytes();
+                let bytes = vec![lo; usize::from(len)];
+                self.effects = self
+                    .engine
+                    .dispatch(host(
+                        read,
+                        HostEventKind::FirmwareChunkRead {
+                            download_id: DOWNLOAD_ID,
+                            offset,
+                            bytes: bytes.clone(),
+                        },
+                    ))
+                    .unwrap();
+                let mut frame = vec![0x21, lo, hi];
+                frame.extend(bytes);
+                self.complete_write(&frame);
+            }
+        }
+
+        fn timer(&self) -> RequestId {
+            request_id(&self.effects, |effect| {
+                matches!(
+                    effect,
+                    Effect::Timer(TimerEffect::Schedule {
+                        timer_id: 101,
+                        delay_ms: 5_000
+                    })
+                )
+            })
+        }
+
+        fn timeout(&mut self) {
+            let event = host(self.timer(), HostEventKind::TimerFired { timer_id: 101 });
+            self.effects = self.engine.dispatch(event).unwrap();
+        }
+
+        fn assert_commit(&self, seq: u16, bytes: u64) {
+            assert!(self.effects.iter().any(|request| matches!(
+                &request.effect,
+                Effect::Persistence(PersistenceEffect::SaveCheckpoint { checkpoint })
+                    if checkpoint.completed_units == bytes && checkpoint.last_sequence == Some(seq)
+            )));
+        }
+
+        fn assert_verify(&self) {
+            assert!(self.effects.iter().any(|request| matches!(
+                &request.effect,
+                Effect::Ble(BleEffect::Write {
+                    characteristic_uuid, payload, with_response: true, ..
+                }) if characteristic_uuid == CHAR_TRANSFER_CONTROL
+                    && payload == &[0x09, 0xef, 0xcd, 0xab, 0x89]
+            )));
+        }
+    }
+
+    #[test]
+    fn ready_selects_the_negotiated_payload_size() {
+        let mut engine = WorkflowEngine::default();
+        let (_, subscribing) = complete_download(&mut engine, 1_000);
+        let (_, first_read) = start_device_transfer_with_ready(
+            &mut engine,
+            &subscribing,
+            vec![0x08, 0, 0x57, 2, 16, 179, 0],
+        );
+        assert!(first_read.iter().any(|request| matches!(
+            request.effect,
+            Effect::FirmwareBlob(FirmwareBlobEffect::ReadChunk {
+                offset: 0,
+                max_length: 179,
+                ..
+            })
+        )));
+    }
+
+    #[test]
+    fn invalid_or_unknown_ready_extensions_use_legacy_data() {
+        for ready in [
+            vec![0x08, 0, 0x57, 2, 16, 179],
+            vec![0x08, 0, 0x57, 2, 16, 179, 0, 0],
+            vec![0x08, 0, 0x56, 2, 16, 179, 0],
+            vec![0x08, 0, 0x57, 3, 16, 179, 0],
+            vec![0x08, 0, 0x57, 2, 12, 179, 0],
+            vec![0x08, 0, 0x57, 2, 16, 0, 0],
+            vec![0x08, 0, 0x57, 2, 16, 0xf5, 1],
+        ] {
+            let mut engine = WorkflowEngine::default();
+            let (_, subscribing) = complete_download(&mut engine, 500);
+            let (_, read) = start_device_transfer_with_ready(&mut engine, &subscribing, ready);
+            write_chunk(&mut engine, &read, 0, 0, vec![1; 500]);
+        }
+    }
+
+    #[test]
+    fn an_unrepresentable_transfer_fails_before_reading_or_writing_data() {
+        let limit = u32::from(u16::MAX) * u32::from(PAYLOAD);
+        let s = Session::new(limit + 1, 16);
+        assert!(matches!(s.engine.status(), WorkflowStatus::Failed { error }
+            if error.code == ErrorCode::InvalidInput));
+        assert!(!s.effects.iter().any(|request| matches!(
+            request.effect,
+            Effect::FirmwareBlob(_) | Effect::Ble(BleEffect::Write { .. })
+        )));
+        Session::new(limit, 16).data(0, 1);
+    }
+
+    #[test]
+    fn sequence_high_byte_is_preserved_across_windows_and_repairs() {
+        let mut s = Session::new(1025, 16);
+        for base in (0_u8..=240).step_by(16) {
+            s.data(u16::from(base), 16);
+            s.complete_write(&[0x22, base, 0, 16]);
+            s.effects = s.status(&[0x10, base + 15, 0, 16]);
+        }
+        s.data(256, 1);
+        s.complete_write(&[0x22, 0, 1, 1]);
+        assert!(s.status(&[0x10, 0, 0, 16]).is_empty());
+        s.effects = s.status(&[0x11, 0, 1, 1, 0, 0, 0]);
+        s.complete_write(&[0x21, 0, 1, 0]);
+        s.complete_write(&[0x22, 0, 1, 1]);
+        s.effects = s.status(&[0x10, 0, 1, 16]);
+        s.assert_commit(256, 1025);
+        s.assert_verify();
+    }
+
+    #[test]
+    fn early_tail_ack_is_consumed_only_after_end_write_completes() {
+        let mut s = Session::new(7, 8);
+        s.data(0, 2);
+        assert!(s.status(&[0x10, 1, 0, 8]).is_empty());
+        s.complete_write(&[0x22, 0, 0, 2]);
+        s.assert_commit(1, 7);
+        s.assert_verify();
+    }
+
+    #[test]
+    fn successful_windows_grow_within_receiver_credit_and_require_exact_ack() {
+        let mut s = Session::new(239, 32);
+        // Only a pending END or its timer may consume a reply.
+        assert!(s.status(&[0x10, 15, 0, 32]).is_empty());
+        s.data(0, 16);
+        s.complete_write(&[0x22, 0, 0, 16]);
+        s.timer();
+        s.effects = s.status(&[0x10, 15, 0, 32]);
+        s.assert_commit(15, 64);
+        s.data(16, 32);
+        s.complete_write(&[0x22, 16, 0, 32]);
+        s.effects = s.status(&[0x10, 47, 0, 8]);
+        s.data(48, 8);
+        s.complete_write(&[0x22, 48, 0, 8]);
+        s.effects = s.status(&[0x10, 55, 0, 8]);
+        s.data(56, 4);
+        s.complete_write(&[0x22, 56, 0, 4]);
+        s.timer();
+        for invalid in [
+            &[0x10, 55, 0, 8][..],         // previous window
+            &[0x10, 60, 0, 8],             // future sequence
+            &[0x10, 59, 0],                // legacy ACK
+            &[0x10, 59, 0, 12],            // invalid credit
+            &[0x11, 48, 0, 1, 0, 0, 0],    // stale base
+            &[0x11, 56, 0, 0, 0, 0, 0],    // no missing packet
+            &[0x11, 56, 0, 0x11, 0, 0, 0], // out-of-window bit
+        ] {
+            assert!(s.status(invalid).is_empty());
+        }
+        s.effects = s.status(&[0x10, 59, 0, 8]);
+        s.assert_commit(59, 239);
+        s.assert_verify();
+    }
+
+    #[test]
+    fn early_nack_repairs_only_selected_packets_and_halves_the_next_window() {
+        let mut s = Session::new(257, 32);
+        s.data(0, 16);
+        s.complete_write(&[0x22, 0, 0, 16]);
+        s.effects = s.status(&[0x10, 15, 0, 32]);
+        s.data(16, 32);
+        // Bits 1 and 31 of the second window, relative to its nonzero base.
+        assert!(s.status(&[0x11, 16, 0, 2, 0, 0, 0x80]).is_empty());
+        s.complete_write(&[0x22, 16, 0, 32]);
+        s.complete_write(&[0x21, 17, 0, 17, 17, 17, 17]);
+        s.complete_write(&[0x21, 47, 0, 47, 47, 47, 47]);
+        s.complete_write(&[0x22, 16, 0, 32]);
+        s.effects = s.status(&[0x10, 47, 0, 32]);
+        s.assert_commit(47, 192);
+        s.data(48, 16);
+        s.complete_write(&[0x22, 48, 0, 16]);
+        s.effects = s.status(&[0x10, 63, 0, 32]);
+        s.data(64, 1);
+        s.complete_write(&[0x22, 64, 0, 1]);
+        s.effects = s.status(&[0x10, 64, 0, 32]);
+        s.assert_commit(64, 257);
+        s.assert_verify();
+    }
+
+    #[test]
+    fn timeouts_only_repeat_end_and_share_a_bounded_retry_budget_with_nacks() {
+        let mut s = Session::new(2, 8);
+        s.data(0, 1);
+        let end = [0x22, 0, 0, 1];
+        s.complete_write(&end);
+        assert!(s.status(&[0x10, 0, 0, 16]).is_empty()); // exceeds READY
+        let stale_timer = s.timer();
+        s.timeout();
+        s.complete_write(&end);
+        assert!(
+            s.engine
+                .dispatch(host(
+                    stale_timer,
+                    HostEventKind::TimerFired { timer_id: 101 }
+                ))
+                .unwrap()
+                .is_empty()
+        );
+        s.effects = s.status(&[0x11, 0, 0, 1, 0, 0, 0]);
+        s.complete_write(&[0x21, 0, 0, 0, 0]);
+        s.complete_write(&end);
+        s.timeout();
+        s.complete_write(&end);
+        s.timeout();
+        assert!(matches!(s.engine.status(), WorkflowStatus::Failed { error }
+            if error.code == ErrorCode::Timeout && error.retryable));
+        assert!(!s.effects.iter().any(|request| matches!(
+            request.effect,
+            Effect::FirmwareBlob(_) | Effect::Ble(BleEffect::Write { .. })
+        )));
+    }
 }
 
 #[test]

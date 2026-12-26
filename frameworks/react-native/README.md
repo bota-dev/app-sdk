@@ -458,6 +458,12 @@ handles; JS gains no signing/decryption authority. The historical private-PEM
 import remains a compatibility gap outside the modern key target.
 
 Generated firmware update uses the canonical Rust OTA/reboot recovery loop.
+The unreleased [BLE window extension](../../FIRMWARE_PROTOCOL.md#windowed-ble-firmware-upload-unreleased)
+uses bounded receiver credits and selective retries only after a valid READY
+offer. Existing devices retain fixed eight-packet pacing. The generated host
+replays missing frames from memory, so a firmware file port receives only
+sequential reads within the transfer. Keep the verified download immutable
+through unregister. Published beta.27 does not include window negotiation.
 `firmwareRecovery.timeoutMs` can narrow its budget; `delayMs` is legacy-adapter
 behavior only. In generated JS mode, the first verified reboot/reconnect phase
 starts one recovery window of up to five minutes. The SDK polls the connected
