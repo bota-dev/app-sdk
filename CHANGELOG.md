@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0-beta.28 (candidate)
+
 - Negotiate BLE firmware upload windows with compatible devices and retry missing packets from the current window. Devices that return a legacy READY keep the existing eight-packet acknowledgement cadence.
 
 ## 2.0.0-beta.27 (candidate)
