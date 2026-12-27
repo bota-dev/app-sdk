@@ -111,22 +111,12 @@ fn provisioning_reads_nonce_and_key_then_writes_bounded_chunks_after_subscribing
         },
     );
 
-    let endpoint_write = engine
+    let first_chunk = engine
         .dispatch(host(
             subscribe_request,
             HostEventKind::Ble(BleEvent::Subscribed {
                 characteristic_uuid: CHAR_PROVISIONING_RESULT.into(),
             }),
-        ))
-        .unwrap();
-    let endpoint_request = request_id(
-        &endpoint_write,
-        |effect| matches!(effect, Effect::Ble(BleEffect::Write { payload, .. }) if payload == &[2]),
-    );
-    let first_chunk = engine
-        .dispatch(host(
-            endpoint_request,
-            HostEventKind::Ble(BleEvent::WriteCompleted),
         ))
         .unwrap();
     let first_chunk_request = request_id(
@@ -300,12 +290,6 @@ fn encrypted_token_uses_dedicated_characteristic_without_plaintext_fallback() {
             }),
         ))
         .unwrap();
-    let endpoint = request_id(&effects, |e| {
-        matches!(e, Effect::Ble(BleEffect::Write { .. }))
-    });
-    let effects = engine
-        .dispatch(host(endpoint, HostEventKind::Ble(BleEvent::WriteCompleted)))
-        .unwrap();
     assert!(effects.iter().any(|e| matches!(&e.effect, Effect::Ble(BleEffect::Write {service_uuid, characteristic_uuid, payload, ..})
         if service_uuid == SERVICE_BOTA_CREDENTIAL && characteristic_uuid == CHAR_CREDENTIAL_ENVELOPE && payload[0] == 0 && payload[1] == 15)));
     assert!(!effects.iter().any(|e| matches!(&e.effect, Effect::Ble(BleEffect::Write {characteristic_uuid, ..}) if characteristic_uuid == CHAR_DEVICE_TOKEN)));
@@ -360,4 +344,135 @@ fn plaintext_token_is_rejected_before_any_credential_write() {
             .any(|e| matches!(&e.effect, Effect::Ble(BleEffect::Write { .. })))
     );
     assert!(matches!(engine.status(), WorkflowStatus::Failed { .. }));
+}
+
+#[test]
+fn encrypted_binding_never_writes_the_legacy_selector_or_oversized_values() {
+    for mtu in [23, 185, 247, 512, 517] {
+        let mut engine = WorkflowEngine::default();
+        let mut bytes = envelope();
+        bytes.resize(383, 7);
+        let (subscription, _) = reach_subscription(
+            &mut engine,
+            ProvisioningMaterial {
+                api_endpoint: vec![1],
+                device_token: vec![],
+                credential_envelope: Some(bytes.clone()),
+                mtu,
+            },
+        );
+        let mut effects = engine
+            .dispatch(host(
+                subscription,
+                HostEventKind::Ble(BleEvent::Subscribed {
+                    characteristic_uuid: CHAR_PROVISIONING_RESULT.into(),
+                }),
+            ))
+            .unwrap();
+        let mut received = Vec::new();
+        let capacity = (mtu - 7).min(178);
+        let total = bytes.len().div_ceil(capacity);
+        for index in 0..total {
+            let mut writes = effects.iter().filter_map(|r| match &r.effect {
+                Effect::Ble(BleEffect::Write {
+                    characteristic_uuid,
+                    payload,
+                    with_response,
+                    ..
+                }) => {
+                    assert_eq!(characteristic_uuid, CHAR_CREDENTIAL_ENVELOPE);
+                    assert!(*with_response);
+                    assert!(payload.len() <= capacity + 2);
+                    assert_eq!(payload[..2], [index as u8, total as u8]);
+                    received.extend_from_slice(&payload[2..]);
+                    Some(r.request_id)
+                }
+                _ => None,
+            });
+            let id = writes.next().unwrap();
+            assert!(writes.next().is_none());
+            effects = engine
+                .dispatch(host(id, HostEventKind::Ble(BleEvent::WriteCompleted)))
+                .unwrap();
+        }
+        assert_eq!(received, bytes);
+        assert!(effects.is_empty());
+        let result = |value| {
+            host(
+                subscription,
+                HostEventKind::Ble(BleEvent::Notification {
+                    characteristic_uuid: CHAR_PROVISIONING_RESULT.into(),
+                    value,
+                }),
+            )
+        };
+        // A replay of the previous reset receipt on the shared result UUID is not a bind.
+        assert!(engine.dispatch(result(vec![0, 10, 0])).unwrap().is_empty());
+        assert!(matches!(engine.status(), WorkflowStatus::Running { .. }));
+        let done = engine.dispatch(result(vec![0])).unwrap();
+        assert!(
+            !done
+                .iter()
+                .any(|r| matches!(&r.effect, Effect::Ble(BleEffect::Write { .. })))
+        );
+        assert!(matches!(engine.status(), WorkflowStatus::Completed { .. }));
+    }
+}
+
+#[test]
+fn early_success_still_requires_the_last_credential_write_to_succeed() {
+    for fail_write in [false, true] {
+        let mut engine = WorkflowEngine::default();
+        let (subscription, _) = reach_subscription(
+            &mut engine,
+            ProvisioningMaterial {
+                api_endpoint: vec![1],
+                device_token: vec![],
+                credential_envelope: Some(envelope()),
+                mtu: 512,
+            },
+        );
+        let write = |effects: &[EffectRequest]| {
+            request_id(effects, |e| {
+                matches!(e,
+            Effect::Ble(BleEffect::Write {characteristic_uuid, ..}) if characteristic_uuid == CHAR_CREDENTIAL_ENVELOPE)
+            })
+        };
+        let send = |event| host(subscription, HostEventKind::Ble(event));
+        let first = engine
+            .dispatch(send(BleEvent::Subscribed {
+                characteristic_uuid: CHAR_PROVISIONING_RESULT.into(),
+            }))
+            .unwrap();
+        let last = engine
+            .dispatch(host(
+                write(&first),
+                HostEventKind::Ble(BleEvent::WriteCompleted),
+            ))
+            .unwrap();
+        engine
+            .dispatch(send(BleEvent::Notification {
+                characteristic_uuid: CHAR_PROVISIONING_RESULT.into(),
+                value: vec![0],
+            }))
+            .unwrap();
+        assert!(matches!(engine.status(), WorkflowStatus::Running { .. }));
+        let event = if fail_write {
+            BleEvent::Failed {
+                platform_code: Some(3),
+            }
+        } else {
+            BleEvent::WriteCompleted
+        };
+        engine
+            .dispatch(host(write(&last), HostEventKind::Ble(event)))
+            .unwrap();
+        if fail_write {
+            assert!(
+                matches!(engine.status(), WorkflowStatus::Failed {error} if error.code == ErrorCode::ConnectionFailed)
+            );
+        } else {
+            assert!(matches!(engine.status(), WorkflowStatus::Completed { .. }));
+        }
+    }
 }

@@ -180,7 +180,14 @@
       "rust": { "decode": true, "encode": true },
       "reactNativeBaseline": true,
       "status": "partial",
-      "gap": "No malformed provisioning result fixture yet."
+      "gap": "Hardware qualification of encrypted first bind and rebind remains pending. Firmware without encrypted delivery is unsupported.",
+      "encryptedBinding": {
+        "vector": "protocol/vectors/credential-binding-compatibility.json",
+        "endpointWrite": false,
+        "maxFragmentDataBytes": 178,
+        "result": "one_byte_success_and_final_write_ack",
+        "tests": ["encrypted_binding_never_writes_the_legacy_selector_or_oversized_values", "early_success_still_requires_the_last_credential_write_to_succeed"]
+      }
     },
     {
       "feature": "device_logs",
