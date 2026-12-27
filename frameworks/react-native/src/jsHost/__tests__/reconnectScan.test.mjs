@@ -9,12 +9,13 @@ const fast = { ...standard, scanMode: 2 };
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise both retry layers and the generated core. Only the OS and the radio are simulated.
-async function fixture(t, { platform = 'android', current = () => 'foreground', maxAttempts = 1,
+async function fixture(t, { backgroundBle, connectedDevices, platform = 'android', current = () => 'foreground', maxAttempts = 1,
   load = async () => null, onStart, earlyReconnectProbe, observe, resolveBoundDeviceMac } = {}) {
   const scans = [];
   const connects = [], diagnostics = [];
   let stops = 0, notify;
   const ble = createSecureBlePlxPort({
+    connectedDevices,
     async state() { return 'PoweredOn'; },
     onStateChange() { return { remove() {} }; },
     startDeviceScan(filter, options, callback) { notify = callback; assert.equal(filter, null); scans.push(options); onStart?.(scans.length); },
@@ -28,7 +29,7 @@ async function fixture(t, { platform = 'android', current = () => 'foreground', 
     apiVersion: 1, platform, ble, randomBytes: n => new Uint8Array(n).fill(1),
     persistence: { namespace: 'test', load, async save() {}, async remove() {} },
     lifecycle: current ? { current, backgroundExecution: false, observe: observe ?? (() => ({ async remove() {} })) } : undefined,
-  }, { earlyReconnectProbe, resolveBoundDeviceMac, reconnect: { maxAttempts, delayMs: 10 },
+  }, { backgroundBle, earlyReconnectProbe, resolveBoundDeviceMac, reconnect: { maxAttempts, delayMs: 10 },
     bleDiagnostics: { level: () => 'debug', onEvent(event) { diagnostics.push(event); } } });
   await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
   const devices = runtime.client.devices;
@@ -323,3 +324,52 @@ test('exact address is immediate and a late observation cannot extend the deadli
   await f.advance(200);
   assert.equal(f.stops(), 2);
 });
+
+for (const platform of ['android', 'ios']) {
+  for (const scenario of ['miss', 'timeout', 'error', 'stale', 'background', 'paused']) {
+    test(platform + ' automatic retained link recovery after ' + scenario, async t => {
+      const mac = '12:34:56:78:9A:BC';
+      const id = platform === 'android' ? mac : 'CB21E55D-0CEC-4642-99DA-2AF36CD16B08';
+      let probes = 0, visible = true;
+      const lookup = async target => {
+        assert.equal(target, id);
+        if (++probes > 1 || scenario === 'stale') return true;
+        if (scenario === 'error') throw new Error('lookup unavailable');
+        if (scenario === 'timeout') return new Promise(() => {});
+        return false;
+      };
+      const f = await fixture(t, {
+        platform, current: () => visible ? 'foreground' : 'background',
+        load: async key => key === 'connection/' + serial
+          ? { device: serial, candidate: { peripheral_id: id, advertised_address: mac } } : null,
+        ...(platform === 'android'
+          ? { backgroundBle: { isGattConnected: lookup, setActive() {}, canScan: () => true } }
+          : { connectedDevices: async () => await lookup(id) ? [{ id }] : [] }),
+      });
+      f.devices.enableAutoReconnect(serial);
+      await settle();
+      assert.equal(probes, 1);
+      if (scenario === 'stale') {
+        assert.equal(f.connects.length, 1);
+        await f.advance(3000);
+        assert.deepEqual(f.scans, [standard], 'a failed retained link must leave a radio window');
+        assert.equal(probes, 1);
+        return;
+      }
+      if (scenario === 'timeout') await f.advance(500);
+      assert.deepEqual(f.scans, [platform === 'android' ? fast : standard]);
+      await f.advance(5000);
+      if (scenario === 'paused') await f.devices.pauseAutoReconnect();
+      if (scenario === 'background') visible = false;
+      await f.advance(1000);
+      if (scenario === 'paused' || scenario === 'background') {
+        if (platform === 'android' || scenario === 'paused') assert.equal(probes, 1);
+        assert.equal(f.scans.length, scenario === 'paused' ? 1 : 2);
+        return;
+      }
+      assert.equal(probes, 2);
+      assert.deepEqual(f.connects.map(c => c.id), [id]);
+      assert.equal(f.scans.length, 1, 'an exact OS hit does not start a second scan');
+    });
+  }
+}

@@ -544,7 +544,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     }, { ...(signal ? { signal } : {}) });
   const establishLink = async (command: JsValue, operation: 'Connect' | 'Reconnect',
     connectionOptions?: { knownPeripheralId: string; signal: AbortSignal } |
-      Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'foregroundProbe' | 'savedConnection' | 'systemCandidate' | 'reconnectTarget'> &
+      Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'retryAutoReconnect' | 'foregroundProbe' | 'savedConnection' | 'systemCandidate' | 'reconnectTarget'> &
         { signal?: never }): Promise<NativeConnectedDevice> => {
     ready();
     if (connection) {
@@ -892,7 +892,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         peripheral_id: id, name: null, advertised_address: null, rssi: -127,
       } } }, 'Connect', { knownPeripheralId: id, signal });
     },
-    async reconnect(serialNumber: string, options: NativeReconnectOptions & { initialAutoReconnect?: AbortSignal }) {
+    async reconnect(serialNumber: string, options: NativeReconnectOptions & Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'retryAutoReconnect'>) {
       await lostLinkCleanup;
       ready();
       const hint = await direct('LoadConnection', context => ports.persistence.load(`connection/${serialNumber}`, context));
@@ -911,6 +911,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         stored_name: candidate.name ?? null, scan_timeout_ms: String(options.scanTimeoutMs),
         connection_timeout_ms: String(options.connectionTimeoutMs),
       } } }, 'Reconnect', { savedConnection: hint, systemCandidate, initialAutoReconnect: options.initialAutoReconnect,
+        retryAutoReconnect: options.retryAutoReconnect,
         reconnectTarget: address ? { address, peripheralId: id } : undefined,
         foregroundProbe: !address && options.initialAutoReconnect && earlyReconnectProbe ? {
           serial: serialNumber, storedName: typeof candidate.name === 'string' ? candidate.name : null,

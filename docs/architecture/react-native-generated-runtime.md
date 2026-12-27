@@ -85,6 +85,13 @@ Regeneration, provenance, and lockfile rules are in
   installed manager supports retrieval. It preserves local connect, Rust serial
   validation and joined scan retirement; system connection alone never grants
   SDK ownership.
+- A foreground automatic reconnect can recheck the saved peripheral on each
+  outer attempt after a miss, error or 500 ms lookup timeout. A failed adoption
+  leaves the next attempt to radio discovery. Only the first attempt can use
+  Android low-latency scanning or the early observation deadline. Manual
+  reconnect, pairing and background retries do not opt into this shortcut.
+  The saved identity must still match the binding and the normal serial and
+  link-security checks run before publishing a connection.
 - Use connected `requestMTUForDevice` observations for MTU. A scan-cache
   `devices()` result can lack MTU after a successful negotiation.
 - The port admits a nullable disconnect device, as `react-native-ble-plx` 3.5.1
