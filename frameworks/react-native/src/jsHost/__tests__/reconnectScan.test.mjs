@@ -401,6 +401,26 @@ for (const platform of ['android', 'ios']) {
 
 
 for (const platform of ['android', 'ios']) {
+  test(platform + ' only an OS hit grants the selected Android connection deferred MTU', async t => {
+    const id = '12:34:56:78:9A:BC', calls = [];
+    const f = await fixture(t, {
+      platform, load: cached({ peripheral_id: id, advertised_address: id }),
+      backgroundBle: { async isGattConnected() { return true; }, setActive() {}, canScan: () => true },
+      connectedDevices: async () => [{ id }],
+      manager: {
+        async connectToDevice(target, options) { calls.push([target, options]); throw Error('link lost'); },
+      },
+    });
+    f.devices.enableAutoReconnect(serial);
+    await settle();
+    assert.deepEqual(calls, [[id, platform === 'android' ? {} : { requestMTU: 512 }]]);
+    await f.advance(3000);
+    assert.equal(f.scans.length, 1);
+    f.advertise({ id, name: 'Bota Note', rssi: -50, mtu: 23, manufacturerData: advertisement(id) });
+    await settle();
+    assert.deepEqual(calls[1], [id, { requestMTU: 512 }]);
+  });
+
   test(platform + ' stalled reconnect serial cancels, disconnects and retries through the full workflow', async t => {
     const calls = [];
     const id = '12:34:56:78:9A:BC';

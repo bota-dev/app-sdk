@@ -2,12 +2,21 @@
 
 ## Unreleased
 
+## 2.0.0-beta.28 (candidate)
+
+- React Native apps can start one foreground Bluetooth connection from a
+  previously verified binding while checking the account and workspace.
+  The connection stays private until the app confirms the same binding and
+  the SDK completes its usual security checks.
+
+- React Native on Android avoids requesting MTU before reading the serial
+  number when automatic reconnect finds the bound device already connected
+  by the system. The SDK still checks the current link capacity.
+
 - On Android and iOS, the React Native SDK starts cancelling a stalled serial
   number read after three seconds during reconnect. After a failed attempt to
   reuse a Bluetooth connection, automatic reconnect scans for the device
   before trying that connection again.
-
-## 2.0.0-beta.28 (candidate)
 
 - Fix first pairing and pairing after factory reset on devices that reject the
   reserved API endpoint write. Send only encrypted credential fragments and

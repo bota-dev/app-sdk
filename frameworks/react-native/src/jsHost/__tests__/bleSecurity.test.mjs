@@ -30,6 +30,35 @@ function fixture(platform = 'ios', timeoutMs = 60_000) {
   return { port, calls, losses, address, manager, setValue(v) { value = v; }, setRead(f) { read = f; }, setBond(f) { bond = f; } };
 }
 
+test('only retained Android reconnects defer the MTU request until after link admission', async () => {
+  for (const [platform, operation, retained, mode, mtu, discovered, defer] of [
+    ['android', 'Reconnect', true, undefined, 517, 517, true],
+    ['android', 'Reconnect', true, undefined, 23, 23, true],
+    ['android', 'Reconnect', true, undefined, 247, 23, true],
+    ['android', 'Reconnect', false, undefined, 247, 247, false],
+    ['android', 'Reconnect', true, 'known', 247, 247, false],
+    ['android', 'Connect', true, undefined, 247, 247, false],
+    ['ios', 'Reconnect', true, undefined, 247, 247, false],
+  ]) {
+    const f = fixture(platform);
+    const ctx = { ...context(), operation, retainedGatt: retained };
+    let options, requests = 0;
+    f.manager.connectToDevice = async (id, opts) => {
+      options = opts;
+      return { id, mtu, async discoverAllServicesAndCharacteristics() { return { id, mtu: discovered }; } };
+    };
+    f.manager.requestMTUForDevice = async id => { requests++; return { id, mtu: 185 }; };
+    await f.port.connect('device', ctx, mode);
+    assert.deepEqual(options, defer ? {} : mode ? { requestMTU: 512, autoConnect: true } : { requestMTU: 512 });
+    await f.port.discoverServices('device', ctx);
+    await f.port.ensureSecure('device', ctx);
+    assert.equal(requests, 0);
+    const reuse = platform === 'android' && mtu > 23 && mtu === discovered;
+    assert.equal(await f.port.getMtu('device', ctx), reuse ? mtu : 185);
+    assert.equal(requests, reuse ? 0 : 1);
+  }
+});
+
 test('Android uses the matching negotiated MTU once and never carries it to another link', async () => {
   const f = fixture('android'), ctx = context();
   let requests = 0, mtu = 517;
