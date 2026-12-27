@@ -138,6 +138,7 @@ export class BotaJsHostExecutor {
   private uncertainResourceFailure: unknown;
   private borrowedControl: Promise<unknown> | undefined;
   private readonly namespace: string;
+  private readonly retainedHits = new WeakSet<AbortSignal>();
   private readonly scopeSignal?: AbortSignal;
   private readonly scopeCheck?: () => void;
   private scopeInvalidated = false;
@@ -777,12 +778,15 @@ export class BotaJsHostExecutor {
           report('started');
           try {
             const mobile = this.ports.platform === 'android' || this.ports.platform === 'ios';
-            const initial = mobile && owner.operation === 'Reconnect' && owner.options.initialAutoReconnect?.aborted === false &&
+            const loop = owner.options.initialAutoReconnect ?? owner.options.retryAutoReconnect;
+            const automatic = mobile && owner.operation === 'Reconnect' && loop?.aborted === false &&
               scanAttempt === 1 && isForeground(this.ports);
-            // Only the first automatic attempt can use this shortcut. A stale
-            // system link therefore cannot keep later radio scans from running.
-            const system = initial ? owner.options.systemCandidate : undefined;
-            if (system) {
+            const initial = automatic && !!owner.options.initialAutoReconnect;
+            // A hit followed by another attempt means adoption failed. Give the
+            // radio a full window before considering the same system link again.
+            const radioOnly = automatic && this.retainedHits.delete(loop);
+            const system = automatic && !radioOnly ? owner.options.systemCandidate : undefined;
+            if (system && loop) {
               let deadline: ReturnType<typeof setTimeout> | undefined;
               let found = false;
               try {
@@ -794,7 +798,8 @@ export class BotaJsHostExecutor {
               finally { if (deadline !== undefined) clearTimeout(deadline); }
               if (!current()) return;
               this.check(context);
-              if (found === true && !owner.options.initialAutoReconnect?.aborted && isForeground(this.ports)) {
+              if (found === true && !loop.aborted && isForeground(this.ports)) {
+                this.retainedHits.add(loop);
                 // Feed real system evidence through the same Rust selection,
                 // link deadline, full serial check and secure adoption as RF.
                 await event({ ScanResult: { candidate: {
@@ -803,8 +808,8 @@ export class BotaJsHostExecutor {
                 return;
               }
             }
-            const scanContext = initial ? { ...context, lowLatencyScan: this.ports.platform === 'android',
-              systemLookupAttempted: !!system && this.ports.platform === 'ios' } : context;
+            const scanContext = automatic ? { ...context, lowLatencyScan: initial && this.ports.platform === 'android',
+              systemLookupAttempted: (radioOnly || !!system) && this.ports.platform === 'ios' } : context;
             let probe: ReturnType<typeof observeForegroundProbe>;
             if (initial && owner.options.foregroundProbe) {
               try {
