@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Android and iOS, the React Native SDK starts cancelling a stalled serial
+  number read after three seconds during reconnect. After a failed attempt to
+  reuse a Bluetooth connection, automatic reconnect scans for the device
+  before trying that connection again.
+
 ## 2.0.0-beta.28 (candidate)
 
 - Fix first pairing and pairing after factory reset on devices that reject the

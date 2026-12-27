@@ -138,7 +138,7 @@ export class BotaJsHostExecutor {
   private uncertainResourceFailure: unknown;
   private borrowedControl: Promise<unknown> | undefined;
   private readonly namespace: string;
-  private readonly retainedHits = new WeakSet<AbortSignal>();
+  private readonly retainedHits = new WeakMap<AbortSignal, { id: string; windows: number; remaining: number }>();
   private readonly scopeSignal?: AbortSignal;
   private readonly scopeCheck?: () => void;
   private scopeInvalidated = false;
@@ -782,9 +782,12 @@ export class BotaJsHostExecutor {
             const automatic = mobile && owner.operation === 'Reconnect' && loop?.aborted === false &&
               scanAttempt === 1 && isForeground(this.ports);
             const initial = automatic && !!owner.options.initialAutoReconnect;
-            // A hit followed by another attempt means adoption failed. Give the
-            // radio a full window before considering the same system link again.
-            const radioOnly = automatic && this.retainedHits.delete(loop);
+            // Each subsequent attempt after a hit means adoption failed. Keep
+            // scanning normally, but space retries of that same retained link.
+            const prior = automatic ? this.retainedHits.get(loop) : undefined;
+            const sameLink = prior && prior.id === owner.options.systemCandidate?.id ? prior : undefined;
+            const radioOnly = !!sameLink && sameLink.remaining > 0;
+            if (radioOnly) sameLink.remaining--;
             const system = automatic && !radioOnly ? owner.options.systemCandidate : undefined;
             if (system && loop) {
               let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -799,17 +802,25 @@ export class BotaJsHostExecutor {
               if (!current()) return;
               this.check(context);
               if (found === true && !loop.aborted && isForeground(this.ports)) {
-                this.retainedHits.add(loop);
+                const windows = sameLink ? Math.min(4, sameLink.windows * 2) : 1;
+                this.retainedHits.set(loop, { id: system.id, windows, remaining: windows });
                 // Feed real system evidence through the same Rust selection,
                 // link deadline, full serial check and secure adoption as RF.
                 await event({ ScanResult: { candidate: {
                   peripheral_id: system.id, name: null, advertised_address: null, rssi: -127,
                 } } });
                 return;
-              }
+              } else this.retainedHits.delete(loop);
             }
-            const scanContext = automatic ? { ...context, lowLatencyScan: initial && this.ports.platform === 'android',
-              systemLookupAttempted: (radioOnly || !!system) && this.ports.platform === 'ios' } : context;
+            // PLX can also inject a retained link into an ordinary scan. Never
+            // bypass a radio window through that path, including nested retries.
+            const nested = owner.options.nestedAutoReconnect;
+            const skipRetained = nested && !nested.aborted && isForeground(this.ports) &&
+              this.retainedHits.has(nested);
+            const scanContext = automatic || skipRetained ? {
+              ...context, lowLatencyScan: initial && this.ports.platform === 'android',
+              systemLookupAttempted: !!skipRetained || radioOnly || (!!system && this.ports.platform === 'ios'),
+            } : context;
             let probe: ReturnType<typeof observeForegroundProbe>;
             if (initial && owner.options.foregroundProbe) {
               try {
