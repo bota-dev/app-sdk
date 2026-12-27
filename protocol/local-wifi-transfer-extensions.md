@@ -25,9 +25,9 @@ are synthetic framing data and cannot pass authorization or decryption.
 ## Ordinary 0.6 firmware acceptance
 
 The firmware review on 25 December 2026 reported the following blockers. Verify each on the target
-BES build. Do not infer 0.6 compliance from 0005, an SDK test or an earlier board. These checks
-clarify the existing ordinary contract in B–I and §§3–6. They require no additional capability
-byte.
+BES build. Do not infer from 0005, an SDK test or an earlier board that the build meets the
+0.6 requirements. These checks clarify the existing ordinary contract in B–I and §§3–6.
+They require no additional capability byte.
 
 | Check | Required behavior and rejection test |
 | --- | --- |
