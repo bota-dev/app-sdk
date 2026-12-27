@@ -239,6 +239,7 @@ export interface BleWindowReport {
 
 export interface JsWorkflowOptions {
   initialAutoReconnect?: AbortSignal;
+  retryAutoReconnect?: AbortSignal;
   systemCandidate?: { id: string; lookup(peripheralId: string): Promise<boolean> };
   reconnectTarget?: { address: string; peripheralId?: string };
   savedConnection?: JsValue;
