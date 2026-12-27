@@ -15,6 +15,16 @@ function isRecordingSnapshotLength(length: number): boolean {
   return length === 18 || length === 22 || length === 23;
 }
 
+export interface TransferWiFiRequest {
+  readonly action: 'set' | 'disconnect' | 'list_saved' | 'forget';
+  readonly ssid?: string;
+  readonly password?: string;
+  readonly useSaved?: boolean;
+  readonly target?: SavedWiFiTarget;
+  readonly bindingGeneration: number;
+}
+export type TransferWiFiAuthorize = (version: 2 | 3, nonce: string, signal: AbortSignal) => Promise<unknown>;
+
 export interface JsControlConnection {
   readonly device: NativeConnectedDevice;
   /** Changes on every physical connection, including reconnects to the same serial. */
@@ -80,6 +90,11 @@ export class JsDeviceControls {
     listeners: Set<RecordingListener>;
     subscription: JsHostSubscription;
   };
+  private radioAttempt?: { operationId: string; disabled: boolean };
+  transferRadio(operationId: string) {
+    if (this.radioAttempt?.operationId !== operationId) this.radioAttempt = { operationId, disabled: false };
+    return this.radioAttempt;
+  }
   private lastActivity?: { generation: string; value: RecordingActivity };
   private pauseCapability?: { generation: string; supported: boolean };
   private recordingFormat?: { generation: string; value: 'legacy' | 'selected' | 'uncertain' };
@@ -88,6 +103,9 @@ export class JsDeviceControls {
     generation: string; binding: number; snapshotId: string; allowed: Map<number, string>;
   };
   private uncertainRecordingReceipt?: string;
+  // Scan notifications have no request ID. Only a new physical link can
+  // distinguish a new scan from a late result of an abandoned command.
+  private uncertainWifiScan?: string;
   private readonly metadata: Record<string, JsValue>;
   private readonly observers = new Map<string, Observer>();
   private readonly operations = new Set<AbortController>();
@@ -116,7 +134,7 @@ export class JsDeviceControls {
   }
 
   /** Run within the executor's direct lease so workflows share the same owner. */
-  execute(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming): Promise<unknown> {
+  execute(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming, radio = false): Promise<unknown> {
     if (this.ownershipUncertain) return Promise.reject(this.poisonedError);
     if (this.closed) return Promise.reject(controlError('cancelled', operation));
     const controller = new AbortController();
@@ -128,7 +146,14 @@ export class JsDeviceControls {
     const task = this.tail.catch(() => undefined).then(async () => {
       if (this.ownershipUncertain) throw this.poisonedError;
       throwIfAborted(local);
-      return this.perform(operation, args, local, timing);
+      try { return await this.perform(operation, args, local, timing, radio); }
+      catch (error) {
+        const e = error as { attErrorCode?: number; code?: string };
+        if (radio && (e?.attErrorCode === 0x81 || e?.code === 'characteristic_not_found' || e?.code === 'service_not_found')) {
+          throw controlError('wifi_radio_conflict', operation);
+        }
+        throw error;
+      }
     });
     this.tail = task;
     return task.finally(() => {
@@ -186,7 +211,7 @@ export class JsDeviceControls {
     return this.closePromise;
   }
 
-  private async perform(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming): Promise<unknown> {
+  private async perform(operation: string, args: readonly unknown[], context: JsHostContext, timing?: RecordingTiming, radio = false): Promise<unknown> {
     if (['readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration'].includes(operation)) {
       throw controlError('unsupported_capability', operation);
     }
@@ -222,11 +247,18 @@ export class JsDeviceControls {
         return this.decodeRead('decodeConnectionSettings', 'SERVICE_BOTA_PROVISIONING', 'CHAR_DEVICE_SETTINGS', connection, context);
       case 'writeConnectionSettings': {
         this.requireOwner(connection, context);
-        const boundModel = await this.options.resolveBoundDeviceModel?.(connection.device.serialNumber, context);
+        const lookup = this.options.resolveBoundDeviceModel;
+        const boundModel = radio && lookup
+          ? await this.networkPhase(connection, context, async local => lookup(connection.device.serialNumber, local))
+          : await lookup?.(connection.device.serialNumber, context);
         this.requireOwner(connection, context);
-        return this.writeEncoded('encodeConnectionSettings', { settings: json(args[1]), model: connection.device.deviceType,
-          serialNumber: connection.device.serialNumber, ...(boundModel == null ? {} : { boundModel: json(boundModel) }) },
-          'SERVICE_BOTA_PROVISIONING', 'CHAR_DEVICE_SETTINGS', connection, context);
+        const request = {
+          settings: json(args[1]), model: connection.device.deviceType, serialNumber: connection.device.serialNumber,
+          ...(boundModel == null ? {} : { boundModel: json(boundModel) }),
+        };
+        if (radio) return this.writeTransferToggle(request, connection, context);
+        const encoded = bytes(this.codec('encodeConnectionSettings', request));
+        return this.writeBytes(encoded, 'SERVICE_BOTA_PROVISIONING', 'CHAR_DEVICE_SETTINGS', connection, context);
       }
       case 'isProvisioned':
         return this.decodeRead('decodeProvisioningState', 'SERVICE_BOTA_PROVISIONING', 'CHAR_PAIRING_STATE', connection, context);
@@ -321,24 +353,64 @@ export class JsDeviceControls {
       case 'requestStartRecording':
       case 'requestStopRecording':
         return this.recordingControl(operation === 'requestStartRecording' ? 'start' : 'stop', args[1], connection, context, timing);
+      case 'transferWiFi': {
+        if (!radio) throw controlError('operation_in_progress', operation);
+        const req = args[1] as TransferWiFiRequest;
+        const authorize = args[2] as TransferWiFiAuthorize;
+        const validate = args[3] as () => void;
+        const management = req.action === 'list_saved' || req.action === 'forget' ? req.action : undefined;
+        if (!['set', 'disconnect', 'list_saved', 'forget'].includes(req.action) ||
+            !Number.isSafeInteger(req.bindingGeneration) || req.bindingGeneration < 1 ||
+            (req.action === 'set' ? !req.ssid : !!(req.ssid || req.password || req.useSaved)) ||
+            (req.action === 'forget') !== !!req.target || (req.useSaved && req.password)) {
+          throw controlError('invalid_input', operation);
+        }
+        validate();
+        // A deletion may also disconnect the active network. Require both permissions.
+        const mask = req.action === 'forget' ? 24 : management ? 16 : 8;
+        const sequence = await this.requireRadio(mask, connection, context);
+        const version = await this.readWiFiProvisioningVersion(connection, context);
+        if (version !== 2 && version !== 3) throw controlError('unsupported_capability', operation);
+        const nonce = await this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context, { length: 16 });
+        if (typeof nonce !== 'string' || !/^(?!0{32}$)[a-f0-9]{32}$/.test(nonce)) throw controlError('invalid_input', operation);
+        const grant = await this.networkPhase(connection, context, local => {
+          validate();
+          return authorize(version, nonce, local.signal);
+        });
+        validate();
+        const wire = JSON.stringify(grant);
+        const auth = record(JSON.parse(wire));
+        if (auth.action !== req.action || auth.authNonce !== nonce || auth.serialNumber !== connection.device.serialNumber ||
+            auth.bindingGeneration !== req.bindingGeneration) throw controlError('identity_mismatch', operation);
+        return this.configureWiFi(req.ssid ?? '', req.password ?? '', wire, connection, context, {
+          management, useSaved: req.useSaved, target: req.target, radio: true,
+          reservation: { mask, sequence, version, nonce, validate },
+        });
+      }
       case 'configureSecureWiFi':
       case 'configureWiFi':
-        return this.configureWiFi(json(args[1]), json(args[2]), json(args[3]), connection, context);
+        return this.configureWiFi(json(args[1]), json(args[2]), json(args[3]), connection, context, { radio });
       case 'connectSavedWiFi':
-        return this.configureWiFi(json(args[1]), '', json(args[2]), connection, context, true);
+        return this.configureWiFi(json(args[1]), '', json(args[2]), connection, context, { radio, useSaved: true });
       case 'disconnectWiFi':
         return this.configureWiFi('', '', undefined, connection, context);
       case 'readSavedWiFiCapabilities':
+        if (radio) await this.requireRadio(16, connection, context);
         return this.probeSavedWiFi(connection, context);
       case 'listSavedWiFi':
-        return this.configureWiFi('', '', json(args[1]), connection, context, false, 'list_saved');
+        return this.configureWiFi('', '', json(args[1]), connection, context, { management: 'list_saved' });
       case 'forgetWiFi':
-        return this.configureWiFi('', '', json(args[2]), connection, context, false, 'forget', args[1] as SavedWiFiTarget);
+        return this.configureWiFi('', '', json(args[2]), connection, context, { management: 'forget', target: args[1] as SavedWiFiTarget });
       case 'readWiFiProvisioningVersion':
         return this.readWiFiProvisioningVersion(connection, context);
       case 'readWiFiStatus':
         return this.decodeRead('decodeWiFiStatus', 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_STATUS', connection, context);
       case 'scanWiFiNetworks':
+        if (this.uncertainWifiScan === connection.generation) throw controlError('unconfirmed_transition', context.operation);
+        if (radio) {
+          await this.requireRadio(2, connection, context);
+          return this.factoryPhase(connection, context, 15000, local => this.scanWiFi(connection, local));
+        }
         return this.scanWiFi(connection, context);
       case 'startDeviceLogs':
         return this.startLogs(connection, context);
@@ -397,7 +469,10 @@ export class JsDeviceControls {
   private async step<T>(connection: JsControlConnection, context: JsHostContext, body: () => Promise<T>): Promise<T> {
     this.requireOwner(connection, context);
     // Keep the lease until an in-flight OS effect settles, even after cancellation.
-    const value = await this.options.gatt(context, body);
+    const value = await this.options.gatt(context, () => {
+      this.requireOwner(connection, context);
+      return body();
+    });
     this.requireOwner(connection, context);
     return value;
   }
@@ -447,6 +522,19 @@ export class JsDeviceControls {
 
   // Ask the native port to cancel on expiry, but keep the control lease until
   // it settles. A delayed timer must not let a late reply advance the transfer.
+  private networkPhase<T>(connection: JsControlConnection, context: JsHostContext,
+    request: (local: JsHostContext) => Promise<T>): Promise<T> {
+    return this.factoryPhase(connection, context, 15000, async local => {
+      let abort!: () => void;
+      const cancelled = new Promise<never>((_, reject) => {
+        abort = () => reject(controlError('cancelled', context.operation));
+        local.signal.addEventListener('abort', abort, { once: true });
+      });
+      try { return await Promise.race([request(local), cancelled]); }
+      finally { local.signal.removeEventListener('abort', abort); }
+    });
+  }
+
   private async factoryPhase<T>(connection: JsControlConnection, context: JsHostContext, timeoutMs: number,
     run: (owner: JsHostContext, check: () => void) => Promise<T>, sensitive = false): Promise<T> {
     const controller = new AbortController();
@@ -643,6 +731,7 @@ export class JsDeviceControls {
 
   private async probeSavedWiFi(connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
     if (this.savedCapabilities?.generation === connection.generation) return { ...this.savedCapabilities.value };
+    if (this.uncertainWifiScan === connection.generation) throw controlError('unconfirmed_transition', context.operation);
     this.savedSnapshot = undefined;
     this.savedCapabilities = undefined;
     const probe = record(this.codec('wifiProvisioning', 'SavedProbe'));
@@ -665,8 +754,11 @@ export class JsDeviceControls {
   }
 
   private async configureWiFi(ssid: JsValue, password: JsValue, grant: unknown,
-    connection: JsControlConnection, context: JsHostContext, useSaved = false,
-    management?: 'list_saved' | 'forget', target?: SavedWiFiTarget): Promise<JsValue> {
+    connection: JsControlConnection, context: JsHostContext,
+    { useSaved, management, target, radio, reservation }: {
+      reservation?: { mask: number; sequence: number; version: number; nonce: string; validate(): void };
+      useSaved?: boolean; management?: 'list_saved' | 'forget'; target?: SavedWiFiTarget; radio?: boolean;
+    } = {}): Promise<JsValue> {
     let authority: Record<string, JsValue>;
     try { authority = record(typeof grant === 'string' ? JSON.parse(grant) : json(grant)); }
     catch { throw controlError('invalid_input', context.operation); }
@@ -689,13 +781,17 @@ export class JsDeviceControls {
     } else if (authority.action !== 'set' && authority.action !== 'disconnect') {
       throw controlError('invalid_input', context.operation);
     }
+    // The provisioning grant is independent of the transfer. Check readiness before
+    // touching the shared nonce, then again immediately before writing the grant.
+    const mask = reservation?.mask ?? 8;
+    const radioSequence = reservation?.sequence ?? (radio ? await this.requireRadio(mask, connection, context) : undefined);
     // Mutations and replacement queries both retire all previous deletion references.
     this.savedSnapshot = undefined;
-    const version = await this.readWiFiProvisioningVersion(connection, context);
+    const version = reservation?.version ?? await this.readWiFiProvisioningVersion(connection, context);
     if (authority.format !== `bota-wifi-config-v${version}`) {
       throw controlError('unsupported_capability', context.operation);
     }
-    const nonce = await this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context, { length: 16 });
+    const nonce = reservation?.nonce ?? await this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context, { length: 16 });
     // An ATT MTU of 517 can carry 514 bytes, but a GATT attribute value holds at most 512.
     const capacity = Math.min(this.capacity(connection), 512);
     const prepared = record(this.codec('wifiProvisioning', { Create: {
@@ -715,9 +811,14 @@ export class JsDeviceControls {
           if (wire.length > capacity) throw controlError('protocol_error', context.operation);
           return this.codec('wifiProvisioning', { Result: { id, bytes: wire } });
         }, async beginResults => {
-          for (const chunk of chunks) await this.writeBytes(chunk, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_GRANT', connection, context);
-          await this.writeBytes(credentials, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_CREDENTIAL', connection, context, () => {
+          if (radio) await this.requireRadio(mask, connection, context, radioSequence);
+          const check = () => {
+            reservation?.validate();
             if (Date.now() >= expiry) throw controlError('invalid_input', context.operation);
+          };
+          for (const chunk of chunks) await this.writeBytes(chunk, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_GRANT', connection, context, check);
+          await this.writeBytes(credentials, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_CREDENTIAL', connection, context, () => {
+            check();
             beginResults();
           });
         });
@@ -740,14 +841,113 @@ export class JsDeviceControls {
     }
   }
 
-  private async scanWiFi(connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
-    return this.withResult('SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_SCAN', connection, context, value => {
-      const update = record(this.codec('decodeWiFiScanUpdate', { bytes: publicBytes(value) }));
-      return update.kind === 'pending' ? null : update.result ?? update;
-    }, beginResults => {
-      beginResults();
-      return this.writeEncoded('encodeWiFiScanCommand', {}, 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_SCAN', connection, context);
+  // Each command samples the current connection. The device still owns the last
+  // atomic availability check immediately before applying the radio change.
+  private async requireRadio(mask: number, connection: JsControlConnection, context: JsHostContext,
+    expectedSequence?: number): Promise<number> {
+    const address = this.address('SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_RADIO_STATUS', connection);
+    const busy = () => controlError('operation_in_progress', context.operation);
+    const attempt = this.transferRadio(context.operationId);
+    if (attempt.disabled) throw busy();
+    return this.factoryPhase(connection, context, 3000, async (local, check) => {
+      const decode = (value: JsGattValue) => {
+        try { return record(this.codec('localWifiTransfer', { op: 'RadioStatus', bytes: publicBytes(value) })); }
+        catch { attempt.disabled = true; throw busy(); }
+      };
+      let latest = 0;
+      const subscription = await this.options.gatt(local, () => this.options.ports.ble.subscribe(address, value => {
+        try { latest = Math.max(latest, Number(decode(value).sequence)); }
+        catch { attempt.disabled = true; }
+      }, local, () => { attempt.disabled = true; }));
+      try {
+        for (let i = 0; i < 2; i++) {
+          check();
+          const status = decode(await this.step(connection, local, () => this.options.ports.ble.read(address, local))
+            .catch(error => { attempt.disabled = true; throw error; }));
+          check();
+          if (attempt.disabled || status.sequence === 0xffffffff) throw busy();
+          if (Number(status.sequence) < latest) continue;
+          const phase = Number(status.transfer);
+          if (![2, 3, 4].includes(phase)) throw busy();
+          const required = phase !== 2 && mask !== 2 ? mask | 1 : mask;
+          if ((Number(status.available) & required) !== required ||
+              (expectedSequence !== undefined && status.sequence !== expectedSequence)) throw busy();
+          return Number(status.sequence);
+        }
+        throw busy();
+      } finally {
+        await this.removeSubscription(subscription, local);
+      }
     });
+  }
+
+  private async writeTransferToggle(request: JsValue, connection: JsControlConnection, context: JsHostContext) {
+    const service = 'SERVICE_BOTA_PROVISIONING', name = 'CHAR_DEVICE_SETTINGS';
+    const read = async () => publicBytes(await this.step(connection, context,
+      () => this.options.ports.ble.read(this.address(service, name, connection), context)));
+    const before = await read();
+    const plan = this.codec('planTransferToggle', { before, request });
+    if (plan === null) throw controlError('operation_in_progress', context.operation);
+    const desired = bytes(plan);
+    const expected = Array.from(desired);
+    await this.requireRadio(4, connection, context);
+    let uncertain = false;
+    if (before.some((value, index) => value !== expected[index])) {
+      let dispatched = false;
+      try {
+        await this.writeBytes(desired, service, name, connection, context, () => { dispatched = true; });
+      } catch (error) {
+        // A lost ATT response may follow a committed mutation. Read the same
+        // device once, without replaying the settings or bypassing a conflict.
+        this.requireOwner(connection, context);
+        const e = error as { attErrorCode?: number; code?: string };
+        if (e?.attErrorCode === 0x81) {
+          // A conflict is a definite rejection. Refresh availability, never
+          // apply the old intent again after waiting for the radio.
+          try { await this.requireRadio(4, connection, context); }
+          catch { this.requireOwner(connection, context); }
+          throw error;
+        }
+        if (!dispatched || e?.attErrorCode !== undefined || e?.code === 'characteristic_not_found' ||
+            e?.code === 'service_not_found') throw error;
+        uncertain = true;
+      }
+    }
+    const after = await read();
+    if (uncertain) {
+      await this.decodeRead('decodeWiFiStatus', 'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_STATUS', connection, context);
+    }
+    if (after.length !== expected.length || after.some((v, i) => v !== expected[i])) {
+      throw controlError('invalid_response', context.operation);
+    }
+  }
+
+  private async scanWiFi(connection: JsControlConnection, context: JsHostContext): Promise<JsValue> {
+    let pending = false;
+    try {
+      return await this.withResult('SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_SCAN', connection, context, value => {
+        try {
+          const update = record(this.codec('decodeWiFiScanUpdate', { bytes: publicBytes(value) }));
+          if (update.kind === 'pending') return null;
+          pending = false;
+          return update.result ?? update;
+        } catch (error) {
+          // A decoded device rejection is terminal. Malformed notifications
+          // leave the command's outcome unknown.
+          if ((error as { code?: string })?.code === 'protocol_rejected') pending = false;
+          throw error;
+        }
+      }, beginResults => this.writeBytes(bytes(this.codec('encodeWiFiScanCommand', {})),
+        'SERVICE_BOTA_WIFI_CONFIG', 'CHAR_WIFI_SCAN', connection, context, () => {
+          pending = true;
+          beginResults();
+        }));
+    } catch (error) {
+      if (pending && (error as { attErrorCode?: number })?.attErrorCode !== 0x81) {
+        this.uncertainWifiScan = connection.generation;
+      }
+      throw error;
+    }
   }
 
   private requireDiagnosticsIdle(context: JsHostContext): void {

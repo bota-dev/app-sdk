@@ -20,6 +20,15 @@ export function runManagedRouteConformance(codec, success, check, same) {
   function reduce(event) {
     return success(codec('reduceManagedUpload', { input: JSON.parse(JSON.stringify(input)), event: event }), 'Managed route reduction');
   }
+  // Exercise both halves of the little-endian seconds field without BigInt.
+  var audio = Array(336).fill(0);
+  audio.splice(0, 12, 66, 79, 84, 65, 82, 67, 80, 84, 2, 0, 80, 1);
+  audio[32] = 1; audio[36] = 1; audio[40] = 5; audio[44] = 1;
+  var boundary = (4294967296 + 5) * 1000;
+  same(reduce({ type: 'DeliveryReceipt', receipt: audio, nowMs: boundary - 1 }).value.expired,
+    false, 'Valid through the final millisecond');
+  same(reduce({ type: 'DeliveryReceipt', receipt: audio, nowMs: boundary }).value.expired,
+    true, 'Expired at the signed boundary');
   ['', '/v1', '/proxy/projects/proj_a'].forEach(function (prefix) {
     input.scope.apiBasePath = prefix;
     var plan = reduce({ type: 'CreateRecording' }).value;

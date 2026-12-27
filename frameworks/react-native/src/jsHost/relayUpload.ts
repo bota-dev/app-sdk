@@ -71,7 +71,7 @@ export class RelayLease {
 }
 
 export async function uploadRelayParts(
-  sessionId: string, length: number, request: (offset?: number, count?: number) => Promise<string>,
+  sessionId: string, length: number, request: (offset?: number, count?: number, restore?: boolean) => Promise<string>,
   acknowledged: (offset: number) => Promise<void>,
 ): Promise<void> {
   if (!Number.isSafeInteger(length) || length < 1 || length > 512 * CHUNK_BYTES) throw conflict();
@@ -83,10 +83,18 @@ export async function uploadRelayParts(
         (next !== length && next % CHUNK_BYTES !== 0)) {
       throw conflict();
     }
-    return { offset: next, result: reply.result };
+    return { offset: next, result: reply.result, pending: reply.restore_pending===true };
   }
-  let { offset } = checkpoint(await request());
-  await acknowledged(offset);
+  let status=checkpoint(await request());
+  await acknowledged(status.offset);
+  while (status.pending) {
+    if (status.offset>=length) throw conflict();
+    const next=checkpoint(await request(undefined,undefined,true));
+    if (next.offset<=status.offset || next.offset>=length) throw conflict();
+    status=next;
+    await acknowledged(status.offset);
+  }
+  let {offset}=status;
   while (offset < length) {
     const count = Math.min(CHUNK_BYTES, length - offset);
     const ack = checkpoint(await request(offset, count));

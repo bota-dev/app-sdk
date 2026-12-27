@@ -44,10 +44,11 @@ export function createNativeLocalWifiPort(
     if (c.signal.aborted) fail('cancelled', c);
     if (owner !== undefined && key(c) !== owner) fail('stale_host_owner', c);
   };
+  const available = () => !!native && typeof options?.assertOwner === 'function' &&
+    ['preflight', 'createLease', 'join', 'open', 'read', 'closeReader', 'closeLease']
+      .every(name => typeof native[name as keyof NativeLocalWifiTransport] === 'function');
   const module = (c: JsHostContext): NativeLocalWifiTransport => {
-    if (!native || typeof options?.assertOwner !== 'function' ||
-        ['preflight', 'createLease', 'join', 'open', 'read', 'closeReader', 'closeLease']
-          .some(name => typeof native[name as keyof NativeLocalWifiTransport] !== 'function')) {
+    if (!native || !available()) {
       return fail('unsupported_capability', c);
     }
     return native;
@@ -67,6 +68,7 @@ export function createNativeLocalWifiPort(
     try { options.onTransferInterrupted?.(reason, saved); } catch { /* Observers cannot own cleanup. */ }
   };
   return {
+    supportsHandover: available() && typeof native?.post === 'function' && typeof native?.commitHandover === 'function',
     ...(options.onControlRenewalRequired ? {
       controlRenewalRequired(offset: string) { options.onControlRenewalRequired!(offset); },
     } : {}),
@@ -96,7 +98,7 @@ export function createNativeLocalWifiPort(
         bearer: encodeBase64Url(material.downloadToken) };
       await preflight(os, context);
       await options.assertOwner(captured.peripheralId, context); check(context);
-      const handle = await os.createLease();
+      let handle = await os.createLease();
       let retired = false, closing: Promise<void> | undefined;
       let protectedLease = false, joined = false;
       const service = (active: boolean) => {
@@ -179,6 +181,46 @@ export function createNativeLocalWifiPort(
                 result.contentType !== (ok ? 'application/octet-stream' : 'text/plain')) return fail('invalid_input', c);
             return { status: result.status, bytes: Uint8Array.from(data) };
           } finally { posting = false; }
+        },
+        async rejoinHandover(remainingMs: number, c: JsHostContext) {
+          check(c, owner);
+          if (retired || !committed || opened || posting || !Number.isFinite(remainingMs) ||
+              remainingMs <= 30000 || remainingMs > 7200000) return fail('stale_host_owner', c);
+          const deadline = performance.now() + remainingMs;
+          const previous = handle;
+          service(false);
+          try { await os.closeLease(previous); }
+          catch { return fail('cleanup_incomplete', c); }
+          joined = false;
+          check(c, owner);
+          await preflight(os, c);
+          check(c, owner);
+          const replacement = await os.createLease();
+          if (retired || c.signal.aborted || replacement === previous) {
+            await os.closeLease(replacement);
+            return fail('stale_host_owner', c);
+          }
+          handle = replacement;
+          closingReader = undefined;
+          committed = false;
+          try {
+            await execute(c, async () => {
+              const budget = Math.floor(deadline - performance.now());
+              if (budget <= 30000) return fail('timeout', c);
+              options.onSystemNetworkChooserChange?.(true);
+              try {
+                const result = await os.join(handle, JSON.stringify({ ssid, password, remainingMs: budget }));
+                check(c, owner);
+                const left = Math.floor(deadline - performance.now());
+                if (left <= 30000) return fail('timeout', c);
+                await os.commitHandover!(handle, left);
+                check(c, owner);
+                joined = true;
+                committed = true;
+                if (!retired && result === 'foreground_service') service(true);
+              } finally { options.onSystemNetworkChooserChange?.(false); }
+            });
+          } catch (error) { await close(); throw error; }
         },
         async commitHandover(remainingMs: number, c: JsHostContext) {
           check(c, owner);

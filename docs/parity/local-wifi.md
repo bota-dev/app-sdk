@@ -14,6 +14,21 @@ the optional marker capability and Bota recipient before installing authority. I
 are supplied alongside the unchanged encrypted-v2 capability bytes. There is no
 automatic channel takeover or second upload queue.
 
+The Rust core plans transfer-setting changes against the current device model
+and frame. The host owns BLE reads, writes and readback. Rust also parses the
+signed delivery receipt headers, including both times in a marked pair, and
+checks the binding of a renewal to its predecessor. The host checks validity
+again before sending a queued receipt to the device. Signature verification
+and deletion authority remain with the existing verifiers.
+
+Single recording and batch transfers use the same capability reader. A marked
+recording needs 0004. Before a grant, only a confirmed missing optional 0005
+or 0007 on this connection can select the older marked path. An unsupported
+marked tail stays out of the batch. Malformed replies, timeouts, cancellation
+and authorization failures cannot select another path. Exercise these cases
+through the managed host in `localWifi.test.mjs` and repeat them on firmware
+before rollout.
+
 | Component | Responsibility |
 | --- | --- |
 | Rust local control/receive modules | Exact codecs, signed-purpose/AEAD framing, counters, receive/checkpoint transitions and immutable object checks |
@@ -249,10 +264,51 @@ The JavaScript-only runtime fixture also converts the local WiFi Codegen
 declaration to a structural interface. Its package checks reject React Native
 imports and TurboModule inheritance, including in declaration files.
 
+## Marker HTTPS qualification
+
+The [separate marked trial](../../protocol/local-wifi-handover-v1.md#marker-https-trial)
+keeps the existing `0004` BLE path and ordinary `0005` handover unchanged.
+Use the following end-to-end checklist for the candidate extension.
+
+- [x] Exercise descriptor and index validation, document verification, exact
+  Range handling and independent durable readback in the shared SDK core.
+- [x] For a paired marked host, retry an interrupted index or page only after
+  authenticated ACTIVE. Re-read the immutable index and saved documents.
+  Reopen at the last verified document boundary independently of audio P.
+  Reject a changed snapshot, expired deadline or a local storage error.
+- [x] Exercise the dedicated control grant and marked preacceptance with database-backed
+  HTTP tests. Reject a changed envelope, descriptor or document. Verify that audio READY
+  waits for the marker documents and publication produces both receipts.
+- [ ] Confirm the on-wire values and matched vectors with the firmware team.
+- [ ] Qualify firmware PREPARE, the three serialized resources, disconnect,
+  STOP, receipt verification and device cleanup.
+- [x] Exercise automatic discovery with the generated JS core and simulated ports.
+  Use the same scoped file reader for audio and marker documents. Reopen the queue
+  after a lost marker response with the ordinary handover option disabled.
+- [ ] Qualify the real native readers, BLE discovery and App recovery on both platforms.
+- [ ] With no SIM, disable BLE before the index, interrupt a page and audio,
+  publish on router B, then confirm once on trusted reconnect on both platforms.
+
+## Paired transfer extensions
+
+The managed React Native backend accepts an ordered tail in `target.batch`. The App
+reserves eligible captures and leaves unknown or retained items for recovery.
+0008 discovery limits admission. Each recording has a distinct material context,
+persisted acceptance and EOF. The scheduler owns the network until the final release.
+The protocol and supported radio transitions are in the
+[paired firmware contract](../../protocol/local-wifi-transfer-extensions.md).
+Ordinary direct replacement requires an unwritten preaccepted Dashboard session
+and independent device authorization. A marked direct transfer uses the separate
+[marked recovery contract](../../protocol/local-wifi-transfer-extensions.md#recovery-of-a-marked-direct-writer).
+Apply migrations through 231 and upgrade the API and workers before admission.
+Test both directions with paired firmware before rollout.
+
 ## HTTPS handover integration checklist
 
 Revision 0.6 keeps the 0.5 firmware wire format. The pilot covers a single
-ordinary managed recording on Dashboard. Keep it disabled by default. The
+ordinary managed recording on Dashboard. The Demo automatically requests the
+qualified path with a matching SDK, native commit and file range upload.
+The service and peer still require independent admission. The
 checked items describe local source and component coverage. Board, deployment
 and release evidence is still required for the unchecked items.
 
@@ -270,6 +326,16 @@ and release evidence is still required for the unchecked items.
   disconnect after dispatch. Require a matching ACTIVE before GET. After commit
   replace the admission timers, cancel and join GET before STOP and query
   historical OFF on trusted BLE. Keep profile 2 and marked transfers separate.
+- [x] Clip admission by the remaining cloud lease immediately before dispatch.
+  After commit, allow at most two recovery attempts for an interrupted GET.
+  Close the reader, replace a lost OS lease if needed and require pinned STATUS
+  for the same ACTIVE grant before reopening. Recreate the receiver from
+  PREPARED and manifest frames held in memory, then verify the journal and
+  local prefix. A complete verified file can go straight to FINISH. A reply
+  with 30 seconds or less left reserves the remaining budget for STOP.
+- [x] Verify historical FINISHED evidence against the original delivery and
+  the full local file on trusted reconnect before resuming publication.
+  Keep an unknown or mismatched outcome pending.
 - [x] Connect durable registration, EOF, file ranges, server reconciliation and
   the scoped app queue. Simulate an interrupted registration, lost response,
   account change, day-seven dormancy and day-eight wake without a BLE connection.

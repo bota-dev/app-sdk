@@ -9,6 +9,13 @@
 #import "BotaDeviceSDK-Swift.h"
 #endif
 
+static NSString *BotaLocalWifiErrorCode(NSError *error) {
+  if (error.code == 2) return @"invalid_certificate";
+  if (error.code == 3) return @"local_wifi_interrupted";
+  if (error.code == 4) return @"local_wifi_lease_lost";
+  return @"local_wifi_unavailable";
+}
+
 @interface BotaLocalWifiTransport : NativeBotaLocalWifiTransportSpecBase <NativeBotaLocalWifiTransportSpec>
 @property(nonatomic, strong) BotaLocalWifiTransportBridge *transport;
 @end
@@ -21,47 +28,47 @@ RCT_EXPORT_MODULE(BotaLocalWifiTransport)
 }
 - (void)preflight:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport preflight:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)createLease:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport createLease:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)join:(NSString *)handle inputJSON:(NSString *)inputJSON resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport join:handle inputJSON:inputJSON completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)post:(NSString *)handle inputJSON:(NSString *)inputJSON resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport post:handle inputJSON:inputJSON completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)commitHandover:(NSString *)handle remainingMs:(double)remainingMs resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport commitHandover:handle remainingMs:remainingMs completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)open:(NSString *)handle inputJSON:(NSString *)inputJSON resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport open:handle inputJSON:inputJSON completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)read:(NSString *)handle maximumLength:(double)maximumLength resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport read:handle maximumLength:maximumLength completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)closeReader:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport closeReader:handle completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)closeLease:(NSString *)handle resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   [_transport closeLease:handle completion:^(NSString *value, NSError *error) {
-    if (error) reject(@"local_wifi_unavailable", @"Local WiFi operation failed", nil); else resolve(value);
+    if (error) reject(BotaLocalWifiErrorCode(error), @"Local WiFi operation failed", nil); else resolve(value);
   }];
 }
 - (void)invalidate { [_transport invalidate]; }

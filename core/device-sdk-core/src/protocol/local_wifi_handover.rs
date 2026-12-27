@@ -88,6 +88,7 @@ pub fn local_wifi_control_grant(
         .open(session)
 }
 pub struct LocalWifiHandover {
+    marked: bool,
     session: u64,
     owner: u32,
     grant: [u8; 16],
@@ -117,8 +118,31 @@ impl LocalWifiHandover {
         session: u64,
         owner: u32,
     ) -> Result<LocalWifiGrantPair, DeviceSdkError> {
+        Self::parse_scoped(json, session, owner, false)
+    }
+
+    pub fn parse_marked(
+        json: &str,
+        session: u64,
+        owner: u32,
+    ) -> Result<LocalWifiGrantPair, DeviceSdkError> {
+        Self::parse_scoped(json, session, owner, true)
+    }
+
+    fn parse_scoped(
+        json: &str,
+        session: u64,
+        owner: u32,
+        marked: bool,
+    ) -> Result<LocalWifiGrantPair, DeviceSdkError> {
         let g: Pair = serde_json::from_str(json).map_err(|_| invalid())?;
-        if g.format != "bota-local-wifi-handover-v1"
+        let format = if marked {
+            "bota-local-wifi-handover-marked-v1"
+        } else {
+            "bota-local-wifi-handover-v1"
+        };
+        let magic = if marked { b"BOTAWFM1" } else { b"BOTAWFH1" };
+        if g.format != format
             || !(1..=7200).contains(&g.expires_in_seconds)
             || owner == 0
             || session == 0
@@ -141,7 +165,7 @@ impl LocalWifiHandover {
         for (i, v) in grant.iter_mut().enumerate() {
             *v = u8::from_str_radix(&g.grant_id[2 * i..2 * i + 2], 16).map_err(|_| invalid())?;
         }
-        if &envelope[..8] != b"BOTAWFH1"
+        if &envelope[..8] != magic
             || envelope[8..52] != ble[8..52]
             || grant == [0; 16]
             || key.as_slice() == [0; 32]
@@ -150,6 +174,7 @@ impl LocalWifiHandover {
         }
         Ok((
             Self {
+                marked,
                 session,
                 owner,
                 grant,
@@ -200,7 +225,12 @@ impl LocalWifiHandover {
         {
             return Err(invalid());
         }
-        let mut body = vec![p::LOCAL_WIFI_HANDOVER_VERSION, op, 0, 0];
+        let version = if self.marked {
+            2
+        } else {
+            p::LOCAL_WIFI_HANDOVER_VERSION
+        };
+        let mut body = vec![version, op, 0, 0];
         body.extend(self.session.to_le_bytes());
         body.extend(self.owner.to_le_bytes());
         body.extend(self.grant);
@@ -211,7 +241,11 @@ impl LocalWifiHandover {
             body.extend_from_slice(finish);
         }
         let mut m = Hmac::<Sha256>::new_from_slice(&self.key).map_err(|_| invalid())?;
-        m.update(p::LOCAL_WIFI_HANDOVER_AAD);
+        m.update(if self.marked {
+            b"bota/local-wifi/marked/v1/request"
+        } else {
+            p::LOCAL_WIFI_HANDOVER_AAD
+        });
         m.update(&body);
         body.extend_from_slice(&m.finalize().into_bytes());
         let entry = (op, Sha256::digest(&body).into());

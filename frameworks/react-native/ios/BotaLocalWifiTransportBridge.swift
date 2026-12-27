@@ -2,9 +2,12 @@
 import BotaAppSDK
 #endif
 import Foundation
+import Network
 #if canImport(UIKit)
 import UIKit
 #endif
+
+private enum LocalWiFiReadError: Error { case interrupted }
 
 @MainActor protocol LocalWiFiAssociation: AnyObject {
     func join(ssid: String, password: String) async throws
@@ -23,6 +26,7 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
         var joining: Task<Void, any Error>?
         var didJoin = false
         var handover = false
+        var suspended = false
         var opened = false
         var readerRetiring = false
         var deadline = DispatchTime.now()
@@ -67,10 +71,32 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
         if observer == nil {
             observer = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                 object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.retireCurrent() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    guard let owner = self.current, owner.handover, !owner.retiring else {
+                        self.retireCurrent()
+                        return
+                    }
+                    owner.suspended = true
+                    owner.active?.cancel()
+                }
             }
         }
         #endif
+    }
+    @MainActor private func readerEntry(_ id: String) async throws -> Entry {
+        let owner = try entry(id)
+        while owner.handover && !owner.retiring && !owner.readerRetiring && !destroyed && !isForeground() {
+            guard DispatchTime.now() < owner.deadline else { throw LocalWiFiTransportError.timeout }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try foreground()
+        guard current === owner, !owner.retiring, !owner.readerRetiring else { throw LocalWiFiTransportError.closed }
+        if owner.suspended {
+            owner.suspended = false
+            throw LocalWiFiReadError.interrupted
+        }
+        return owner
     }
     @MainActor private func entry(_ id: String) throws -> Entry {
         guard let current, current.id == id else { throw LocalWiFiTransportError.closed }
@@ -87,8 +113,18 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
         _ action: @escaping @MainActor @Sendable () async throws -> String?) {
         Task { @MainActor in
             do { completion(try await action(), nil) }
-            catch { completion(nil, NSError(domain: "BotaLocalWiFi", code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Local WiFi operation failed"])) }
+            catch {
+                let code: Int
+                switch error {
+                case LocalWiFiTransportError.invalidCertificate, NWError.tls(_): code = 2
+                case NWError.posix(.ENETRESET), NWError.posix(.EHOSTUNREACH), NWError.posix(.ENETUNREACH): code = 4
+                case LocalWiFiReadError.interrupted, NWError.posix(.ECONNRESET),
+                     NWError.posix(.ECONNABORTED), NWError.posix(.ETIMEDOUT): code = 3
+                default: code = 1
+                }
+                completion(nil, NSError(domain: "BotaLocalWiFi", code: code,
+                    userInfo: [NSLocalizedDescriptionKey: "Local WiFi operation failed"]))
+            }
         }
     }
     @objc(preflight:)
@@ -177,8 +213,7 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
     @objc(open:inputJSON:completion:)
     public func open(_ id: String, inputJSON: String, completion: @escaping @Sendable (String?, NSError?) -> Void) {
         dispatch(completion) {
-            try self.foreground()
-            let owner = try self.entry(id), data = try self.input(inputJSON)
+            let owner = try await self.readerEntry(id), data = try self.input(inputJSON)
             guard !owner.retiring, !owner.readerRetiring, owner.didJoin, !owner.opened, owner.active == nil,
                   let ipv4 = data["ipv4"] as? String, let port = data["port"] as? Int, let portValue = UInt16(exactly: port),
                   let hex = data["spkiHex"] as? String, hex.count == 64,
@@ -199,16 +234,16 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
             }
             owner.active = task
             defer { owner.active = nil }
-            let value = try await task.value
+            let result = await task.result
             guard !owner.retiring, !owner.readerRetiring else { throw LocalWiFiTransportError.closed }
-            return value
+            if owner.suspended { _ = try await self.readerEntry(id) }
+            return try result.get()
         }
     }
     @objc(read:maximumLength:completion:)
     public func read(_ id: String, maximumLength: Double, completion: @escaping @Sendable (String?, NSError?) -> Void) {
         dispatch(completion) {
-            try self.foreground()
-            let owner = try self.entry(id)
+            let owner = try await self.readerEntry(id)
             guard !owner.retiring, !owner.readerRetiring, owner.active == nil, let http = owner.http,
                   maximumLength.isFinite, (1...65_536).contains(maximumLength), maximumLength.rounded(.down) == maximumLength else {
                 throw LocalWiFiTransportError.invalidInput
@@ -216,9 +251,10 @@ public final class BotaLocalWifiTransportBridge: NSObject, @unchecked Sendable {
             let task = Task<String?, any Error> { try await http.read(maximumLength: Int(maximumLength))?.base64EncodedString() }
             owner.active = task
             defer { owner.active = nil }
-            let value = try await task.value
+            let result = await task.result
             guard !owner.retiring, !owner.readerRetiring else { throw LocalWiFiTransportError.closed }
-            return value
+            if owner.suspended { _ = try await self.readerEntry(id) }
+            return try result.get()
         }
     }
     @MainActor private func closeReader(_ owner: Entry) async {

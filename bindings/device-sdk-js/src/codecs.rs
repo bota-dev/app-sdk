@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bota_device_sdk_core::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol as wire,
-    model::{DeviceState, DeviceStatus},
+    model::{DeviceModel, DeviceState, DeviceStatus},
     protocol::*,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -89,16 +89,23 @@ struct BoundDeviceModel {
     binding_generation: u64,
 }
 
-fn settings_model(model: &str) -> Option<&'static str> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferToggle {
+    before: Vec<u8>,
+    request: Settings,
+}
+
+fn settings_model(model: &str) -> Option<DeviceModel> {
     match model {
-        "pin" | "bota_pin" | "Bota Pin" => Some("pin"),
-        "pin_4g" | "bota_pin_4g" | "Bota Pin 4G" => Some("pin_4g"),
-        "note" | "bota_note" | "Bota Note" => Some("note"),
+        "pin" | "bota_pin" | "Bota Pin" => Some(DeviceModel::Pin),
+        "pin_4g" | "bota_pin_4g" | "Bota Pin 4G" => Some(DeviceModel::Pin4g),
+        "note" | "bota_note" | "Bota Note" => Some(DeviceModel::Note),
         _ => None,
     }
 }
 
-fn connection_settings_model(request: &Settings) -> Result<&'static str, DeviceSdkError> {
+fn connection_settings_model(request: &Settings) -> Result<DeviceModel, DeviceSdkError> {
     let observed = settings_model(&request.model);
     let Some(hint) = &request.bound_model else {
         return observed.ok_or_else(|| invalid("unsupported device model"));
@@ -378,6 +385,7 @@ impl CodecState {
             | "decodeConnectionSettings"
             | "decodeConnectionSettingsRaw"
             | "encodeConnectionSettings"
+            | "planTransferToggle"
             | "encodeRecordingControlCommand"
             | "decodeRecordingControlResult"
             | "decodeRecordingControlNotification"
@@ -522,8 +530,17 @@ impl CodecState {
             "encodeConnectionSettings" => {
                 let request: Settings = input(value)?;
                 let model = connection_settings_model(&request)?;
-                output(&dto::encode_connection_settings_dto(
-                    request.settings,
+                output(&encode_connection_settings(
+                    &dto::settings_from_web(request.settings)?,
+                    model,
+                )?)
+            }
+            "planTransferToggle" => {
+                let TransferToggle { before, request } = input(value)?;
+                let model = connection_settings_model(&request)?;
+                output(&plan_transfer_toggle(
+                    &before,
+                    &dto::settings_from_web(request.settings)?,
                     model,
                 )?)
             }
@@ -1388,6 +1405,11 @@ fn metadata() -> Value {
         CHAR_LOCAL_WIFI_CAPABILITIES,
         CHAR_LOCAL_WIFI_MARKERS,
         CHAR_LOCAL_WIFI_HANDOVER,
+        CHAR_LOCAL_WIFI_RADIO_STATUS,
+        CHAR_LOCAL_WIFI_BATCH,
+        CHAR_LOCAL_WIFI_PREFIX,
+        CHAR_LOCAL_WIFI_RETURN,
+        CHAR_LOCAL_WIFI_MARKER_HTTPS,
         CHAR_LOCAL_WIFI_CONTROL,
         CHAR_LOCAL_WIFI_EVENT,
         LOCAL_WIFI_LINK_OPEN,

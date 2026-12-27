@@ -770,18 +770,7 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
         request.capabilities.maximum_signed_blob_bytes,
     )?;
     let ordinary = &input.bytes[..wire::COMPLETION_RECEIPT_V2_FIXED_LENGTH];
-    if &ordinary[wire::COMPLETION_RECEIPT_V2_MAGIC_OFFSET
-        ..wire::COMPLETION_RECEIPT_V2_MAGIC_OFFSET + wire::COMPLETION_RECEIPT_V2_MAGIC_WIDTH]
-        != wire::COMPLETION_RECEIPT_V2_MAGIC
-        || read_u16(ordinary, wire::COMPLETION_RECEIPT_V2_VERSION_OFFSET)
-            != u16::from(wire::ENCRYPTED_UPLOAD_V2_DOCUMENT_VERSION)
-        || usize::from(read_u16(
-            ordinary,
-            wire::COMPLETION_RECEIPT_V2_TOTAL_LENGTH_OFFSET,
-        )) != wire::COMPLETION_RECEIPT_V2_FIXED_LENGTH
-    {
-        return Err(invalid("completion receipt shape is invalid"));
-    }
+    validate_completion_receipt_header(ordinary)?;
     let mut expected_context = None;
     let generic = if input.authorization.is_empty() {
         false
@@ -862,9 +851,6 @@ fn admit_receipt(input: Receipt) -> Result<AdmittedDocument, DeviceSdkError> {
         markers_required: input.markers_required,
         sha256: Sha256::digest(ordinary).into(),
     })
-}
-fn read_u16(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
 }
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([

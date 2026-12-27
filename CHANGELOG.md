@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve device settings during STA toggles and check receipt expiry and renewal in the shared Rust core. Use the same marked HTTPS capability checks for individual recordings and mixed batches.
+
+- Add capability-gated React Native SoftAP batch transfers, marked HTTPS delivery, radio controls during transfer, and recovery after a direct writer expires. Retry device confirmation separately and let the original owner abandon eligible pending deliveries.
+
 ## 2.0.0-beta.27 (candidate)
 
 - On compatible devices, React Native can take over a SoftAP download over HTTPS and defer delivery until internet access returns. Preserve verified progress when switching from Wi-Fi to BLE and check receipts for marked recordings.

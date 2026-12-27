@@ -74,8 +74,22 @@ export type EncryptedUploadV2PendingCreate =
   | { phase: 'recording_create_unknown' }
   | { phase: 'session_create_unknown'; recordingId: string };
 export interface EncryptedUploadV2SyncTarget {
+  /** Ordered, fresh or resumable captures following the head. Admission is conditional on B1 discovery. */
+  batch?: {
+    recordings: readonly BotaEncryptedUploadV2Recording[];
+    resumeOnly?: readonly boolean[];
+    onState(index: number, state: EncryptedUploadV2RecoveryState): Promise<void>;
+    onAccepted(index: number): Promise<void>;
+    onStored(index: number): Promise<void>;
+    onProgress?(index: number, completed: string, total: string): void;
+  };
   /** Set false when app evidence rules out creation even without a local session pointer. */
   allowCreate?: boolean;
+  /** Require the original local Wi-Fi publication, its saved EOF and a terminal confirmation. */
+  confirmationOnly?: boolean;
+  /** Permit only the already negotiated return for this exact journal. */
+  directReturnKey?: string;
+  onDirectReturned?(): Promise<void>;
   /** Optional evidence from the same private legacy session journal. Never log these fields. */
   priorAuthorizationNonceSha256?: string;
   priorRecoveryNonceBase64?: string;
@@ -83,6 +97,8 @@ export interface EncryptedUploadV2SyncTarget {
   pendingCreate?: EncryptedUploadV2PendingCreate;
   /** Awaited before continuing. Publication alone never proves device confirmation. */
   onRecoveryState?: (state: EncryptedUploadV2RecoveryState) => void | Promise<void>;
+  /** Emitted only after the server verified a scoped release or device acceptance. */
+  onDirectTransfer?(state:'pending'|'device'): void;
   /** Pending starts at TAKEOVER dispatch. Only active authorizes leaving Bluetooth. */
   onHandoverState?: (state: 'pending' | 'active') => void;
   /** Requested route. A published receipt always uses its original owner. */
@@ -96,8 +112,12 @@ export interface EncryptedUploadV2SyncTarget {
 }
 
 export interface EncryptedUploadV2Backend {
+  readonly supportsLocalWifiBatch?: boolean;
+  readonly supportsLocalWifiAbandon?: boolean;
+  readonly supportsConfirmationOnly?: boolean;
   /** One cloud-only pass for an authenticated binding. Use wake on network or user events. */
-  resumeLocalWifiDeliveries?(target: { deviceId: string; bindingGeneration: number; wake: boolean; signal?: AbortSignal;
+  resumeLocalWifiDeliveries?(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
+      onDirectPublished?: (captureKey: string) => Promise<boolean>;
       shouldResume?: (captureKey: string) => Promise<boolean> }):
     Promise<Array<{ captureKey: string; uuid: string; generation: number; state: import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult }>>;
   /** Local route hint only. Older adapters or journals without a known route return undefined. */
@@ -146,6 +166,10 @@ export function createManagedEncryptedUploadV2Backend(
     if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
     const pending = target.pendingCreate && { ...target.pendingCreate };
     const { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 } = target;
+    if (target.confirmationOnly && (native.supportsConfirmationOnly !== true || !native.prepareWithRecovery ||
+        target.transport !== 'local_wifi' || allowCreate !== false || pending || target.batch || target.directReturnKey)) {
+      throw new Error('Confirmation-only recovery is unavailable');
+    }
     const importedNonce = priorAuthorizationNonceSha256 !== undefined || priorRecoveryNonceBase64 !== undefined;
     if ((allowCreate !== undefined && typeof allowCreate !== 'boolean')
       || (importedNonce && (!target.priorUpload?.sessionId || !target.priorUpload.ownerRevision || pending))) {
@@ -236,6 +260,12 @@ export function createManagedEncryptedUploadV2Backend(
           prepared = native.prepareWithRecovery
             ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState,
               { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64,
+                ...(target.confirmationOnly ? { confirmationOnly: true } : {}),
+                ...(target.directReturnKey ? { directReturnKey: target.directReturnKey, onDirectReturned: target.onDirectReturned } : {}),
+                ...(target.transport === 'local_wifi' && target.batch?.recordings.length ? {
+                  batch: { ...target.batch, recordings: target.batch.recordings.slice(0,7).map(r => capture(device,r,target).recording) }
+                } : {}),
+                ...(target.onDirectTransfer ? { onDirectTransfer: target.onDirectTransfer } : {}),
                 ...(target.onHandoverState ? { onHandoverState: target.onHandoverState } : {}) })
             : await native.prepare(input);
         } catch (error) {
@@ -320,9 +350,16 @@ export function createManagedEncryptedUploadV2Backend(
   }
   const backend: EncryptedUploadV2Backend = {
     ...(native?.listOfflineDeliveries && native.resumeOfflineDelivery ? {
-      async resumeLocalWifiDeliveries(target: { deviceId: string; bindingGeneration: number; wake: boolean; signal?: AbortSignal;
+      supportsConfirmationOnly: native.supportsConfirmationOnly === true,
+      supportsLocalWifiBatch: typeof native.downloadAcceptedBatch === 'function',
+      supportsLocalWifiAbandon: !!native.abandonOfflineDelivery,
+      async resumeLocalWifiDeliveries(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
+      onDirectPublished?: (captureKey: string) => Promise<boolean>;
       shouldResume?: (captureKey: string) => Promise<boolean> }) {
         target = { ...target };
+        const abandon = target.abandonCaptureKey;
+        if (abandon !== undefined && (!native.abandonOfflineDelivery || !target.serialNumber || !target.wake ||
+            !/^[0-9a-f]{64}$/.test(abandon))) throw new Error('Invalid cancellation scope');
         const scope = { apiOrigin, apiBasePath: path, scopeKey: config.scopeKey, accountId: config.accountId,
           projectId: config.projectId, endUserId: config.endUserId, organizationId: config.organizationId ?? '',
           environment: config.environment, deviceId: target.deviceId, bindingGeneration: target.bindingGeneration };
@@ -358,17 +395,24 @@ export function createManagedEncryptedUploadV2Backend(
           for (const row of rows) {
             check();
             const { input, key } = JSON.parse(row);
+            if (target.serialNumber !== undefined && input.scope.serialNumber !== target.serialNumber) continue;
+            if (abandon !== undefined && abandon !== key) continue;
             if (target.shouldResume && !await target.shouldResume(key)) continue;
             check();
             id = 'offline-wifi-' + (++nextDelivery);
             try {
-              const state = await native.resumeOfflineDelivery!(JSON.stringify({ ...input, operationId: id }), target.wake);
+              const request = JSON.stringify({ ...input, operationId: id });
+              const state = abandon !== undefined
+                ? await native.abandonOfflineDelivery!(request) : await native.resumeOfflineDelivery!(request, target.wake, target.onDirectPublished && (async () => {
+                  check();
+                  return target.onDirectPublished!(key);
+                }));
               results.push({ captureKey: key as string, uuid: input.recording.uuid as string, generation: input.recording.generation as number, state });
             } catch (error) { failure ??= error; }
             finally { id = undefined; }
           }
           check();
-          if (failure) throw failure;
+          if (failure && (!results.length || abandon !== undefined)) throw failure;
           return results;
         } finally {
           subscription.remove();
@@ -400,6 +444,7 @@ export function createManagedEncryptedUploadV2Backend(
         // zero, manufacture a successor checkpoint, or replay a cloud create.
         return syncAttempt(device, recording, {
           ...target, priorUpload: error.owner, allowCreate: false,
+          directReturnKey: undefined, onDirectReturned: undefined,
           pendingCreate: undefined, priorAuthorizationNonceSha256: undefined, priorRecoveryNonceBase64: undefined,
         }, error.owner);
       }

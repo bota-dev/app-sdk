@@ -281,6 +281,40 @@ test('aborting only a stalled read releases the native lease without reporting n
   assert.equal(f.calls.filter(([op]) => op === 'closeLease').length, 1);
 });
 
+for (const disabled of [true, false]) test('rejoin keeps the committed grant and original pin, phone Wi-Fi disabled=' + disabled, async () => {
+  const f = fixture();
+  f.native.post = async (handle, raw) => {
+    const input = JSON.parse(raw);
+    assert.equal(handle, 'lease-2');
+    assert.equal(input.spkiHex, '01'.repeat(32));
+    assert.equal(input.path, '/v1/local-wifi/status');
+    return JSON.stringify({status: 200, body: Buffer.alloc(184).toString('base64'), contentType: 'application/octet-stream'});
+  };
+  f.native.commitHandover = async (id, budget) => f.calls.push(['committed', id, budget]);
+  await f.port.preflight('device', f.context);
+  const lease = await f.port.join(f.material, f.context);
+  await lease.commitHandover(120000, f.context);
+  const reader = await lease.open(request, f.context);
+  f.native.read = async () => { throw { code: 'local_wifi_lease_lost' }; };
+  await assert.rejects(reader.read(3, f.context), { code: 'local_wifi_lease_lost' });
+  await reader.close();
+  f.native.createLease = async () => 'lease-2';
+  if (disabled) {
+    f.native.preflight = async () => { throw {code: 'local_wifi_disabled'}; };
+    await assert.rejects(lease.rejoinHandover(90000, f.context), {code: 'local_wifi_disabled'});
+    assert.equal(f.calls.filter(([op]) => op === 'join').length, 1);
+  } else {
+    await lease.rejoinHandover(90000, f.context);
+    const joined = f.calls.filter(([op]) => op === 'join');
+    assert.equal(joined[1][1], 'lease-2');
+    assert.equal(joined[1][2].ssid, joined[0][2].ssid);
+    assert.ok(f.calls.find(([op,id]) => op === 'committed' && id === 'lease-2')[2] <= 90000);
+    await lease.post('/v1/local-wifi/status', new Uint8Array(469), 3000, f.context);
+  }
+  assert.equal(f.calls.filter(([op]) => op === 'secure').length, 2);
+  await lease.close();
+});
+
 test('handover cancels only the GET, joins the reader, and keeps pinned control available',async()=>{
   const f=fixture(),wait=deferred(), reading=deferred();
   f.native.post=async(id,json)=>{
@@ -301,4 +335,16 @@ test('handover cancels only the GET, joins the reader, and keeps pinned control 
   await lease.post('/v1/local-wifi/stop',new Uint8Array(80),3000,{...f.context,signal:new AbortController().signal});
   await lease.close();
   assert.deepEqual(f.calls.slice(-3).map(c=>c[0]),['cancel-reader','post','closeLease']);
+});
+
+test('automatic handover requires the full native reader, POST, lease commit and owner verifier', () => {
+  const { native, calls } = fixture();
+  const host = { ...native, async post() {}, async commitHandover() {} };
+  const options = { async assertOwner() {} };
+  assert.equal(createNativeLocalWifiPort(host, options).supportsHandover, true);
+  assert.equal(createNativeLocalWifiPort(host, {}).supportsHandover, false);
+  for (const method of Object.keys(host)) {
+    assert.equal(createNativeLocalWifiPort({ ...host, [method]: undefined }, options).supportsHandover, false, method);
+  }
+  assert.deepEqual(calls, []);
 });

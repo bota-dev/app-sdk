@@ -27,12 +27,15 @@ export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & RecordingActivityAd
 export type BotaDeviceAdapter = Partial<Omit<BotaRuntimeSpec, 'getConstants'>>;
 export type BotaNativeOperation = keyof BotaDeviceAdapter;
 export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>> & {
+  supportsConfirmationOnly?: true;
+  downloadAcceptedBatch?: import('./jsHost/uploadBackendV2').JsEncryptedUploadV2Backend['downloadAcceptedBatch'];
   listOfflineDeliveries?(scopeJSON: string, signal: AbortSignal): Promise<string[]>;
-  resumeOfflineDelivery?(inputJSON: string, wake: boolean): Promise<import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult>;
+  abandonOfflineDelivery?(inputJSON: string): Promise<'stopped'>;
+  resumeOfflineDelivery?(inputJSON: string, wake: boolean, retire?: () => Promise<boolean>): Promise<import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult>;
   remainingRelayMs?(operationId: string): number | undefined;
   prepareWithRecovery?(inputJSON: string, pendingPhase?: EncryptedUploadV2PendingCreate['phase'],
     onState?: EncryptedUploadV2SyncTarget['onRecoveryState'],
-    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64' | 'onHandoverState'>): Promise<string>;
+    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'confirmationOnly' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64' | 'onHandoverState' | 'onDirectTransfer' | 'batch' | 'directReturnKey' | 'onDirectReturned'>): Promise<string>;
   inspectManagedRecovery?(captureJSON: string, signal: AbortSignal): Promise<{ transport: 'ble' | 'local_wifi' } | undefined>;
 };
 

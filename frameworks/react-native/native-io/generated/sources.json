@@ -37,17 +37,17 @@
   {
     "source": "frameworks/react-native/ios/BotaLocalWifiTransportBridge.swift",
     "destination": "apple/BotaLocalWifiTransportBridge.swift",
-    "sha256": "9c143d50cc3512a8672e65acfce197e9476de91a022e74d8e7134f39dc7c5dda"
+    "sha256": "16697c42f2d3c79e9a1fdc28167fabe979c609b020cbbdb48d811193c4072950"
   },
   {
     "source": "frameworks/react-native/ios/BotaLocalWifiTransport.mm",
     "destination": "apple/BotaLocalWifiTransport.mm",
-    "sha256": "f9366f0592fe9308af93e32a0c1236c67401b243b88d78364fe0d8b536fa47bf"
+    "sha256": "0651aae8857cc44ff7d4f3e2216ed87e56fec07e9264de2b7edaf844b87e55de"
   },
   {
     "source": "frameworks/react-native/android/src/main/java/dev/bota/sdk/reactnative/localwifi/BotaLocalWifiTransportModule.kt",
     "destination": "android/BotaLocalWifiTransportModule.kt",
-    "sha256": "02af2db53b29b00fc4c966a2acb7d36539398c79b69fd527adffb988f366ee94"
+    "sha256": "155de0ccdef8b6a9c8ce124ec9dd9226683457b53c399f0713255dc798a0fe81"
   },
   {
     "source": "frameworks/react-native/src/specs/NativeBotaLocalWifiTransport.ts",

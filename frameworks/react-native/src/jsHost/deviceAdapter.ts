@@ -7,6 +7,8 @@ import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
   NativeEncryptedUploadV2ProfileDecision, NativeEncryptedUploadV2Recording, NativeStreamingUploadDestination,
 } from '../specs/NativeBotaDeviceSDK';
+import { toNativeConnectionSettings } from '../client';
+import type { DeviceConnectionSettings } from '../models/Device';
 import { formatAdvertisedMac, publicDeviceType } from '../deviceModel';
 import { SDK_PACKAGE, SDK_VERSION } from '../sdkIdentity';
 import type { BotaDeviceAdapter } from '../runtimeAdapter';
@@ -20,7 +22,7 @@ import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceContr
 import { JsFileEffects } from './fileEffects';
 import { JsEncryptedUploadV2Catalog, JsEncryptedUploadV2Host, JsUploadContextExchange } from './encryptedUploadV2';
 import type { JsEncryptedUploadV2Material } from './encryptedUploadV2';
-import { bleResumeWriteBytes, bleSource, checkpointCoversRecording, planBleCheckpoint, planWifiProposal, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
+import { readPrefixFlags, bleResumeWriteBytes, bleSource, checkpointCoversRecording, planBleCheckpoint, planWifiProposal, readTransferCheckpoint, useWifiForTransfer } from './transferCheckpoint';
 import { JsMaterialEffects } from './materialEffects';
 import { JsStreamingEffects } from './streamingEffects';
 import { validateJsHostPorts } from './ports';
@@ -32,6 +34,7 @@ declare const performance: { now(): number };
 
 export interface JsDeviceAdapterOptions {
   bleDiagnostics?: BleDiagnostics;
+  transferRadioControls?: boolean;
   earlyReconnectProbe?: boolean;
   isGattConnected?(peripheralId: string): Promise<boolean>;
   backgroundReconnect?: () => boolean;
@@ -50,11 +53,17 @@ export interface JsDeviceAdapterOptions {
 export type JsDeviceAdapter = BotaDeviceAdapter & {
   exportFirmwareLogs(target: {id:string; serialNumber:string}, file: FirmwareLogFile, signal: AbortSignal): Promise<void>;
   openActiveDiagnostics(device: {id:string; serialNumber:string}, access:DiagnosticAccess, signal:AbortSignal): Promise<ActiveDiagnosticSession>;
+  writeConnectionSettingsWithSignal(device: {id: string; serialNumber: string},
+    settings: DeviceConnectionSettings, signal: AbortSignal): Promise<void>;
+  scanWiFiWithSignal(device: {id: string; serialNumber: string}, signal: AbortSignal): Promise<import('../models/Device').DeviceWiFiScanResult>;
+  transferWiFi(device: {id: string; serialNumber: string}, request: import('./deviceControls').TransferWiFiRequest,
+    authorize: import('./deviceControls').TransferWiFiAuthorize, validate: () => void): Promise<import('../models/Device').SavedWiFiResult>;
   withCommandGrant: GrantControlLease;
   reconnectKnown(serial: string, id: string, signal: AbortSignal): Promise<NativeConnectedDevice>;
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
   supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal, markersRequired?: boolean): Promise<boolean>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
+  verifyWifiOff(operationId: string, grant: Uint8Array): Promise<void>;
   readNonce(operationId: string): Promise<string>;
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
   context(operationId: string, signal?: AbortSignal): JsHostContext;
@@ -83,7 +92,14 @@ const transferControls = new Set([
   'readFindBindingChallenge', 'confirmFindBinding', 'requestFindDevice',
 ]);
 
+const radioControls = new Set([
+  'readWiFiStatus', 'readConnectionSettings', 'readWiFiProvisioningVersion',
+  'scanWiFiNetworks', 'writeConnectionSettings', 'configureSecureWiFi', 'connectSavedWiFi',
+  'transferWiFi', 'readSavedWiFiCapabilities', 'startWiFiStatusUpdates', 'stopWiFiStatusUpdates',
+]);
+
 interface QueuedControl {
+  radioOwner?: string;
   duringTransfer?: boolean;
   needsGrant?: boolean;
   diagnostic?: QueueTicket;
@@ -240,10 +256,13 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         queued.connection?.device.serialNumber !== connection?.device.serialNumber) {
       throw new BotaJsHostError('identity_mismatch', queued.name);
     }
+    if (queued.radioOwner && (!duringTransfer || activeControl?.workflow?.operationId !== queued.radioOwner)) {
+      throw new BotaJsHostError('operation_cancelled', queued.name);
+    }
     if (!duringTransfer) executor.checkControlAdmission(queued.name);
   };
   const executeControl = (queued: QueuedControl, context: JsHostContext) =>
-    queued.body ? queued.body(context) : queued.owner.execute(queued.name, queued.args, context);
+    queued.body ? queued.body(context) : queued.owner.execute(queued.name, queued.args, context, undefined, !!queued.radioOwner);
   const pumpControls = () => {
     if (transferControl) return;
     if (activeControl?.workflow) {
@@ -289,9 +308,14 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     ].includes(name);
     if (!connection && lostLinkCleanup && removingObserver) return lostLinkCleanup;
     if (disconnecting) throw new BotaJsHostError('operation_cancelled', name);
+    const radio = options.transferRadioControls === true && radioControls.has(name) ? activeControl?.workflow : undefined;
     const needsGrant = (name === 'readAuthNonce' && body !== undefined) ||
-      name === 'requestStartRecording' || name === 'requestStopRecording' || name === 'deliverCloudCommandEnvelope';
-    const duringTransfer = needsGrant || transferControls.has(name);
+      name === 'requestStartRecording' || name === 'requestStopRecording' || name === 'deliverCloudCommandEnvelope' ||
+      (!!radio && (name === 'configureSecureWiFi' || name === 'connectSavedWiFi' || name === 'transferWiFi'));
+    // An already issued Wi-Fi grant is tied to the current nonce. Never queue it
+    // behind a transfer's nonce reservation for replay after the reservation ends.
+    if (radio && needsGrant && radio.lease.grantReserved) throw new BotaJsHostError('operation_in_progress', name);
+    const duringTransfer = needsGrant || transferControls.has(name) || !!radio;
     try {
       const lease = activeControl?.workflow?.lease;
       if (duringTransfer && lease) checkLease(lease, name);
@@ -304,15 +328,22 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       }
       throw error;
     }
-    if (controlQueue.length >= 32) throw new BotaJsHostError('operation_in_progress', name);
     const owner = deviceControls;
     const physical = connection ? { device: { ...connection.device }, generation: connection.generation } : null;
     if (!physical && !name.startsWith('stop')) throw new BotaJsHostError('not_connected', name);
     // No caller-owned object may retarget a queued device, settings frame or grant.
     const capturedArgs = args.map(value => value === undefined ? undefined : JSON.parse(JSON.stringify(value)) as unknown);
+    if (signal?.aborted) throw new BotaJsHostError('operation_cancelled', name);
+    if (radio && name === 'writeConnectionSettings') {
+      const prior = controlQueue.findIndex(q => q.name === name && q.radioOwner === radio.operationId &&
+        q.owner === owner && q.epoch === controlEpoch && q.connection?.generation === physical?.generation &&
+        q.namespace === ports.persistence.namespace);
+      if (prior >= 0) controlQueue.splice(prior, 1)[0]!.reject(new BotaJsHostError('operation_cancelled', name));
+    }
+    if (controlQueue.length >= 32) throw new BotaJsHostError('operation_in_progress', name);
     return new Promise((resolve, reject) => {
       const diagnostic = diagnostics?.control(traceId ? 'RecordingControl' : name, predecessor(), traceId);
-      const queued: QueuedControl = { name, duringTransfer, needsGrant, args: capturedArgs, body, owner, connection: physical, epoch: controlEpoch,
+      const queued: QueuedControl = { name, duringTransfer, radioOwner: radio?.operationId, needsGrant, args: capturedArgs, body, owner, connection: physical, epoch: controlEpoch,
         namespace: ports.persistence.namespace, signal, diagnostic,
         resolve(value) { signal?.removeEventListener('abort', withdraw); resolve(value); },
         reject(error) {
@@ -643,6 +674,48 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       return signal ? Object.freeze({ ...context, signal }) : context;
     },
     profileContext(operationId, signal) { return adapter.context(operationId, signal); },
+    async writeConnectionSettingsWithSignal(device, settings, signal) {
+      const active = activeControl?.workflow;
+      if (!active || !options.transferRadioControls || active.lease.cancelled) {
+        throw new BotaJsHostError('operation_in_progress', 'writeConnectionSettings');
+      }
+      const physical = captured();
+      if (device.id !== physical.id || device.serialNumber !== physical.serialNumber) {
+        throw new BotaJsHostError('identity_mismatch', 'writeConnectionSettings');
+      }
+      await queueControl('writeConnectionSettings', [physical, toNativeConnectionSettings(settings)], undefined, signal);
+    },
+    async scanWiFiWithSignal(device, signal) {
+      const physical = captured();
+      if (device.id !== physical.id || device.serialNumber !== physical.serialNumber) {
+        throw new BotaJsHostError('identity_mismatch', 'scanWiFiNetworks');
+      }
+      const result = await queueControl('scanWiFiNetworks', [physical], undefined, signal) as import('../models/Device').DeviceWiFiScanResult;
+      return { networks: result.networks.map(row => ({ ...row })), currentSsid: result.currentSsid ?? null };
+    },
+    async transferWiFi(device, request, authorize, validate) {
+      const active = activeControl?.workflow;
+      if (!active || !options.transferRadioControls || active.lease.cancelled) {
+        throw new BotaJsHostError('operation_in_progress', 'transferWiFi');
+      }
+      const physical = captured();
+      if (device.id !== physical.id || device.serialNumber !== physical.serialNumber) {
+        throw new BotaJsHostError('identity_mismatch', 'transferWiFi');
+      }
+      const owner = deviceControls;
+      const copy = { ...request, ...(request.target ? { target: { ...request.target } } : {}) };
+      const check = () => {
+        if (activeControl?.workflow !== active || active.lease.cancelled || active.lease.context?.signal.aborted) {
+          throw new BotaJsHostError('operation_cancelled', 'transferWiFi');
+        }
+        checkLease(active.lease, 'transferWiFi');
+        validate();
+      };
+      // The queue keeps the nonce reservation through the HTTP round trip and device receipt.
+      return await queueControl('transferWiFi', [physical], context =>
+        owner.execute('transferWiFi', [physical, copy, authorize, check], context, undefined, true)
+      ) as import('../models/Device').SavedWiFiResult;
+    },
     async withCommandGrant<T>(device: Parameters<GrantControlLease>[0], attempt: Parameters<GrantControlLease>[1],
       work: (controls: OwnedCommandControls) => Promise<T>, traceId?: string): Promise<T> {
       const physical = { ...captured(device) };
@@ -736,6 +809,27 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         }
         return identity.firmwareVersion;
       }) as string;
+    },
+    async verifyWifiOff(operationId, grant) {
+      const context = adapter.context(operationId);
+      const lease = operationLeases.get(operationId)!;
+      await reserveTransferGrant(lease);
+      const endpoint = address(lease.device, 'SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_RETURN');
+      const challenge = await ports.randomBytes(16);
+      const reject = () => new BotaJsHostError('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED',context.operation);
+      if (lease.device.mtu<37 || grant.length!==16 || challenge.length!==16 || !challenge.some(Boolean)) throw reject();
+      const request=Uint8Array.of(1,1,...grant,...challenge);
+      await executor.gatt(context, async () => {
+        const flags=await ports.ble.read(endpoint,context);
+        if (!(flags instanceof Uint8Array) || flags.length!==2 || flags[0]!==1 || ![1,3].includes(flags[1]!)) throw reject();
+        executor.check(context);
+        await ports.ble.write(endpoint,request,true,context);
+        executor.check(context);
+        const response=await ports.ble.read(endpoint,context);
+        if (!(response instanceof Uint8Array) || response.length!==35 || response[34]!==0 ||
+            !request.every((v,i)=>response[i]===v)) throw reject();
+      });
+      executor.check(context);
     },
     async readNonce(operationId) {
       const context = adapter.context(operationId);
@@ -1136,7 +1230,12 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               // caller need not remember that owner's transport to finish it.
               const useWifi = useWifiForTransfer(localWifi, selected.material.transfer, saved, recording.ciphertextLength);
               if (useWifi && !localCapability) await readWifi();
-              const source = useWifi ? undefined : bleSource(saved, selected.material.transfer);
+              const flags = !useWifi && saved && selected.material.negotiatePrefix && !selected.material.transfer?.published
+                ? await readPrefixFlags(address(device, 'SERVICE_BOTA_LOCAL_WIFI', 'CHAR_LOCAL_WIFI_PREFIX'),
+                  endpoint => executor.gatt(context, () => ports.ble.read(endpoint,context)),context) : undefined;
+              const material = flags === undefined ? selected.material
+                : {...selected.material,transfer:selected.material.negotiatePrefix!(flags)};
+              const source = useWifi ? undefined : bleSource(saved, material.transfer);
               const checkpoint = source?.native ?? null;
               checkLease(lease, context.operation);
               let transportSessionId = (++registration).toString();
@@ -1148,7 +1247,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               }
               const plannedCheckpoint = !useWifi && proposal
                 ? planWifiProposal(core, capture, proposal, decision, transportSessionId)
-                : planBleCheckpoint(checkpoint, selected.material.transfer, decision, transportSessionId);
+                : planBleCheckpoint(checkpoint, material.transfer, decision, transportSessionId);
               const maximumWriteBytes = plannedCheckpoint === null ? device.mtu - 3 :
                 await bleResumeWriteBytes(plannedCheckpoint, nativeCapability, decision, device.mtu,
                   ports.ble.getMtu ? () => executor.gatt(context, () => ports.ble.getMtu!(device.id, context)) : undefined);
@@ -1165,7 +1264,25 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               const sink = await ports.files!.open(text(object(request).sink_id), 'file', context);
               checkLease(lease, context.operation);
               host = new JsEncryptedUploadV2Host({ core, ports, request, journalKey, sink,
-                peripheralId: device.id, maximumWriteBytes, material: selected.material,
+                planSibling: async ({recording: sibling,decision}, owner) => {
+                  checkLease(lease,owner.operation);
+                  const recording = sibling as unknown as JsValue;
+                  const capture = {scope:lease.scope, serialNumber:device.serialNumber, recording};
+                  const identity = object(core.codec('encryptedUploadV2LocalIdentity',capture));
+                  const savedTransfer = await readTransferCheckpoint(core,ports.persistence,capture,owner,true);
+                  if (!useWifi || (savedTransfer && savedTransfer.transport !== 'local_wifi'))
+                    throw new BotaJsHostError('BOTA_UPLOAD_STATE',owner.operation);
+                  const version = sibling.markersRequired ? await readLocalWifiMarkers(device,owner) : undefined;
+                  const request = core.codec('planEncryptedUploadV2Request',{serialNumber:device.serialNumber,
+                    recording,capabilityBytes:Array.from(capability),decision,transportSessionId:(++registration).toString(),
+                    sinkId:text(identity.sinkId),maximumWriteBytes,checkpoint:null,localWifi:true,
+                    localWifiCapabilityBytes:Array.from(localCapability!),
+                    ...(version !== undefined ? {localWifiMarkersVersion:version} : {})});
+                  const sink = await ports.files!.open(text(object(request).sink_id),'file',owner);
+                  checkLease(lease,owner.operation);
+                  return {request, journalKey:text(identity.journalKey),sink,savedTransfer};
+                },
+                peripheralId: device.id, maximumWriteBytes, material,
                 withTransferGrant: async work => {
                   await reserveTransferGrant(lease);
                   try { return await work(); }
@@ -1181,6 +1298,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                   executor.handoverDispatched(owner);
                   lease.handoverDispatched = true;
                 },
+                radioAttempt: deviceControls.transferRadio(operationId),
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),
                 gatt: (owner, body) => executor.gatt(owner, body), onCleanupFailure: error => executor.markCleanupFailed(error) });
               v2Hosts.set(operationId, host);

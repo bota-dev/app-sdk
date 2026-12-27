@@ -182,6 +182,21 @@ for (const transport of ['ble', 'local_wifi']) {
     assert.deepEqual(f.calls, [['cancel', 'operation-1'], ['confirmed', 'operation-2'], ['complete', 'operation-2']]);
   });
 }
+test('renewal after a direct return keeps the verified owner and drops one-shot return admission', async () => {
+  const { f, attempts } = relayExpiryFixture();
+  const prepare = f.native.prepareWithRecovery;
+  let returned = 0;
+  f.native.prepareWithRecovery = async (...args) => {
+    await args[3].onDirectReturned?.();
+    return prepare(...args);
+  };
+  await f.create().sync(device, recording, { ...target, transport: 'ble', allowCreate: false,
+    directReturnKey:'c'.repeat(64), async onDirectReturned() { returned++; } });
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].recovery.directReturnKey, undefined);
+  assert.equal(returned, 1);
+});
+
 for (const renewal of ['expired', 'unchanged', 'foreign']) {
   test('stops renewal on ' + renewal + ' successor without a second retry or a confirmation', async () => {
     const { f, attempts } = relayExpiryFixture({ renewal });

@@ -102,15 +102,34 @@ export class Handover {
       return snapshot;
     } finally { post.body.fill(0); }
   }
-  async takeover(context: JsHostContext, admission: number, dispatch: () => void): Promise<number> {
+  async takeover(context: JsHostContext, admission: number, dispatch: () => void, sharedLease = false): Promise<number> {
     this.admission = admission;
     await this.mutate('takeover', context, [], dispatch);
     this.state = 'active';
     this.admission = Infinity;
     if (this.remainingMs <= 0) throw failure('timeout');
-    await this.port.commitHandover!(this.remainingMs, context);
+    if (!sharedLease) await this.port.commitHandover!(this.remainingMs, context);
     this.check(context);
     return this.deadline;
+  }
+  async verifyActive(context: JsHostContext) {
+    if (this.blocked || this.state !== 'active' || this.remainingMs <= 30000) throw failure('timeout');
+    const end = Math.min(this.deadline - 30000, this.stopBy, performance.now() + 10000);
+    for (let i = 0; i < 2 && performance.now() < end; i++) {
+      const status = await this.frame('status', context);
+      try {
+        const current = await this.send(status, context, end);
+        if (!current) continue;
+        if (current.phase === 1 && current.link === 2) {
+          if (this.remainingMs <= 30000) throw failure('timeout');
+          return this.deadline;
+        }
+        this.blocked = true;
+        throw failure('protocol_rejected');
+      } finally { status.body.fill(0); }
+    }
+    this.blocked = true;
+    throw failure('local_wifi_outcome_unknown');
   }
   async finish(context: JsHostContext, bytes: number[]): Promise<number[]> {
     if (this.state !== 'active') throw failure('protocol_rejected');
@@ -120,7 +139,8 @@ export class Handover {
   }
   async release(context: JsHostContext) {
     if (this.blocked || (this.state !== 'active' && !this.finished)) return;
-    await this.mutate(this.finished ? 'close' : 'stop', context);
+    const result = await this.mutate(this.finished ? 'close' : 'stop', context);
     this.state = 'closing';
+    return result.phase === 3 && (result.link === 3 || result.link === 0);
   }
 }

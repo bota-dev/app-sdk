@@ -83,6 +83,10 @@ impl LocalWifiControl {
             from_device && bytes.len() == p::LOCAL_WIFI_RESULT_BYTES
         } else if bytes[0] == p::LOCAL_WIFI_RESULT_QUERY {
             !from_device && bytes.len() == p::LOCAL_WIFI_RESULT_QUERY_BYTES
+        } else if bytes[0] == p::LOCAL_WIFI_MARKER_DESCRIPTOR {
+            from_device && bytes.len() == p::LOCAL_WIFI_MARKER_DESCRIPTOR_BYTES
+        } else if bytes[0] == p::LOCAL_WIFI_PREPARE_MARKER_HTTPS {
+            !from_device && bytes.len() == 84
         } else if bytes.len() > p::LOCAL_WIFI_READY_MAX_BYTES {
             false
         } else if from_device {

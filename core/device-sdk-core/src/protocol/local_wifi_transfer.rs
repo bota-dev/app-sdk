@@ -1,7 +1,9 @@
 //! Shared local-WiFi receive policy. The existing v2 coordinator owns cloud
-//! staging and receipt/CONFIRM. Marked captures durably receive BLE metadata
-//! before download. No audio window ACKs or BLE sequence numbers are synthesized.
+//! staging and receipt/CONFIRM. The legacy marked receiver keeps its BLE
+//! metadata gate. The opt-in HTTPS marker receiver is independent of audio.
+mod batch;
 mod delivery;
+mod marker_https;
 use super::{
     CommonHeaderV2, EncryptedUploadV2Transfer, LocalWifiEvidence, LocalWifiPrepare,
     decode_encrypted_upload_v2_transfer, decode_local_wifi_evidence, encode_local_wifi_finish,
@@ -14,7 +16,9 @@ use crate::{
         EncryptedUploadV2TransferEvidence,
     },
 };
+pub use batch::*;
 pub use delivery::*;
+pub use marker_https::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
