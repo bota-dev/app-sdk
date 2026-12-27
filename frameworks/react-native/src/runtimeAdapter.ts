@@ -1,3 +1,4 @@
+import type { JsEncryptedUploadV2Backend } from './jsHost/uploadBackendV2';
 import type { EncryptedUploadV2SyncTarget, EncryptedUploadV2PendingCreate } from './encryptedUploadV2Backend';
 import type { FactoryProofRequest } from './factoryProof';
 import type { CloudCommandEnvelope } from './cloudCommandEnvelope';
@@ -28,7 +29,7 @@ export type BotaDeviceAdapter = Partial<Omit<BotaRuntimeSpec, 'getConstants'>>;
 export type BotaNativeOperation = keyof BotaDeviceAdapter;
 export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>> & {
   supportsConfirmationOnly?: true;
-  downloadAcceptedBatch?: import('./jsHost/uploadBackendV2').JsEncryptedUploadV2Backend['downloadAcceptedBatch'];
+  downloadAcceptedBatch?: JsEncryptedUploadV2Backend['downloadAcceptedBatch'];
   listOfflineDeliveries?(scopeJSON: string, signal: AbortSignal): Promise<string[]>;
   abandonOfflineDelivery?(inputJSON: string): Promise<'stopped'>;
   resumeOfflineDelivery?(inputJSON: string, wake: boolean, retire?: () => Promise<boolean>): Promise<import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult>;
