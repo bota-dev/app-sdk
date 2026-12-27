@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "sdkFamily": "bota-app-sdk",
   "sdkVersion": "2.0.0-beta.28",
-  "sourceRevision": "da57639c878084b7beb4fd8316fc7894c42a82bf",
+  "sourceRevision": "145d52d453c9ce9bf5ee670bddb19e97fd4ccefa",
   "protocolFixtureDigest": "e3803e1e7774b9a7513d1c8059a7ea6ee30bf37d91a8b6662bf2f6fb06dd9639",
   "firmwareCompatibility": {
     "minimum": "1.0.17",
@@ -16,7 +16,7 @@
       "name": "BotaDeviceSDKCore.xcframework.zip",
       "ecosystem": "swiftpm",
       "version": "2.0.0-beta.28",
-      "checksumSha256": "1396c427bf5bf32da833ea067cb7393e52e70f60b1507d4150561cf01f682152",
+      "checksumSha256": "8d4e1b60d9d6e0a1cebd21854b6629cf86b9fef93a07ed51f110b0e7b0580fc5",
       "capabilities": [
         "connection_settings",
         "device_logs",
@@ -40,7 +40,7 @@
       "name": "bota-app-sdk-2.0.0-beta.28.aar",
       "ecosystem": "maven",
       "version": "2.0.0-beta.28",
-      "checksumSha256": "d4de215ce7e9d432f52671516c8498bdeb07347e1e01af447f3a1ab8a6350a15",
+      "checksumSha256": "f9e9c4947b833bdd55f62f9f46bf6b97af260793453e7c5d37ca08a5dc508bc9",
       "capabilities": [
         "android_device_sdk"
       ]
@@ -54,7 +54,7 @@
       "version": "2.0.0-beta.28",
       "packageIdentifier": "@bota.dev/react-native-app-sdk",
       "name": "bota.dev-react-native-app-sdk-2.0.0-beta.28.tgz",
-      "checksumSha256": "10ce737349d765d9ccfcfe1bc07f2fb8d4d82afe4598aa3019f9d0955713a02c"
+      "checksumSha256": "3a7395997d1dfac30f9c1381bd0bfe2598e45c0238bfa2e6c03c6f955e2bf29d"
     },
     {
       "platform": "web",
@@ -65,7 +65,7 @@
       "version": "2.0.0-beta.28",
       "packageIdentifier": "@bota.dev/web-app-sdk",
       "name": "bota.dev-web-app-sdk-2.0.0-beta.28.tgz",
-      "checksumSha256": "04a5d8ab0d98569ab02566e89bda45d2703934fcb8cd18d48c6aa236250fcb85"
+      "checksumSha256": "8db54402a94311d4a9f95c899ef2d86a3bb72111f26eaa7df3f8a872cb56e78d"
     },
     {
       "platform": "flutter",
@@ -73,9 +73,9 @@
       "name": "bota_app_sdk-2.0.0-beta.28.tar.gz",
       "ecosystem": "pub",
       "version": "2.0.0-beta.28",
-      "checksumSha256": "0c699c36d3d57fbadb870ae006e36b94dc9a74a61fda684f9800d215fcbf8bcc",
-      "sourceRevision": "da57639c878084b7beb4fd8316fc7894c42a82bf",
-      "normalizedArchiveSha256": "2428294326c57791dbdf7474656843145d88a4b3407015a434011d23a9d0cf0f",
+      "checksumSha256": "54e185e280edef4627e548a42d032db6d6d632d1bce40c4baa55c011be4cd6da",
+      "sourceRevision": "145d52d453c9ce9bf5ee670bddb19e97fd4ccefa",
+      "normalizedArchiveSha256": "b4bbf0b3b1dcb8134bc0e948644fcebcc48f079b57c0ad510e6e15d314ef80f6",
       "generator": {
         "name": "pigeon",
         "version": "28.0.0"
@@ -88,8 +88,8 @@
         },
         {
           "path": "CHANGELOG.md",
-          "byteLength": 12659,
-          "sha256": "4fc25d18a4446d8e538d64ee44731149cf44316efb584cdea8cc737d92893654"
+          "byteLength": 12775,
+          "sha256": "2a5ebee0babc7893c70e5352f99baa0703c646909000b82d5f2498d7aec38df4"
         },
         {
           "path": "LICENSE",
