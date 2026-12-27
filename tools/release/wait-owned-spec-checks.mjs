@@ -33,12 +33,13 @@ export async function waitForOwnedSpecsChecks({
     let ready = true;
     for (const name of required) {
       const matches = result.check_runs.filter(check => check.name === name);
-      if (matches.length > 1) throw new Error(`ambiguous required Specs check: ${name}`);
-      if (!matches.length) { ready = false; continue; }
-      const check = matches[0];
-      if (check.head_sha !== commit || check.app?.slug !== 'github-actions') throw new Error(`Specs check identity mismatch: ${name}`);
-      if (check.status !== 'completed') { ready = false; continue; }
-      if (check.conclusion !== 'success') throw new Error(`required Specs check did not pass: ${name}`);
+      if (!matches.length) ready = false;
+      // Opening the Specs PR runs the same checks again on this commit: every copy must pass.
+      for (const check of matches) {
+        if (check.head_sha !== commit || check.app?.slug !== 'github-actions') throw new Error(`Specs check identity mismatch: ${name}`);
+        if (check.status !== 'completed') { ready = false; continue; }
+        if (check.conclusion !== 'success') throw new Error(`required Specs check did not pass: ${name}`);
+      }
     }
     if (ready) return { commit, checks: required };
     if (attempt + 1 < maxAttempts) {

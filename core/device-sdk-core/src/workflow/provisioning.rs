@@ -8,8 +8,8 @@ use crate::{
     },
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol::{
-        CHAR_API_ENDPOINT, CHAR_AUTH_NONCE, CHAR_CREDENTIAL_ENVELOPE, CHAR_DEVICE_TOKEN, CHAR_PK_D,
-        CHAR_PROVISIONING_RESULT, PROVISIONING_SUCCESS, SERVICE_BOTA_AUTH, SERVICE_BOTA_CREDENTIAL,
+        CHAR_AUTH_NONCE, CHAR_CREDENTIAL_ENVELOPE, CHAR_PK_D, CHAR_PROVISIONING_RESULT,
+        PROVISIONING_SUCCESS, SERVICE_BOTA_AUTH, SERVICE_BOTA_CREDENTIAL,
         SERVICE_BOTA_PROVISIONING,
     },
     model::{
@@ -22,6 +22,9 @@ use crate::{
 
 const PROVISIONING_TIMEOUT_MS: u64 = 30_000;
 const PROVISIONING_TIMER_ID: u64 = 1;
+// Some GATT servers negotiate a large MTU but have smaller credential attributes.
+// Bound only this workflow's fragments. Leave the physical link and bulk transfers alone.
+const CREDENTIAL_FRAGMENT_MTU: usize = 185;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -29,7 +32,6 @@ enum Phase {
     ReadingPublicKey,
     PreparingMaterial,
     Subscribing,
-    WritingEndpoint,
     WritingToken,
     AwaitingResult,
     Completed,
@@ -43,9 +45,8 @@ pub(crate) struct ProvisioningWorkflow {
     phase: Phase,
     nonce: Option<ProvisioningNonce>,
     device_public_key: Option<DevicePublicKey>,
-    api_endpoint: Vec<u8>,
     token_chunks: Vec<Vec<u8>>,
-    encrypted: bool,
+    success_received: bool,
     chunk_index: usize,
     nonce_request_id: Option<RequestId>,
     public_key_request_id: Option<RequestId>,
@@ -70,9 +71,8 @@ impl ProvisioningWorkflow {
             phase: Phase::ReadingNonce,
             nonce: None,
             device_public_key: None,
-            api_endpoint: Vec::new(),
             token_chunks: Vec::new(),
-            encrypted: false,
+            success_received: false,
             chunk_index: 0,
             nonce_request_id: None,
             public_key_request_id: None,
@@ -103,18 +103,6 @@ impl ProvisioningWorkflow {
         request
     }
 
-    fn write_endpoint(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
-        self.phase = Phase::WritingEndpoint;
-        let write = context.request(Effect::Ble(BleEffect::Write {
-            service_uuid: SERVICE_BOTA_PROVISIONING.into(),
-            characteristic_uuid: CHAR_API_ENDPOINT.into(),
-            payload: self.api_endpoint.clone(),
-            with_response: true,
-        }));
-        self.write_request_id = Some(write.request_id);
-        vec![write]
-    }
-
     fn write_next_chunk(&mut self, context: &mut WorkflowContext<'_>) -> Vec<EffectRequest> {
         let Some(payload) = self.token_chunks.get(self.chunk_index).cloned() else {
             self.phase = Phase::AwaitingResult;
@@ -123,18 +111,8 @@ impl ProvisioningWorkflow {
         };
         self.phase = Phase::WritingToken;
         let write = context.request(Effect::Ble(BleEffect::Write {
-            service_uuid: if self.encrypted {
-                SERVICE_BOTA_CREDENTIAL
-            } else {
-                SERVICE_BOTA_PROVISIONING
-            }
-            .into(),
-            characteristic_uuid: if self.encrypted {
-                CHAR_CREDENTIAL_ENVELOPE
-            } else {
-                CHAR_DEVICE_TOKEN
-            }
-            .into(),
+            service_uuid: SERVICE_BOTA_CREDENTIAL.into(),
+            characteristic_uuid: CHAR_CREDENTIAL_ENVELOPE.into(),
             payload,
             with_response: true,
         }));
@@ -189,13 +167,11 @@ impl ProvisioningWorkflow {
         if let Some(public_key) = &mut self.device_public_key {
             public_key.0.fill(0);
         }
-        self.api_endpoint.fill(0);
         for chunk in &mut self.token_chunks {
             chunk.fill(0);
         }
         self.nonce = None;
         self.device_public_key = None;
-        self.api_endpoint.clear();
         self.token_chunks.clear();
     }
 
@@ -305,8 +281,10 @@ impl WorkflowReducer for ProvisioningWorkflow {
                     credential_envelope,
                     mtu,
                 } = material;
-                let endpoint = match encode_bounded_payload(&api_endpoint, 1) {
-                    Ok(endpoint) if endpoint.len() == 1 => endpoint,
+                // Keep the host material ABI and validation. The signed firmware selects
+                // its own environment. Unbound devices may reject the reserved selector.
+                match encode_bounded_payload(&api_endpoint, 1) {
+                    Ok(endpoint) if endpoint.len() == 1 => {}
                     Ok(_) => {
                         return Ok(self.fail(
                             DeviceSdkError::new(
@@ -327,7 +305,6 @@ impl WorkflowReducer for ProvisioningWorkflow {
                             && bytes.starts_with(b"BOTATOK1")
                             && (23..=517).contains(&mtu) =>
                     {
-                        self.encrypted = true;
                         bytes
                     }
                     _ => {
@@ -342,7 +319,10 @@ impl WorkflowReducer for ProvisioningWorkflow {
                         ));
                     }
                 };
-                let chunks = match encode_provisioning_chunks(&token_bytes, mtu) {
+                let chunks = match encode_provisioning_chunks(
+                    &token_bytes,
+                    mtu.min(CREDENTIAL_FRAGMENT_MTU),
+                ) {
                     Ok(chunks) if !chunks.is_empty() => chunks,
                     Ok(_) => {
                         return Ok(self.fail(
@@ -357,7 +337,6 @@ impl WorkflowReducer for ProvisioningWorkflow {
                     }
                     Err(error) => return Ok(self.fail(error, context)),
                 };
-                self.api_endpoint = endpoint;
                 self.token_chunks = chunks;
                 self.chunk_index = 0;
                 if let Some(nonce) = &mut self.nonce {
@@ -385,12 +364,6 @@ impl WorkflowReducer for ProvisioningWorkflow {
             ) if Some(request_id) == self.subscription_request_id
                 && characteristic_uuid == CHAR_PROVISIONING_RESULT =>
             {
-                Ok(self.write_endpoint(context))
-            }
-            (Phase::WritingEndpoint, HostEventKind::Ble(BleEvent::WriteCompleted))
-                if Some(request_id) == self.write_request_id =>
-            {
-                self.write_request_id = None;
                 Ok(self.write_next_chunk(context))
             }
             (Phase::WritingToken, HostEventKind::Ble(BleEvent::WriteCompleted))
@@ -398,7 +371,24 @@ impl WorkflowReducer for ProvisioningWorkflow {
             {
                 self.write_request_id = None;
                 self.chunk_index = self.chunk_index.saturating_add(1);
+                if self.success_received {
+                    return Ok(self.complete(context));
+                }
                 Ok(self.write_next_chunk(context))
+            }
+            // Factory reset shares this subscription. Its replay includes a deletion
+            // count and can arrive even before the first credential fragment.
+            (
+                _,
+                HostEventKind::Ble(BleEvent::Notification {
+                    characteristic_uuid,
+                    value,
+                }),
+            ) if Some(request_id) == self.subscription_request_id
+                && characteristic_uuid == CHAR_PROVISIONING_RESULT
+                && matches!(value.as_slice(), [PROVISIONING_SUCCESS, _, _]) =>
+            {
+                Ok(Vec::new())
             }
             (
                 phase @ (Phase::AwaitingResult | Phase::WritingToken),
@@ -411,21 +401,26 @@ impl WorkflowReducer for ProvisioningWorkflow {
                 && (phase == Phase::AwaitingResult
                     || self.chunk_index.saturating_add(1) == self.token_chunks.len()) =>
             {
-                let Some(code) = value.first().copied() else {
-                    return Ok(self.fail(
+                match value.as_slice() {
+                    [PROVISIONING_SUCCESS] if phase == Phase::WritingToken => {
+                        // A notification may race the last write. A failed write must
+                        // still fail this attempt even if the notification arrived first.
+                        self.success_received = true;
+                        Ok(Vec::new())
+                    }
+                    [PROVISIONING_SUCCESS] => Ok(self.complete(context)),
+                    [code, ..] if *code != PROVISIONING_SUCCESS => {
+                        Ok(self.fail(Self::protocol_rejection(*code), context))
+                    }
+                    _ => Ok(self.fail(
                         DeviceSdkError::new(
                             ErrorCode::ProtocolRejected,
                             Operation::Provision,
                             false,
                         )
-                        .with_detail("empty provisioning result"),
+                        .with_detail("invalid provisioning result"),
                         context,
-                    ));
-                };
-                if code == PROVISIONING_SUCCESS {
-                    Ok(self.complete(context))
-                } else {
-                    Ok(self.fail(Self::protocol_rejection(code), context))
+                    )),
                 }
             }
             (_, HostEventKind::Ble(BleEvent::Disconnected { .. })) => Ok(self.fail(
@@ -522,14 +517,12 @@ mod tests {
         );
         workflow.nonce = Some(ProvisioningNonce([1; 16]));
         workflow.device_public_key = Some(DevicePublicKey(vec![2; 64]));
-        workflow.api_endpoint = vec![3];
         workflow.token_chunks = vec![vec![4; 8]];
 
         workflow.clear_volatile();
 
         assert!(workflow.nonce.is_none());
         assert!(workflow.device_public_key.is_none());
-        assert!(workflow.api_endpoint.is_empty());
         assert!(workflow.token_chunks.is_empty());
     }
 
@@ -540,7 +533,6 @@ mod tests {
             Phase::ReadingPublicKey,
             Phase::PreparingMaterial,
             Phase::Subscribing,
-            Phase::WritingEndpoint,
             Phase::WritingToken,
             Phase::AwaitingResult,
         ] {

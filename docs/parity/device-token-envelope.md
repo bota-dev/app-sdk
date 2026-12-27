@@ -1,6 +1,11 @@
 # Encrypted device token provisioning
 
-## Plaintext/encrypted compatibility (unreleased)
+For current provisioning behavior, see the [application contract](#application-contract)
+and [first bind and rebind review](#first-bind-and-rebind-compatibility-unreleased).
+Current SDKs require an encrypted envelope. The earlier beta.22 review below
+describes a superseded candidate.
+
+## Historical beta.22 compatibility review
 
 The current byte and API contract is [device-token-v1](../../protocol/device-token-v1.md).
 The backend now accepts explicit first-bind PK_D using TOFU, with immutable pins
@@ -92,11 +97,21 @@ invalid framing bounds and unsupported MTU before writing either credential
 characteristic. An encrypted operation never retries through the old plaintext
 characteristic. The old ABI slot is reserved and must be empty; plaintext material is rejected for every device. There is no legacy provisioning execution path.
 
-The shared Rust workflow writes the existing endpoint, then bounded envelope
-fragments to B07A000A, then awaits the existing provisioning result. The envelope
-adds BLE fragments, not another application request or user interaction. SDKs
-do not hold the device private key. HTTPS refresh returns the same envelope with
-purpose 2; the existing initial BLE provisioning path admits purpose 1 only.
+The shared Rust workflow subscribes before sending bounded encrypted fragments
+to B07A000A. Initial binding and rebind use the same encrypted path. SDKs do
+not hold the device private key. HTTPS refresh returns the same envelope with
+purpose 2. Initial BLE provisioning admits purpose 1 only.
+
+### First bind and rebind compatibility (unreleased)
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Keep the selector input, omit its write, and reject plaintext | Rust provisioning tests verify the dedicated credential UUID at MTUs 23, 185, 247, 512 and 517 | Covered locally |
+| Preserve exact reset receipt ordering and distinguish replay from a bind | Generated runtime runs first bind, serial-verified reconnect, authenticated reset, rebind and a second reconnect on Android and iOS ports. Simulated firmware either ignores the selector or refuses it before binding. | Simulated BLE |
+| Do not complete on the last notification alone | Rust exercises success before write acknowledgement with both write success and failure | Covered locally |
+| Reject malformed success and missing credential services | Both generated runtime ports exercise the [compatibility vector](../../protocol/vectors/credential-binding-compatibility.json) and reject without sending raw tokens | Covered locally |
+| Preserve normal reconnect | Two Android cold starts on firmware 1.0.46 restored encrypted links to the already bound device without provisioning | Android device verified |
+| Verify physical onboarding and reset | Pair and reset on dedicated hardware with backend confirmation for both firmware profiles. Verify reconnect on iOS hardware. | Pending |
 
 ## Implementation review and evidence
 

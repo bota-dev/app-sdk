@@ -6,6 +6,11 @@
 
 - Add capability-gated React Native SoftAP batch transfers, marked HTTPS delivery, radio controls during transfer, and recovery after a direct writer expires. Retry device confirmation separately and let the original owner abandon eligible pending deliveries.
 
+- Fix first pairing and pairing after factory reset on devices that reject the
+  reserved API endpoint write. Send only encrypted credential fragments and
+  keep each GATT value within 180 bytes, including on large-MTU links.
+- Negotiate BLE firmware upload windows with compatible devices and retry missing packets from the current window. Devices that return a legacy READY keep the existing eight-packet acknowledgement cadence.
+
 ## 2.0.0-beta.27 (candidate)
 
 - On compatible devices, React Native can take over a SoftAP download over HTTPS and defer delivery until internet access returns. Preserve verified progress when switching from Wi-Fi to BLE and check receipts for marked recordings.

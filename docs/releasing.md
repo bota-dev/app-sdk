@@ -352,7 +352,9 @@ an active source scan. Base retargets and unknown edit payloads retain the
 source concurrency group.
 
 Validate Specs, dependency licenses and Scan, plus existing required repository
-checks, must pass on the exact head. Organization policy requires an independent approval
+checks, must pass on the exact head. Opening the pull request during the wait runs
+these checks a second time; the publisher waits until every copy passes.
+Organization policy requires an independent approval
 of the latest push before an authorized maintainer merges it. The publisher
 waits for the actual merge and verifies the public specification on `main`.
 It must not approve or merge its own pull request, update `main` directly or

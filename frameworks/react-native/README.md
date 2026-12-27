@@ -43,6 +43,15 @@ bytes. A timed-out request cancels the port operation and waits for it to
 settle before the next command. Custom BLE ports must honor the abort
 signal and settle their pending requests.
 
+## First pairing and pairing after reset
+
+The current source keeps the provisioning arguments compatible. Supply the
+encrypted envelope and the correct environment. The SDK sends only credential
+fragments, including when firmware refuses writes to the reserved endpoint.
+Complete the authenticated reset and its receipt before starting a new bind.
+Use a fresh envelope for every attempt. Reconnecting an already bound device
+requires its full serial number and performs no credential write.
+
 ## Removal and reset refusals
 
 On Goer firmware, a device-busy deprovision response resolves to `{ success: false, error: 'device_busy' }`.
@@ -458,6 +467,12 @@ handles; JS gains no signing/decryption authority. The historical private-PEM
 import remains a compatibility gap outside the modern key target.
 
 Generated firmware update uses the canonical Rust OTA/reboot recovery loop.
+The unreleased [BLE window extension](../../FIRMWARE_PROTOCOL.md#windowed-ble-firmware-upload-unreleased)
+uses bounded receiver credits and selective retries only after a valid READY
+offer. Existing devices retain fixed eight-packet pacing. The generated host
+replays missing frames from memory, so a firmware file port receives only
+sequential reads within the transfer. Keep the verified download immutable
+through unregister. Published beta.27 does not include window negotiation.
 `firmwareRecovery.timeoutMs` can narrow its budget; `delayMs` is legacy-adapter
 behavior only. In generated JS mode, the first verified reboot/reconnect phase
 starts one recovery window of up to five minutes. The SDK polls the connected

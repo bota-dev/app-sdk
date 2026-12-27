@@ -94,10 +94,18 @@ pub fn encode_firmware_upload_start(size: u32) -> Result<Vec<u8>, DeviceSdkError
 }
 
 pub fn encode_firmware_data(sequence: u16, payload: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
+    encode_ota_data(protocol::FIRMWARE_DATA, sequence, payload)
+}
+
+pub(crate) fn encode_window_data(sequence: u16, payload: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
+    encode_ota_data(protocol::FIRMWARE_WINDOW_DATA, sequence, payload)
+}
+
+fn encode_ota_data(opcode: u8, sequence: u16, payload: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
     ensure_capacity(payload.len(), protocol::FIRMWARE_CHUNK_SIZE)?;
     let mut bytes =
         Vec::with_capacity(protocol::FIRMWARE_DATA_PACKET_MINIMUM_LENGTH + payload.len());
-    bytes.push(protocol::FIRMWARE_DATA);
+    bytes.push(opcode);
     bytes.extend_from_slice(&sequence.to_le_bytes());
     bytes.extend_from_slice(payload);
     Ok(bytes)

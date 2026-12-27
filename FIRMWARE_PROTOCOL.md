@@ -222,8 +222,13 @@ contain no live credentials.
 
 Provisioning reads `AUTH_NONCE` and `PK_D` (the workflow requires a 64-byte
 device public key), obtains authorized host material and subscribes to
-`PROVISIONING_RESULT` before writes. The one-byte API endpoint selector is a
-compatibility field, not a URL or proof that firmware switched environment.
+`PROVISIONING_RESULT` before writes. In the unreleased SDK, first pairing
+and pairing after a completed reset both omit the reserved `0003/0003`
+selector. The host material retains the one-byte field for ABI compatibility.
+Firmware selects its environment from the signed build profile. Integrators
+must check that the backend and device environments match before binding.
+Older clients may still write this field. Firmware should acknowledge and
+ignore it without changing the environment.
 
 **Encrypted delivery (unreleased candidate):** the existing bind request adds
 `credential_delivery: "hpke_v1"`; its response carries `credential_envelope`
@@ -236,14 +241,20 @@ Web and Flutter provisioning material carries bytes. For encrypted delivery, sup
 for the complete crypto, payload, SDK and rollout contract.
 
 Encrypted writes use `index:u8 || count:u8 || data`, zero-based, ordered,
-with at most 64 fragments and 768 reassembled bytes. Data capacity is `MTU - 7`
-(minimum MTU23). Only the immediately repeated identical fragment is idempotent;
+with at most 64 fragments and 768 reassembled bytes. The unreleased SDK uses
+up to `min(MTU - 7, 178)` data bytes per credential fragment (minimum MTU 23).
+The two-byte header brings the maximum GATT value to 180 bytes. This limit
+does not change link negotiation or recording transfers. Only the immediately
+repeated identical fragment is idempotent;
 index0 starts a new assembly. Disconnect clears partial state; a partial assembly
 older than 30 seconds is cleared on the next write. Initial BLE installation
 accepts purpose1; purpose2 belongs to a refresh consumer and cannot be relayed
 through this initial-bind path. Firmware verifies/decrypts, persists and reads
-back the token before reporting the existing result. Missing encrypted support or validation failure must never trigger a fallback
-to `DEVICE_TOKEN`.
+back the token before reporting the existing result. The SDK requires both
+the final write acknowledgement and a one-byte `00` provisioning success.
+A three-byte factory-reset success on the same characteristic is ignored
+during provisioning. Missing encrypted support or validation failure must
+never trigger a fallback to `DEVICE_TOKEN`.
 
 **Encrypted-only policy:** new binding and refresh return only
 `credential_envelope`. The retired `DEVICE_TOKEN_ENCRYPTION_ENABLED` variable
@@ -987,6 +998,56 @@ success. This describes the BLE file-transfer protocol, not release selection,
 signature policy or proof that an update booted. See the
 [OTA codec](core/device-sdk-core/src/protocol/ota.rs) and
 [firmware-update workflow](core/device-sdk-core/src/workflow/firmware_update.rs).
+
+### Windowed BLE firmware upload (unreleased)
+
+The published beta.27 client accepts the prefix of an extended READY and sends
+legacy DATA. On legacy DATA, confirm the highest contiguous sequence after
+every eight successful writes (7, 15, …). Also acknowledge a short last group.
+Legacy senders may proceed directly to VERIFY on a short group. Never require
+them to wait for a larger window.
+
+The candidate Rust workflow and generated RN host negotiate on the same three
+characteristics. START and VERIFY stay unchanged. CONTROL uses writes with
+response. DATA and END use writes without response. Bytes below are hexadecimal.
+
+```text
+device -> SDK  STATUS:   08 00 57 02 || max_window:u8 || payload:u16LE
+SDK -> device  TRANSFER: 21 || sequence:u16LE || firmware_bytes
+SDK -> device  TRANSFER: 22 || base:u16LE || count:u8
+device -> SDK  STATUS:   11 || base:u16LE || missing:u32LE
+device -> SDK  STATUS:   10 || last_committed:u16LE || next_max:u8
+```
+
+1. Offer only a reserved buffer for 8, 16 or 32 packets. Payload is 1 through
+   min(500, ATT_MTU − 6). Allow at most 65535 packets, numbered from zero.
+   An ordinary or unrecognized successful READY selects legacy transfer. Select
+   window mode only on the exact seven-byte offer. On the device, first DATA
+   20 selects legacy even after an offer. First 21 or 22 selects window mode.
+   Never change modes within a transfer.
+2. Start at min(16, max_window). All packets except the final image fragment
+   have the negotiated payload length. Cache one window. Send END with its
+   actual count, including the final partial window. Handle END even if the
+   entire window went missing. Bit i requests packet base + i. For example,
+   END `22 00 00 08` with packets 2 and 5 absent yields `11 00 00 24 00 00 00`.
+   Repair only those packets, then repeat the same END. Ignore responses for
+   other windows, empty or out-of-range bitmaps, and invalid credits.
+3. Commit complete data once, in order. Update the CRC and authorized image
+   digest before acknowledging the final contiguous sequence. For the example
+   above a valid response is `10 07 00 08`. Credit must be 8, 16 or 32 and
+   at most the initial offer. The sender doubles a clean window or halves a
+   retried one, with a floor of 8 and capped by the new credit. Only advance
+   progress and save a transfer checkpoint after a matching ACK. A response
+   racing the local END completion must wait for successful completion.
+4. After five seconds without a matching response, repeat END only. A repeated
+   committed END replays its prior ACK without another file write. Repairs and
+   timeouts share three retries per window. Keep pending notifications through
+   queue backpressure. Abort on protocol or storage failures (`08 01`, `08 02`).
+   On disconnect discard unverified data. A new START begins at zero.
+5. Require final ACK before VERIFY. Reject wrong length, open windows, CRC or
+   authorization failures. Existing integrity, rollback and reboot identity
+   checks still apply. The released SDK and target boards require separate
+   qualification before rollout.
 
 ## Recording Markers
 

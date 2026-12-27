@@ -19,7 +19,7 @@ test('publication waits for every exact-commit registry check before advancing m
   assert.equal(calls, 2);
 });
 
-test('failed, skipped, substituted and ambiguous checks cannot authorize publication', async () => {
+test('failed, skipped and substituted checks cannot authorize publication', async () => {
   for (const conclusion of ['failure', 'skipped', 'neutral', 'cancelled', 'timed_out', 'action_required']) {
     const checks = complete(); checks[0].conclusion = conclusion;
     await assert.rejects(waitForOwnedSpecsChecks({ commit, fetchImpl: async () => response(checks), maxAttempts: 1 }));
@@ -28,7 +28,26 @@ test('failed, skipped, substituted and ambiguous checks cannot authorize publica
     const checks = complete(); Object.assign(checks[0], change);
     await assert.rejects(waitForOwnedSpecsChecks({ commit, fetchImpl: async () => response(checks), maxAttempts: 1 }));
   }
-  await assert.rejects(waitForOwnedSpecsChecks({ commit, fetchImpl: async () => response([...complete(), complete()[0]]), maxAttempts: 1 }));
+});
+
+test('checks that run twice for one commit authorize publication only when every copy passed', async () => {
+  // Opening the Specs PR during the wait starts the same checks a second time.
+  const twice = () => [...complete(), ...complete()];
+  assert.equal((await waitForOwnedSpecsChecks({ commit, fetchImpl: async () => response(twice()), maxAttempts: 1 })).commit, commit);
+  for (const copy of [0, 3]) {
+    for (const change of [{ conclusion: 'failure' }, { conclusion: 'cancelled' }, { head_sha: 'b'.repeat(40) }, { app: { slug: 'other-app' } }]) {
+      const checks = twice(); Object.assign(checks[copy], change);
+      await assert.rejects(waitForOwnedSpecsChecks({ commit, fetchImpl: async () => response(checks), maxAttempts: 1 }), /Validate Specs/);
+    }
+    let calls = 0;
+    const fetchImpl = async () => {
+      const checks = twice();
+      if (++calls === 1) Object.assign(checks[copy], { status: 'in_progress', conclusion: null });
+      return response(checks);
+    };
+    await waitForOwnedSpecsChecks({ commit, fetchImpl, sleep: async () => {}, maxAttempts: 2 });
+    assert.equal(calls, 2);
+  }
 });
 
 test('lookup uncertainty and invalid commits fail closed without promoting a branch', async () => {
