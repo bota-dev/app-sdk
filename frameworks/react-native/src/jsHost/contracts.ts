@@ -240,6 +240,8 @@ export interface BleWindowReport {
 export interface JsWorkflowOptions {
   initialAutoReconnect?: AbortSignal;
   retryAutoReconnect?: AbortSignal;
+  /** A retry inside one automatic attempt may only inherit its radio-only restriction. */
+  nestedAutoReconnect?: AbortSignal;
   systemCandidate?: { id: string; lookup(peripheralId: string): Promise<boolean> };
   reconnectTarget?: { address: string; peripheralId?: string };
   savedConnection?: JsValue;

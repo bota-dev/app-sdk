@@ -87,11 +87,17 @@ Regeneration, provenance, and lockfile rules are in
   SDK ownership.
 - A foreground automatic reconnect can recheck the saved peripheral on each
   outer attempt after a miss, error or 500 ms lookup timeout. A failed adoption
-  leaves the next attempt to radio discovery. Only the first attempt can use
+  leaves one full window for radio discovery. Repeated failures on the same
+  retained peripheral leave two, then at most four radio windows. A new loop
+  starts fresh. Only the first attempt can use
   Android low-latency scanning or the early observation deadline. Manual
   reconnect, pairing and background retries do not opt into this shortcut.
   The saved identity must still match the binding and the normal serial and
   link-security checks run before publishing a connection.
+- On Android and iOS the secure PLX port cancels the public serial read
+  during reconnect after 3 seconds. It waits for both the read and cancellation
+  to settle before disconnecting. A timeout never authorizes a link. Uncertain
+  cleanup blocks reuse. The timeout does not limit pairing or firmware checks.
 - Use connected `requestMTUForDevice` observations for MTU. A scan-cache
   `devices()` result can lack MTU after a successful negotiation.
 - The port admits a nullable disconnect device, as `react-native-ble-plx` 3.5.1

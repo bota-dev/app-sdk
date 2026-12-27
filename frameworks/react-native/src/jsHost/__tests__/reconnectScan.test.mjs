@@ -9,7 +9,7 @@ const fast = { ...standard, scanMode: 2 };
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise both retry layers and the generated core. Only the OS and the radio are simulated.
-async function fixture(t, { backgroundBle, connectedDevices, platform = 'android', current = () => 'foreground', maxAttempts = 1,
+async function fixture(t, { manager, backgroundBle, connectedDevices, platform = 'android', current = () => 'foreground', maxAttempts = 1,
   load = async () => null, onStart, earlyReconnectProbe, observe, resolveBoundDeviceMac } = {}) {
   const scans = [];
   const connects = [], diagnostics = [];
@@ -24,6 +24,7 @@ async function fixture(t, { backgroundBle, connectedDevices, platform = 'android
       connects.push({ id, stops });
       throw new Error('end of simulated radio range');
     },
+    ...manager,
   }, { platform, bonding: { async ensureBond() {}, async cancelBond() {} } });
   const runtime = createBotaReactNativeJsRuntime({
     apiVersion: 1, platform, ble, randomBytes: n => new Uint8Array(n).fill(1),
@@ -372,4 +373,92 @@ for (const platform of ['android', 'ios']) {
       assert.equal(f.scans.length, 1, 'an exact OS hit does not start a second scan');
     });
   }
+}
+
+for (const platform of ['android', 'ios']) {
+  test(platform + ' repeated failed retained links leave increasing radio windows', async t => {
+    const id = '12:34:56:78:9A:BC';
+    const probeAt = [];
+    let now = 0;
+    const probe = () => { probeAt.push(now); return true; };
+    const f = await fixture(t, {
+      platform, load: cached({ peripheral_id: id, advertised_address: id }),
+      backgroundBle: { isGattConnected: probe, setActive() {}, canScan: () => true },
+      connectedDevices: async () => {
+        if (platform === 'ios') probe();
+        else probeAt.push('duplicate lookup');
+        return [{ id }];
+      },
+    });
+    f.devices.enableAutoReconnect(serial);
+    await settle();
+    for (now = 1000; now <= 24000; now += 1000) await f.advance(1000);
+    assert.deepEqual(probeAt, [0, 9000, 24000]);
+    assert.deepEqual(f.scans, [standard, standard, standard]);
+    assert.equal(f.connects.length, 3);
+  });
+}
+
+
+for (const platform of ['android', 'ios']) {
+  test(platform + ' stalled reconnect serial cancels, disconnects and retries through the full workflow', async t => {
+    const calls = [];
+    const id = '12:34:56:78:9A:BC';
+    const device = { id, mtu: 247, async discoverAllServicesAndCharacteristics() { return this; } };
+    let rejectRead;
+    const f = await fixture(t, {
+      platform, load: cached({ peripheral_id: id, advertised_address: id }),
+      backgroundBle: { async isGattConnected() { return true; }, setActive() {}, canScan: () => true },
+      connectedDevices: async () => [device],
+      manager: {
+        async connectToDevice() { calls.push('connect'); return device; },
+        onDeviceDisconnected() { return { remove() {} }; },
+        async readCharacteristicForDevice(_id, service, characteristic, tx) {
+          assert.deepEqual([service, characteristic], ['180A', '2A25']);
+          calls.push(tx);
+          return new Promise((_resolve, reject) => { rejectRead = reject; });
+        },
+        async cancelTransaction(tx) {
+          assert.equal(tx, calls.at(-1));
+          calls.push('cancel');
+          rejectRead(Object.assign(new Error('cancelled'), { errorCode: 2 }));
+        },
+        async cancelDeviceConnection() { calls.push('disconnect'); return device; },
+      },
+    });
+    f.devices.enableAutoReconnect(serial);
+    await settle();
+    await f.advance(2999);
+    assert.equal(calls.length, 2);
+    await f.advance(1);
+    assert.deepEqual(calls.slice(2), ['cancel', 'disconnect']);
+    assert.ok(f.diagnostics.some(row => row.stage === 'read' && row.code === 'timeout' &&
+      row.characteristic === 'CHAR_SERIAL_NUMBER' && row.operation === 'Reconnect'));
+    assert.ok(!JSON.stringify(f.diagnostics).includes(id));
+    assert.equal(f.devices.getAutoReconnectState(serial), 'searching');
+    await f.advance(3000);
+    assert.equal(f.scans.length, 1);
+    await f.advance(5000);
+    await f.advance(1000);
+    assert.equal(calls[4], 'connect');
+    assert.notEqual(calls[1], calls[5]);
+    await f.advance(3000);
+    assert.deepEqual(calls.slice(6), ['cancel', 'disconnect']);
+  });
+}
+
+for (const platform of ['android', 'ios']) {
+  test(platform + ' nested automatic retries cannot re-inject the same system link', async t => {
+    const id = '12:34:56:78:9A:BC';
+    const f = await fixture(t, {
+      platform, maxAttempts: 2, load: cached({ peripheral_id: id, advertised_address: id }),
+      backgroundBle: { async isGattConnected() { return true; }, setActive() {}, canScan: () => true },
+      connectedDevices: async () => [{ id }],
+    });
+    f.devices.enableAutoReconnect(serial);
+    await settle();
+    await f.advance(10);
+    assert.equal(f.scans.length, 1);
+    assert.equal(f.connects.length, 1);
+  });
 }

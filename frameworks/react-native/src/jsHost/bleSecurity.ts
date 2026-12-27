@@ -1,7 +1,7 @@
 import type { BleSecurityCode, BleSecurityStep } from './bleSecurityCodes';
 import { createPlatformBlePlxPort } from './blePlx';
 import type { BlePlxManager } from './blePlx';
-import type { JsBlePort, JsGattValue, JsHostContext, JsHostSubscription } from './contracts';
+import type { GattAddress, JsBlePort, JsGattValue, JsHostContext, JsHostSubscription } from './contracts';
 import { createGeneratedJsCore } from './core';
 
 /** OS bonding only. Neither method reads or returns Bluetooth keys. */
@@ -19,6 +19,7 @@ export interface BleLinkSecurityOptions {
 }
 
 let nextRequest = 0;
+const RECONNECT_SERIAL_TIMEOUT_MS = 3_000;
 // Keep the numeric native diagnosis when normalizing an OS error. Native exception
 // text, peripheral identifiers and characteristic payloads must not leave the port.
 function failure(code: BleSecurityCode, message: string, native?: unknown) {
@@ -60,7 +61,7 @@ function buildBleSecurityPort(manager: BlePlxManager, options: BleLinkSecurityOp
       return { services: forms(metadata.SERVICE_DEVICE_INFO!), characteristics: forms(metadata.CHAR_SERIAL_NUMBER!) };
     } finally { core.dispose(); }
   })();
-  type Link = { ready: boolean; cancelled: AbortController; listeners: Set<(error?: string) => void>; observer?: JsHostSubscription };
+  type Link = { ready: boolean; serialTimedOut?: boolean; cancelled: AbortController; listeners: Set<(error?: string) => void>; observer?: JsHostSubscription };
   const links = new Map<string, Link>();
   const current = (id: string | undefined, expected?: Link): Link => {
     const link = id ? links.get(id) : undefined;
@@ -84,6 +85,30 @@ function buildBleSecurityPort(manager: BlePlxManager, options: BleLinkSecurityOp
     link.listeners.clear();
     await link.observer?.remove();
     if (links.get(id) === link) links.delete(id);
+  };
+  // Cancel only this PLX transaction. The base port joins both the read and
+  // cancelTransaction, including a late native completion, before giving up GATT.
+  const readSerial = async (address: GattAddress, context: JsHostContext, link: Link) => {
+    if (context.signal.aborted) throw failure('cancelled', 'Reconnect cancelled.');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    context.signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(() => {
+      if (controller.signal.aborted) return;
+      link.serialTimedOut = true;
+      cancel();
+    }, RECONNECT_SERIAL_TIMEOUT_MS);
+    try {
+      return await base.read(address, { ...context, signal: controller.signal });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'cleanup_incomplete') throw error;
+      if (context.signal.aborted) throw failure('cancelled', 'Reconnect cancelled.');
+      if (link.serialTimedOut) throw Object.assign(new Error('Reconnect serial read timed out.'), { code: 'timeout' });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      context.signal.removeEventListener('abort', cancel);
+    }
   };
   const secured: JsBlePort = {
     ...base,
@@ -119,7 +144,12 @@ function buildBleSecurityPort(manager: BlePlxManager, options: BleLinkSecurityOp
       return { async remove() { link.listeners.delete(notify); } };
     },
     async disconnect(id, context) {
-      await base.disconnect(id, context);
+      const link = links.get(id);
+      try { await base.disconnect(id, context); }
+      catch (error) {
+        if (link?.serialTimedOut) throw Object.assign(new Error('Reconnect cleanup incomplete.'), { code: 'cleanup_incomplete' });
+        throw error;
+      }
       await retire(id);
     },
     async ensureSecure(id, context) {
@@ -216,7 +246,9 @@ function buildBleSecurityPort(manager: BlePlxManager, options: BleLinkSecurityOp
       const publicSerial = publicSerialEndpoint.services.includes(service) &&
         publicSerialEndpoint.characteristics.includes(uuid);
       if (!publicSerial) admitted(address.peripheralId);
-      const value = await base.read(address, context);
+      const value = publicSerial && context.operation === 'Reconnect' &&
+        (options.platform === 'android' || options.platform === 'ios')
+        ? await readSerial(address, context, link) : await base.read(address, context);
       current(address.peripheralId, link);
       return value;
     },
