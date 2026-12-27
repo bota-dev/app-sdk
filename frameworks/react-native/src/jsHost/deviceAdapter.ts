@@ -7,10 +7,11 @@ import type {
   NativeConnectedDevice, NativeDiscoveredDevice, NativeDeviceRecording, NativeReconnectOptions,
   NativeEncryptedUploadV2ProfileDecision, NativeEncryptedUploadV2Recording, NativeStreamingUploadDestination,
 } from '../specs/NativeBotaDeviceSDK';
-import { formatAdvertisedMac, publicDeviceType } from '../deviceModel';
+import { claimPreconnection, reconnectInput, type PreconnectionClaim } from './preconnection';
+import { publicDeviceType } from '../deviceModel';
 import { SDK_PACKAGE, SDK_VERSION } from '../sdkIdentity';
 import type { BotaDeviceAdapter } from '../runtimeAdapter';
-import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, RawJsCoreFactory } from './contracts';
+import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, JsWorkflowResult, RawJsCoreFactory } from './contracts';
 import { BotaJsHostExecutor, BotaJsHostError } from './executor';
 import { BleMonitor, type BleDiagnostics, type QueueTicket } from './bleDiagnostics';
 import { JsDeviceControls } from './deviceControls';
@@ -31,6 +32,7 @@ import type { OpaqueHostHandle } from './contracts';
 declare const performance: { now(): number };
 
 export interface JsDeviceAdapterOptions {
+  preconnection?: PreconnectionClaim;
   bleDiagnostics?: BleDiagnostics;
   earlyReconnectProbe?: boolean;
   isGattConnected?(peripheralId: string): Promise<boolean>;
@@ -128,6 +130,14 @@ const eventNames = [
 export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostPorts,
   options: JsDeviceAdapterOptions = {}): JsDeviceAdapter {
   validateJsHostPorts(ports);
+  const rawPorts = ports;
+  let pending = options.preconnection;
+  const discard = async () => {
+    const claim = pending;
+    if (!claim) return;
+    await claim.handle.cancel();
+    if (pending === claim) pending = undefined;
+  };
   const metadata = object(core.codec('protocolMetadata', {}));
   const earlyReconnectProbe = options.earlyReconnectProbe !== false;
   const resolveBoundDeviceMac = options.resolveBoundDeviceMac;
@@ -229,7 +239,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     controlEpoch++;
     for (const queued of controlQueue.splice(0)) queued.reject(new BotaJsHostError(code, queued.name));
   };
-  const scopeChanged = () => { diagnosticOwner?.abort(); cancelQueuedControls('scope_changed'); };
+  const scopeChanged = () => { void discard().catch(() => {}); diagnosticOwner?.abort(); cancelQueuedControls('scope_changed'); };
   ports.signal?.addEventListener('abort', scopeChanged, { once: true });
   const checkQueuedControl = (queued: QueuedControl, duringTransfer = false) => {
     ready();
@@ -521,6 +531,9 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       if (retired) emit('onDeviceDisconnected', {});
     }
     const result = await executor.run(command, { operation, ...connectionOptions });
+    return finishEstablish(result, operation, connectionOptions?.signal);
+  };
+  const finishEstablish = async (result: JsWorkflowResult, operation: 'Connect' | 'Reconnect', signal?: AbortSignal) => {
     const notification = result.notifications.map(value => object(value).ConnectionEstablished).find(value => value !== undefined);
     if (!notification) throw new BotaJsHostError('connection_not_verified', operation);
     const fields = object(notification);
@@ -530,7 +543,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     // Once Rust hands us the physical link, complete adoption or its cleanup
     // even if the caller cancels between the two executor leases.
     const device = await adoptConnection(initial, 'ReadIdentity');
-    if (connectionOptions?.signal?.aborted) {
+    if (signal?.aborted) {
       await direct('Disconnect', clearConnection);
       throw new BotaJsHostError('operation_cancelled', operation);
     }
@@ -764,6 +777,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         platform: ports.platform, sdkPackage: SDK_PACKAGE, sdkVersion: SDK_VERSION };
     },
     async startScan(timeoutMs, allowDuplicates) {
+      if (pending) await discard();
       ready();
       let resolveStarted!: () => void;
       let rejectStarted!: (error: unknown) => void;
@@ -786,11 +800,13 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       await started;
     },
     async stopScan() { await executor.cancel('scan'); await scanPromise?.catch(() => {}); scanPromise = undefined; },
-    connectSelected(device: NativeDiscoveredDevice) {
+    async connectSelected(device: NativeDiscoveredDevice) {
+      if (pending) await discard();
       return establish({ ConnectSelected: { candidate: { peripheral_id: device.id, name: device.name ?? null,
         advertised_address: device.macAddress ?? null, rssi: device.rssi } } }, 'Connect');
     },
     async reconnectKnown(serialNumber, id, signal) {
+      if (pending) await discard();
       await lostLinkCleanup;
       ready();
       if (signal.aborted || connection) throw new BotaJsHostError('operation_cancelled', 'Connect');
@@ -801,30 +817,25 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     async reconnect(serialNumber: string, options: NativeReconnectOptions & Pick<JsWorkflowOptions, 'initialAutoReconnect' | 'retryAutoReconnect' | 'nestedAutoReconnect'>) {
       await lostLinkCleanup;
       ready();
+      if (pending && options.initialAutoReconnect && !connection) {
+        const claim = pending;
+        const result = await claimPreconnection(claim, { executor, ports: rawPorts, serial: serialNumber,
+          mac: resolveBoundDeviceMac?.(serialNumber), signal: options.initialAutoReconnect });
+        if (pending === claim) pending = undefined;
+        if (result) return finishEstablish(result, 'Reconnect', options.initialAutoReconnect);
+        if (options.initialAutoReconnect.aborted) throw new BotaJsHostError('operation_cancelled', 'Reconnect');
+      } else if (pending) await discard();
+      ready();
       const hint = await direct('LoadConnection', context => ports.persistence.load(`connection/${serialNumber}`, context));
-      const saved = hint ? object(hint) : undefined;
-      const candidate = saved?.device === serialNumber ? object(saved.candidate!) : {};
-      const cachedAddress = reconnectMac(candidate.advertised_address);
-      const address = reconnectMac(resolveBoundDeviceMac?.(serialNumber)) ?? cachedAddress;
-      // An OS-only lookup has no advertisement. Use the previously verified ID
-      // only when the record also matches any address supplied by the binding.
-      const id = address === cachedAddress && typeof candidate.peripheral_id === 'string'
-        ? candidate.peripheral_id : undefined;
-      const lookup = ports.platform === 'android' ? androidGattLookup : ports.ble.isSystemConnected?.bind(ports.ble);
-      const systemCandidate = lookup && id ? { id, lookup } : undefined;
-      return establish({ Reconnect: { device: serialNumber, hint: {
-        stored_peripheral_id: id ?? null, advertised_address: address,
-        stored_name: candidate.name ?? null, scan_timeout_ms: String(options.scanTimeoutMs),
-        connection_timeout_ms: String(options.connectionTimeoutMs),
-      } } }, 'Reconnect', { savedConnection: hint, systemCandidate, initialAutoReconnect: options.initialAutoReconnect,
+      const input = reconnectInput(ports, serialNumber, resolveBoundDeviceMac?.(serialNumber), hint, options, androidGattLookup);
+      return establish(input.command, 'Reconnect', { ...input.options, initialAutoReconnect: options.initialAutoReconnect,
         retryAutoReconnect: options.retryAutoReconnect, nestedAutoReconnect: options.nestedAutoReconnect,
-        reconnectTarget: address ? { address, peripheralId: id } : undefined,
-        foregroundProbe: !address && options.initialAutoReconnect && earlyReconnectProbe ? {
-          serial: serialNumber, storedName: typeof candidate.name === 'string' ? candidate.name : null,
-          storedAddress: null,
+        foregroundProbe: !input.address && options.initialAutoReconnect && earlyReconnectProbe ? {
+          serial: serialNumber, storedName: input.name, storedAddress: null,
         } : undefined });
     },
     async disconnect() {
+      if (pending) await discard();
       disconnecting = true;
       executor.retireTransferControl();
       cancelQueuedControls();
@@ -854,7 +865,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       if (!destroyPromise) destroyPromise = (async () => {
         let failure: unknown;
         const active = executor.activeOperationId;
-        const stopped = await Promise.allSettled([active ? executor.cancel(active) : Promise.resolve(), recordingUploads?.close()]);
+        const stopped = await Promise.allSettled([active ? executor.cancel(active) : Promise.resolve(), recordingUploads?.close(), pending && discard()]);
         for (const result of stopped) if (result.status === 'rejected') failure ??= result.reason;
         await activeControl?.settled;
         try { await deviceControls.close(); } catch (error) { failure ??= error; }
@@ -1581,10 +1592,6 @@ function firmwarePhase(value: JsValue | undefined): string {
   }
 }
 
-function reconnectMac(value: unknown): string | null {
-  const mac = formatAdvertisedMac(value);
-  return mac === '00:00:00:00:00:00' || mac === 'FF:FF:FF:FF:FF:FF' ? null : mac;
-}
 function object(value: JsValue | undefined): { readonly [key: string]: JsValue } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BotaJsHostError('invalid_core_result', 'Validate');
   return value as { readonly [key: string]: JsValue };
