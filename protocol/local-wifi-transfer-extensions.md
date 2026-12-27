@@ -340,8 +340,9 @@ hex characters). Firmware must compare it to the installed grant before acceptin
    An interrupted batch retains other members' separate evidence.
 3. After actual OFF, firmware GETs the decision over STA, checks the grant ID and POSTs
    `action="accept"`, `request_id`, `off=true`, `route=2`, `recording_uuid`,
-   `recording_generation` and a fresh 16-byte `auth_nonce_base64`. OFF is an attestation
-   by the authenticated device. Never send it while the reader, HTTPS or AP is live.
+   `recording_generation` and a fresh 16-byte `auth_nonce_base64`. By sending `off=true`,
+   the authenticated device confirms that the OFF state has been reached. Never send it
+   while the reader, HTTPS or AP is live.
    Recheck membership, assignments, device key, policy and empty origin in the transaction
    issuing a Wi-Fi range successor. Fetch its signed authorization through the device
    session status endpoint. POST ciphertext to that session's `/upload` path at C=0.
