@@ -1,3 +1,8 @@
+## 2.0.0-beta.28 (candidate)
+
+- Synchronize the Flutter package and native dependencies with SDK beta.28. Compatible devices can negotiate BLE firmware transfer windows and request missing packets through the shared update workflow.
+- Fix encrypted first pairing and pairing after a factory reset on devices that reject the reserved endpoint write.
+
 ## 2.0.0-beta.27 (candidate)
 
 - Synchronize the Flutter package and native dependencies with SDK beta.27. Surface device-busy results for deprovisioning and factory reset. The new SoftAP takeover flow is specific to React Native.

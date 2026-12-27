@@ -6,6 +6,8 @@
 
 - Add capability-gated React Native SoftAP batch transfers, marked HTTPS delivery, radio controls during transfer, and recovery after a direct writer expires. Retry device confirmation separately and let the original owner abandon eligible pending deliveries.
 
+## 2.0.0-beta.28 (candidate)
+
 - Fix first pairing and pairing after factory reset on devices that reject the
   reserved API endpoint write. Send only encrypted credential fragments and
   keep each GATT value within 180 bytes, including on large-MTU links.
