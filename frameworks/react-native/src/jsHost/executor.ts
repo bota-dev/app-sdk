@@ -46,6 +46,7 @@ interface Owner {
   activeScanRequest?: string;
   finishScanWindow?: () => void;
   scanAttempt: number;
+  retainedGattId?: string;
   bleSubscriptions: Map<string, { effect: RawCoreEffect; peripheralId?: string }>;
   timers: Map<string, ReturnType<typeof setTimeout>>;
   cleanups: Array<() => Promise<void>>;
@@ -138,6 +139,7 @@ export class BotaJsHostExecutor {
   private uncertainResourceFailure: unknown;
   private borrowedControl: Promise<unknown> | undefined;
   private readonly namespace: string;
+  private readonly retainedHits = new WeakMap<AbortSignal, { id: string; windows: number; remaining: number }>();
   private readonly scopeSignal?: AbortSignal;
   private readonly scopeCheck?: () => void;
   private scopeInvalidated = false;
@@ -165,6 +167,21 @@ export class BotaJsHostExecutor {
 
   get connectedPeripheralId(): string | undefined { return this.peripheralId; }
   get activeOperationId(): string | undefined { return this.active?.operationId; }
+
+  get cleanupUncertain(): boolean { return !!this.uncertainResourceFailure; }
+
+  /** Move ownership synchronously between two idle executors in the same scope. */
+  takePreconnection(source: BotaJsHostExecutor, loop: AbortSignal, attempt: AbortSignal): void {
+    this.checkControlAdmission('Reconnect');
+    source.checkControlAdmission('Reconnect');
+    if (this.peripheralId || !source.peripheralId || source.namespace !== this.namespace || loop.aborted) {
+      throw new BotaJsHostError('stale_host_owner', 'Reconnect');
+    }
+    const hit = source.retainedHits.get(attempt);
+    if (hit) this.retainedHits.set(loop, hit);
+    this.peripheralId = source.peripheralId;
+    source.peripheralId = undefined;
+  }
 
   /** Queue admission may wait for its exact ordinary owner; it never claims that owner. */
   checkControlAdmission(operation: string, ordinaryOwnerId?: string): void {
@@ -744,6 +761,7 @@ export class BotaJsHostExecutor {
         // candidate whose shared-core response immediately requests StopScan.
         owner.activeScanRequest = effect.request_id;
         const scanAttempt = ++owner.scanAttempt;
+        owner.retainedGattId = undefined;
         const scanStartedAt = Date.now();
         let observations = 0, storedPeripheralSeen = false;
         const report = (phase: 'started' | 'completed' | 'failed', error?: unknown) => {
@@ -777,12 +795,18 @@ export class BotaJsHostExecutor {
           report('started');
           try {
             const mobile = this.ports.platform === 'android' || this.ports.platform === 'ios';
-            const initial = mobile && owner.operation === 'Reconnect' && owner.options.initialAutoReconnect?.aborted === false &&
+            const loop = owner.options.initialAutoReconnect ?? owner.options.retryAutoReconnect;
+            const automatic = mobile && owner.operation === 'Reconnect' && loop?.aborted === false &&
               scanAttempt === 1 && isForeground(this.ports);
-            // Only the first automatic attempt can use this shortcut. A stale
-            // system link therefore cannot keep later radio scans from running.
-            const system = initial ? owner.options.systemCandidate : undefined;
-            if (system) {
+            const initial = automatic && !!owner.options.initialAutoReconnect;
+            // Each subsequent attempt after a hit means adoption failed. Keep
+            // scanning normally, but space retries of that same retained link.
+            const prior = automatic ? this.retainedHits.get(loop) : undefined;
+            const sameLink = prior && prior.id === owner.options.systemCandidate?.id ? prior : undefined;
+            const radioOnly = !!sameLink && sameLink.remaining > 0;
+            if (radioOnly) sameLink.remaining--;
+            const system = automatic && !radioOnly ? owner.options.systemCandidate : undefined;
+            if (system && loop) {
               let deadline: ReturnType<typeof setTimeout> | undefined;
               let found = false;
               try {
@@ -794,17 +818,27 @@ export class BotaJsHostExecutor {
               finally { if (deadline !== undefined) clearTimeout(deadline); }
               if (!current()) return;
               this.check(context);
-              if (found === true && !owner.options.initialAutoReconnect?.aborted && isForeground(this.ports)) {
+              if (found === true && !loop.aborted && isForeground(this.ports)) {
+                const windows = sameLink ? Math.min(4, sameLink.windows * 2) : 1;
+                this.retainedHits.set(loop, { id: system.id, windows, remaining: windows });
+                if (this.ports.platform === 'android') owner.retainedGattId = system.id;
                 // Feed real system evidence through the same Rust selection,
                 // link deadline, full serial check and secure adoption as RF.
                 await event({ ScanResult: { candidate: {
                   peripheral_id: system.id, name: null, advertised_address: null, rssi: -127,
                 } } });
                 return;
-              }
+              } else this.retainedHits.delete(loop);
             }
-            const scanContext = initial ? { ...context, lowLatencyScan: this.ports.platform === 'android',
-              systemLookupAttempted: !!system && this.ports.platform === 'ios' } : context;
+            // PLX can also inject a retained link into an ordinary scan. Never
+            // bypass a radio window through that path, including nested retries.
+            const nested = owner.options.nestedAutoReconnect;
+            const skipRetained = nested && !nested.aborted && isForeground(this.ports) &&
+              this.retainedHits.has(nested);
+            const scanContext = automatic || skipRetained ? {
+              ...context, lowLatencyScan: initial && this.ports.platform === 'android',
+              systemLookupAttempted: !!skipRetained || radioOnly || (!!system && this.ports.platform === 'ios'),
+            } : context;
             let probe: ReturnType<typeof observeForegroundProbe>;
             if (initial && owner.options.foregroundProbe) {
               try {
@@ -863,8 +897,11 @@ export class BotaJsHostExecutor {
       case 'Connect': {
         const id = string(fields.peripheral_id);
         const known = owner.options.knownPeripheralId;
+        const retained = owner.retainedGattId === id && !known && isForeground(this.ports);
+        owner.retainedGattId = undefined;
         if (known && known !== id) throw new BotaJsHostError('identity_mismatch', owner.operation);
-        try { await observeLink('ble_connect', id, () => this.ports.ble.connect(id, context, known ? 'known' : undefined)); }
+        try { await observeLink('ble_connect', id, () => this.ports.ble.connect(id,
+          retained ? { ...context, retainedGatt: true } : context, known ? 'known' : undefined)); }
         catch (error) {
           // Preserve explicit admission refusals. A generic radio failure goes through Rust.
           const code = (error as { code?: unknown } | null)?.code;

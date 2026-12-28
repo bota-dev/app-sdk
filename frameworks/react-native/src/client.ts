@@ -44,7 +44,7 @@ import type {
 import { SDK_PACKAGE, SDK_VERSION } from './sdkIdentity';
 import { guardDeviceAdapter, requireNativeOperation, BotaRuntimeCompatibilityError } from './runtimeAdapter';
 import type { BotaDeviceAdapter, BotaNativeOperation } from './runtimeAdapter';
-import { initialAutoReconnect, normalizeReconnectPolicy, reconnectWithPolicy } from './reconnectPolicy';
+import { automaticReconnect, normalizeReconnectPolicy, reconnectWithPolicy } from './reconnectPolicy';
 import type { BotaReconnectPolicy } from './reconnectPolicy';
 import { normalizeFirmwareRecoveryPolicy, updateFirmwareWithRecovery } from './firmwareRecovery';
 import type { BotaFirmwareRecoveryPolicy, FirmwareRecoveryOwner } from './firmwareRecovery';
@@ -950,19 +950,22 @@ export const createBotaDeviceSDK = (
       );
     },
 
-    async reconnect(serialNumber, options: ReconnectOptions & { [initialAutoReconnect]?: AbortSignal } = {}) {
+    async reconnect(serialNumber, options: ReconnectOptions & { [automaticReconnect]?: { initial: boolean; signal: AbortSignal } } = {}) {
       if (firmwareOperation) throw new BotaRuntimeCompatibilityError('operation_in_progress', 'reconnect');
       const signal = reconnectCancellation.signal;
       // One manager attempt may itself retry. Only the first JS adapter call is eligible.
-      let initial = planReconnect ? options[initialAutoReconnect] : undefined;
+      const loop = planReconnect ? options[automaticReconnect] : undefined;
+      let automatic = loop;
       return reconnectWithPolicy(async () => {
         const module = requireNativeModule('reconnect');
         const request = {
           scanTimeoutMs: options.scanTimeout ?? 10_000,
           connectionTimeoutMs: 10_000,
-          ...(initial ? { initialAutoReconnect: initial } : {}),
+          ...(automatic?.initial ? { initialAutoReconnect: automatic.signal }
+            : automatic ? { retryAutoReconnect: automatic.signal }
+            : loop ? { nestedAutoReconnect: loop.signal } : {}),
         };
-        initial = undefined;
+        automatic = undefined;
         const connected = await module.reconnect(serialNumber, request);
         if (signal.aborted) throw new BotaRuntimeCompatibilityError('operation_cancelled', 'reconnect');
         if (connected.serialNumber !== serialNumber) {

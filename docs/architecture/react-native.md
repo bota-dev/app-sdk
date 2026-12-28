@@ -106,21 +106,19 @@ before changing scope. See
 ## Provisioning and settings
 
 - `BotaDeviceSDK.provisioning` is the native-backed provisioning slice.
-  Provisioning material stays nonce-bound: native emits a one-shot request ID,
-  serial, nonce, and public device key while the workflow is active; JavaScript
-  resolves that request with the API endpoint, device token, and MTU or rejects
-  it with an application error. Never split this into a read-then-provision
-  sequence. Deprovision is remove-only and must remain separate from factory
-  reset, but it is still authenticated: native code writes the decoded
+  During provisioning, native code emits a one-shot request ID, serial,
+  nonce and public device key. JavaScript returns a one-byte selector,
+  encrypted envelope, empty legacy token field and MTU or rejects the
+  request with an application error. Keep this a single nonce-bound
+  operation. Authenticated deprovisioning only removes the binding.
+  It remains separate from factory reset. Native code writes the decoded
   nonce-bound grant, subscribes to the provisioning result, then writes opcode
   `0x05` and returns the typed firmware result. Destroy and invalidation must
   reject pending material requests and cancel the native provisioning operation.
-- The endpoint field and native `API_ENDPOINT` write are retained compatibility
-  behavior in the current implementation, not the target environment boundary.
-  Firmware treats that characteristic as a no-op; the replacement flow must
-  validate the signed firmware/build environment against the Partner backend and
-  omit the write. Current conformance is tracked in Bota's private system
-  design.
+- The shared workflow validates the one-byte selector for compatibility
+  without issuing an `API_ENDPOINT` write. The host must match the backend
+  with the signed device environment. The explicit device control API
+  remains separate from provisioning.
 - `BotaDeviceSDK.provisioning.writeConnectionSettings` accepts the frozen
   `DeviceConnectionSettings` shape. JavaScript expands omitted heartbeat,
   power-management, streaming, and flush-interval defaults before Codegen; the

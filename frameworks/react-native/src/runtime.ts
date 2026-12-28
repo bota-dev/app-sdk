@@ -82,7 +82,12 @@ export interface BotaReactNativeRuntime {
   createProtectedStreamingStatusBackend(configuration: ProtectedStreamingStatusBackendOptions): ProtectedStreamingStatusBackend;
 }
 
+export { startBlePreconnection } from './jsHost/preconnection';
+export type { BlePreconnection } from './jsHost/preconnection';
+
 export interface BotaReactNativeJsRuntimeOptions {
+  /** Supply only after confirming the original account, workspace and binding. */
+  preconnection?: JsDeviceAdapterOptions['preconnection'];
   bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
   /** Host provides bluetooth-central or a connectedDevice service for the bound session. */
   backgroundBle?: {
@@ -147,6 +152,7 @@ export function createBotaReactNativeJsRuntime(
     if (scalarBackend) constructionCleanups.push(() => scalarBackend.dispose());
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
+      preconnection: options.preconnection,
       bleDiagnostics: options.bleDiagnostics,
       earlyReconnectProbe: options.earlyReconnectProbe,
       isGattConnected: options.backgroundBle?.isGattConnected?.bind(options.backgroundBle),

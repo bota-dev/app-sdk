@@ -13,7 +13,7 @@ Pod::Spec.new do |spec|
   spec.platforms = { ios: "15.1" }
   spec.swift_version = "6.0"
   spec.source_files = "generated/apple/*.{mm,swift}", "apple/*.mm"
-  spec.frameworks = "Network", "NetworkExtension", "Security", "CryptoKit"
+  spec.frameworks = "Network", "NetworkExtension", "Security", "CryptoKit", "CoreBluetooth"
   spec.pod_target_xcconfig = {
     "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
     "DEFINES_MODULE" => "YES",
