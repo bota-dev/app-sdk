@@ -1487,10 +1487,12 @@ test('offline delivery rejects stale writer acknowledgments, invalid lifetimes a
   assert.deepEqual(rebound.calls, ['status']);
 });
 
-for (const mode of ['pilot','restart','live','registration-crash','stream-inspect','marked','marked-direct','marked-device','missing-index','abandon']) test('managed WiFi registration survives cloud expiry without BLE or a second recording ' + mode, native, async () => {
+for (const mode of ['pilot','restart','live','registration-crash','stream-inspect','marked','marked-evicted','marked-verified-evicted','marked-direct-evicted','marked-direct','marked-device','missing-index','abandon']) test('managed WiFi registration survives cloud expiry without BLE or a second recording ' + mode, native, async () => {
   const paired = mode !== 'pilot';
-  const direct = mode === 'marked-direct' || mode === 'marked-device';
-  const marked = mode === 'marked' || direct ? await markedPeer('none') : undefined;
+  const direct = mode.startsWith('marked-direct') || mode === 'marked-device';
+  const evicted = mode.endsWith('-evicted');
+  const lostMarkerReply = !evicted || mode === 'marked-verified-evicted';
+  const marked = mode === 'marked' || evicted || direct ? await markedPeer('none') : undefined;
   const f = marked?.f ?? (paired ? takeoverFixture() : fixture());
   const marker = Buffer.alloc(280,3), markerContext = Buffer.alloc(176,2);
   let markersVerified = false;
@@ -1527,6 +1529,9 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
     assert.equal(request.headers.Authorization, 'Bearer fresh');
     const op = url.split('?')[0].split('/').at(-1);
     calls.push(op);
+    const issuance = ['handover-grant', 'marked-control-grant', 'preaccept-marked-manifest'].includes(op) && request.method === 'POST';
+    const lease = op === 'prepare' || op === upload;
+    assert.equal(request.headers['X-Bota-Wifi-Handover'], issuance || lease ? '2' : undefined);
     if (op === 'handover-grant') {
       const body = JSON.parse(request.body);
       assert.equal(body.upload_session_uuid, upload);
@@ -1576,8 +1581,10 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
         assert.deepEqual([body.seal_base64,...body.pages_base64],markerDocs.map(doc=>doc.toString('base64')));
         assert.deepEqual(body.identity,status.identity);
         assert.equal(body.delivery_id,status.delivery_id);
+        if (!lostMarkerReply && opened === 1) throw new Error('offline before marker submission');
         markersVerified = true;
-        throw new Error('lost marker response');
+        if (lostMarkerReply) throw new Error('lost marker response');
+        return {url,status:200,text:async()=>JSON.stringify({delivery_id:status.delivery_id,state:'verified'})};
       }
       value = {identity:status.identity,delivery_id:status.delivery_id,markers_verified:markersVerified,
         descriptor_sha256:Buffer.from(hash(marked.descriptor)).toString('hex')};
@@ -1588,7 +1595,10 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
     } else if (op === 'direct' && direct) {
       const request_id = '8'.repeat(32);
       value = request.method === 'POST' ? {state:'pending',request_id} :
-        {state:'published',request_id,recording_id:'rec_1',profile:'encrypted_upload_v2',session_id:upload,
+        evicted && status.state !== 'published'
+        ? {state:'needs_reconciliation',request_id,recording_id:'rec_1',profile:'encrypted_upload_v2',
+          session_id:upload,owner_revision:5,can_resume_with_eof:true,writer_epoch:'8'}
+        : {state:'published',request_id,recording_id:'rec_1',profile:'encrypted_upload_v2',session_id:upload,
           owner_revision:5,source_session_id:upload,source_owner_revision:5,
           completion_receipt_sha256:'c'.repeat(64),marker_receipt_sha256:'d'.repeat(64)};
     } else if (op === 'delivery') value = status;
@@ -1599,11 +1609,16 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
       status = {...status,state:'cancelled'};
       throw new Error('lost cancellation response');
     }
-    else if (op === 'resume-cloud') value = {status,writer_epoch:'9',expires_in_seconds:900};
+    else if (op === 'resume-cloud') {
+      assert.equal(Buffer.from(request.headers['X-Bota-Delivery-Eof'], 'base64').length,128);
+      assert.equal(request.headers['X-Bota-Writer-Epoch'], direct && evicted && opened === 2 ? '8' : undefined);
+      value = {status,writer_epoch:'9',expires_in_seconds:900};
+    }
     else if (op === 'parts') {
       assert.equal(request.headers['X-Bota-Writer-Epoch'], '9');
       assert.equal(request.headers['X-Bota-Owner-Revision'], '5');
-      assert.deepEqual(request.fileRange, {handle:f.options.sink, offset:'40', length:290});
+      const offset = evicted && opened === 2 ? '0' : '40';
+      assert.deepEqual(request.fileRange, {handle:f.options.sink, offset, length:330-Number(offset)});
       status = {...status,committed_bytes:'330'};
       value = {status,writer_epoch:'9'};
     } else if (op === 'submit') {
@@ -1630,7 +1645,7 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
       const transfer = await f.host.run(f.context,hash(authorization));
       assert.deepEqual(phases,['pending','active']);
       await assert.rejects(material.reconcileStaging(transfer.manifest,transfer.evidence,f.context));
-      assert.equal(markersVerified,true);
+      assert.equal(markersVerified,lostMarkerReply);
       if (direct) {
         await material.localWifiDelivery.releaseDirect({action:'release',request_id:'8'.repeat(32),reader_released:true,
           descriptor_sha256:Buffer.from(hash(marked.descriptor)).toString('hex'),delivery_id:status.delivery_id,
@@ -1640,7 +1655,7 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
       backend = createJsEncryptedUploadV2Backend({...options,core:core(),readNonce:assert.fail,context:assert.fail});
       const {serialNumber,nativeDeviceId,...binding} = scope;
       assert.equal((await backend.listOfflineDeliveries(JSON.stringify(binding),new AbortController().signal)).length,1);
-      if (direct) {
+      if (direct && !evicted) {
         now += 8 * 86400000;
         const before = calls.length;
         assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('age')),false),'dormant');
@@ -1660,6 +1675,21 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
         assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('returned')),true,assert.fail),'pending_confirmation');
         assert.ok([...f.saved.values()].some(row => row.phase === 'pending_confirmation'));
         assert.ok(![...f.saved.keys()].some(key => key.endsWith('/direct')));
+        return;
+      }
+      if (evicted) {
+        now += 8 * 86400000;
+        status = {...status,state:'accepted',committed_bytes:'0'};
+        assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('idle')),false),'dormant');
+        assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('repair')),true),'await_publication');
+        assert.equal(markersVerified,true);
+        const repair = ['delivery','resume-cloud','parts','submit','delivery','markers'];
+        if (!lostMarkerReply) repair.push('markers');
+        if (direct) repair.unshift('direct');
+        assert.equal(opened,2);
+        assert.deepEqual(calls.slice(-repair.length),repair);
+        status = {...status,state:'published'};
+        assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('done')),true),'pending_confirmation');
         return;
       }
       assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('marked-retry')),true),'await_publication');
@@ -1799,11 +1829,21 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
   } finally { await backend.dispose(); }
 });
 
+test('only 0005 revision 2 admits handover while 0007 stays revision 1', native, () => {
+  const codec = core();
+  const read = (op, bytes) => codec.codec('localWifiTransfer', { op, bytes });
+  assert.equal(read('HandoverCapability', [1]), false);
+  assert.equal(read('HandoverCapability', [2]), true);
+  assert.equal(read('MarkerHttpsCapability', [1]), true);
+  assert.throws(() => read('MarkerHttpsCapability', [2]));
+  for (const bytes of [[], [0], [3], [1, 2], [2, 0]]) assert.throws(() => read('HandoverCapability', bytes));
+});
+
 function takeoverFixture({second=false,fail,blockedRead=false,breakCapability=false,onRead,prepareReplies}={}) {
   const f=deliveryFixture({second,successor:second,blockedRead,onRead,prepareReplies});
   const original=f.options.ports.ble.read;
   f.options.ports.ble.read=(address,c)=>address.characteristicUuid===f.metadata.CHAR_LOCAL_WIFI_HANDOVER
-    ? Uint8Array.of(breakCapability?2:1) : original(address,c);
+    ? Uint8Array.of(breakCapability?3:2) : original(address,c);
   let id=8,retired=false;
   f.options.ports.randomBytes=n=>new Uint8Array(n).fill(++id);
   f.options.isLinkRetired=()=>retired;
@@ -2019,7 +2059,7 @@ async function markedPeer(fault,second=false) {
   return {f,saved,descriptor,control,grant};
 }
 
-for (const scenario of ['missing4', 'missing5', 'missing7', 'other peer', 'other service', 'other characteristic',
+for (const scenario of ['missing4', 'missing5', 'legacy5', 'missing7', 'other peer', 'other service', 'other characteristic',
   'malformed5', 'malformed7', 'read error', 'denied', 'cancel', 'invalid context']) {
   test('marked capability selection through the transfer host: ' + scenario, native, async () => {
     const {f} = await markedPeer('none');
@@ -2035,6 +2075,7 @@ for (const scenario of ['missing4', 'missing5', 'missing7', 'other peer', 'other
       events.push(feature);
       const missing = { ...address, code: 'characteristic_not_found' };
       if (scenario === 'missing' + feature) throw missing;
+      if (scenario === 'legacy5' && feature === 5) return Uint8Array.of(1);
       if (scenario === 'malformed' + feature) return Uint8Array.of(1, 0);
       if (feature === 7) {
         if (scenario === 'other peer') throw { ...missing, peripheralId: 'old' };
@@ -2055,7 +2096,7 @@ for (const scenario of ['missing4', 'missing5', 'missing7', 'other peer', 'other
     try {
       await assert.rejects(run());
       const expected = {
-        missing4: [4], missing5: [4, 5, 'legacy'], missing7: [4, 5, 7, 'legacy'],
+        missing4: [4], missing5: [4, 5, 'legacy'], legacy5: [4, 5, 'legacy'], missing7: [4, 5, 7, 'legacy'],
         malformed5: [4, 5], denied: [4, 5, 7, 'marked'], 'invalid context': [],
       };
       assert.deepEqual(events, expected[scenario] ?? [4, 5, 7]);
@@ -2221,6 +2262,22 @@ for(const fail of ['lost','deny','foreign'])test('uncertain or invalid handover 
   assert.ok(!f.calls.some(c=>['get','write:18','commit','cleanup-failed'].includes(c)));
   assert.ok(f.calls.includes('lease-close'));
 });
+for (const legacy of ['absent', 'ambiguous']) test('ordinary BLE control for 0005 ' + legacy, native, async () => {
+  const f = takeoverFixture();
+  const {ble} = f.options.ports;
+  const read = ble.read;
+  ble.read = (address, context) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_LOCAL_WIFI_HANDOVER) return read(address, context);
+    if (legacy === 'absent') throw {...address, code: 'characteristic_not_found'};
+    return Uint8Array.of(1);
+  };
+  const grants = [];
+  f.options.controlGrant = async () => { grants.push('control'); throw new Error('stop before issuance'); };
+  f.options.delivery.handoverGrant = async () => { grants.push('handover'); throw new Error('unexpected grant'); };
+  await assert.rejects(f.run(), /stop before issuance/);
+  assert.deepEqual(grants, ['control']);
+  assert.ok(!f.calls.includes('dispatch'));
+});
 test('malformed handover characteristic never falls back to the legacy grant',native,async()=>{
   const f=takeoverFixture({breakCapability:true});await assert.rejects(f.run());
   assert.ok(!f.calls.includes('write:48'));
@@ -2246,7 +2303,7 @@ test('trusted OFF and FINISHED restores missing EOF after rechecking the exact s
       ? Uint8Array.of(1) : original(address, c);
     f.options.ports.randomBytes = n => new Uint8Array(n).fill(13);
     f.options.onHandoverDispatch = () => assert.fail('no new takeover');
-    f.options.delivery.handoverGrant = first.options.delivery.handoverGrant;
+    f.options.delivery.handoverGrant = () => assert.fail('0005 = 01 cannot issue new handover grants');
     const host = new JsLocalWifiTransfer(f.options);
     try {
       await host.preflight(f.context);

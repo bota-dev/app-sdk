@@ -1376,6 +1376,7 @@ test('Dashboard keeps legacy grants unless both the app and server opt in', asyn
     const f = fixture((url, req) => {
       assert.ok(url.endsWith(preparePath));
       assert.equal(req.headers['X-Bota-Upload-Lease'], config.relayLease ? '1' : undefined);
+      assert.equal(req.headers['X-Bota-Wifi-Handover'], config.relayLease ? '2' : undefined);
       return response(url, 200, prepared(server ? { lease_supported: true } : {}));
     }, config);
     try {
@@ -1395,6 +1396,7 @@ test('Dashboard renewable relay uses the original owner, observes durable offset
   const expires = clock + 900000;
   const f = fixture((url, req) => {
     assert.equal(req.headers['X-Bota-Upload-Lease'], '1');
+    assert.equal(req.headers['X-Bota-Wifi-Handover'], url.endsWith(preparePath) ? '2' : undefined);
     if (url.endsWith(preparePath)) return response(url, 200, prepared({ lease_supported: true, expires_at: new Date(expires).toISOString() }));
     assert.ok(url.endsWith(SESSION + '/lease'));
     count++;
@@ -1546,6 +1548,7 @@ test('opted-in BLE owner recovery retains exact authorized predecessor through p
   let replaced = false;
   const f = fixture((url, req) => {
     assert.equal(req.headers['X-Bota-Upload-Lease'], '1');
+    assert.equal(req.headers['X-Bota-Wifi-Handover'], '2');
     if (url.endsWith(preparePath)) return response(url, 200, replaced ? child : prior);
     if (url.endsWith(SESSION + '/recover')) {
       assert.equal(JSON.parse(req.body).owner_revision, 2);
@@ -1625,7 +1628,12 @@ test('offline replay keeps successful siblings and propagates a single failed ac
 test('B1 managed sibling keeps the parent registration and owns a separate scoped journal',async()=>{
   const rows=[];
   const second={...input().recording,uuid:'02020202-1234-1234-1234-123456789abc'};
+  let batchRequest;
   const f=fixture((url,request)=>{
+    if (url.endsWith(SESSION + '/delivery/batch-grant')) {
+      batchRequest = request;
+      return response(url,409,{});
+    }
     assert.ok(url.endsWith(preparePath));
     const tail=JSON.parse(request.body).recording_uuid===second.uuid;
     return response(url,200,prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true,batch_max_items:2,
@@ -1645,6 +1653,16 @@ test('B1 managed sibling keeps the parent registration and owns a separate scope
     assert.deepEqual(rows,[[0,'reconciling']]);
     assert.equal(f.materials.get('head'),head);
     await assert.rejects(head.batch.prepare(0));
+    const items = [SESSION, SUCCESSOR].map((sessionId, i) => ({
+      sessionId, id:String(i), path:String(i), recordingId:'rec_' + (i+1), revision:i+2,
+      deliveryId:String(i+1).repeat(32), authorizationSha256:'1'.repeat(64), manifestSha256:'2'.repeat(64),
+      envelopeSha256:'3'.repeat(64), descriptorSha256:null, marked:false, deadline:5000,
+    }));
+    const owner = {batchId:'f'.repeat(32),items,joinBy:3000,deadline:5000,checkOwner(){},now:()=>1};
+    await assert.rejects(f.backend.downloadAcceptedBatch(owner, f.context('head')));
+    assert.equal(batchRequest.method,'POST');
+    assert.equal(batchRequest.headers['X-Bota-Wifi-Handover'],'2');
+    assert.equal(JSON.parse(batchRequest.body).items.length,2);
     await f.backend.cancel('head');
     assert.equal(f.materials.size,0);
   } finally { await f.backend.dispose(); f.core.dispose(); }

@@ -22,8 +22,9 @@ again before sending a queued receipt to the device. Signature verification
 and deletion authority remain with the existing verifiers.
 
 Single recording and batch transfers use the same capability reader. A marked
-recording needs 0004. Before a grant, only a confirmed missing optional 0005
-or 0007 on this connection can select the older marked path. An unsupported
+recording needs `0004 = 01`. Before a grant, legacy `0005 = 01` or a confirmed
+missing optional 0005 or 0007 on this connection selects the older marked path.
+New marked grants require `0005 = 02` and `0007 = 01`. An unsupported
 marked tail stays out of the batch. Malformed replies, timeouts, cancellation
 and authorization failures cannot select another path. Exercise these cases
 through the managed host in `localWifi.test.mjs` and repeat them on firmware
@@ -267,7 +268,7 @@ imports and TurboModule inheritance, including in declaration files.
 ## Marker HTTPS qualification
 
 The [separate marked trial](../../protocol/local-wifi-handover-v1.md#marker-https-trial)
-keeps the existing `0004` BLE path and ordinary `0005` handover unchanged.
+keeps the existing `0004` BLE path and shares ordinary `0005 = 02` discovery.
 Use the following end-to-end checklist for the candidate extension.
 
 - [x] Exercise descriptor and index validation, document verification, exact
@@ -293,19 +294,19 @@ Use the following end-to-end checklist for the candidate extension.
 
 The managed React Native backend accepts an ordered tail in `target.batch`. The App
 reserves eligible captures and leaves unknown or retained items for recovery.
-0008 discovery limits admission. Each recording has a distinct material context,
+After `0005 = 02`, 0008 discovery limits admission. Each recording has a distinct material context,
 persisted acceptance and EOF. The scheduler owns the network until the final release.
 The protocol and supported radio transitions are in the
 [paired firmware contract](../../protocol/local-wifi-transfer-extensions.md).
 Ordinary direct replacement requires an unwritten preaccepted Dashboard session
 and independent device authorization. A marked direct transfer uses the separate
 [marked recovery contract](../../protocol/local-wifi-transfer-extensions.md#recovery-of-a-marked-direct-writer).
-Apply migrations through 231 and upgrade the API and workers before admission.
+Apply the delivery and recovery migrations and upgrade the API and workers before admission.
 Test both directions with paired firmware before rollout.
 
 ## HTTPS handover integration checklist
 
-Revision 0.6 keeps the 0.5 firmware wire format. The pilot covers a single
+Revision 0.6 keeps the 0.5 grant and control formats. The pilot covers a single
 ordinary managed recording on Dashboard. The Demo automatically requests the
 qualified path with a matching SDK, native commit and file range upload.
 The service and peer still require independent admission. The
@@ -317,7 +318,7 @@ and release evidence is still required for the unchecked items.
   Passing the firmware kit's `handover-v1.synthetic.json` also checks all five
   operation headers and remaining times.
 - [x] Implement issuer and proxy requests with current user, assignment, nonce,
-  recording, owner and policy checks. Preserve the existing capability bytes.
+  recording, owner and policy checks. Require revision 2 on 0005 for new grants.
 - [x] Add server preacceptance and scoped status, material retention, admission
   quota, explicit abandonment and fenced cloud writers. Exercise lease expiry,
   loss of staging, stale writers and partial reauthorization under database locks.
@@ -361,9 +362,9 @@ and release evidence is still required for the unchecked items.
 Enable `backend.relayLease` and `backend.localWifiHandover` together on a scoped
 JS runtime. The OS ports must support file-range POST, durable prefix inspection,
 the pinned HTTPS POST bridge and deadline replacement. Also require the server
-flag `offline_delivery_v1`, compatible firmware and the independent capability.
+capability `offline_delivery_v1` and `0005 = 02` on this connection.
 Keep `preacceptLocalWifiManifest` alone for registration tests. It grants no
-permission to disconnect. Admit only firmware with the 0.5 timing rules or later.
+permission to disconnect. Require the timing and durability checks for revision 2.
 
 The managed backend exposes `resumeLocalWifiDeliveries` when the scoped host
 supports it. Supply the device ID, binding generation, signal, wake reason and

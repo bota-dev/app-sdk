@@ -175,7 +175,11 @@ assert.equal(codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind: 8, wri
 const handover = JSON.parse(readFileSync(resolve(root, 'core/device-sdk-core/tests/fixtures/local-wifi-handover.json'), 'utf8'));
 const localRpc = input => codec('localWifiTransfer', input).result;
 const handoverBytes = hex => [...Buffer.from(hex, 'hex')];
-assert.equal(localRpc({ op: 'HandoverCapability', bytes: [1] }), true);
+assert.equal(localRpc({ op: 'HandoverCapability', bytes: [1] }), false);
+assert.equal(localRpc({ op: 'HandoverCapability', bytes: [2] }), true);
+assert.equal(codec('localWifiTransfer', { op: 'HandoverCapability', bytes: [3] }).ok, false);
+assert.equal(localRpc({ op: 'MarkerHttpsCapability', bytes: [1] }), true);
+assert.equal(codec('localWifiTransfer', { op: 'MarkerHttpsCapability', bytes: [2] }).ok, false);
 const pair = localRpc({ op: 'HandoverCreate', session_id: '7', owner_revision: 2,
   response_json: JSON.stringify(handover.grant_response) });
 for (const [name, vector] of Object.entries(handover.operations)) {

@@ -1,8 +1,9 @@
 # SoftAP handover over HTTPS
 
 **Protocol v1, revision 0.6 · 2026-12-24 · Integration contract**
-Revision 0.6 keeps the 0.5 device wire format and clocks, and specifies durable preacceptance,
-delayed cloud delivery and recovery after prolonged inactivity in §7.
+Revision 0.6 keeps the 0.5 grant and control formats and clocks. The read-only handover
+characteristic now reports revision 2 to distinguish older timing rules. Section 7 specifies
+durable preacceptance, delayed cloud delivery and recovery after prolonged inactivity.
 It defines a negotiated extension. Deployed profile 2 and its BLE requirement are unchanged.
 
 ## Transfer sequence
@@ -91,12 +92,14 @@ STOP and CLOSE both require a 184-byte binary response. A seven-byte ASCII CLOSI
 The SDK alone owns its 240/270 s admission plan. The wire layouts, opcode values, signed envelope
 sizes and BLE history remain unchanged.
 
-**Rollout.** Require firmware with the 0.5 timing rules and SDK, issuer and storage
-services implementing §7. Pre-release 0.4
-builds share the capability byte and have different time semantics. Exclude them in rollout
-configuration before issuance. Require a verified compatible build or keep handover disabled.
-Production requires allocation checks, backend and security review of the longer offline revocation
-window, recovery after cloud expiry and hardware acceptance.
+**Rollout.** Firmware must implement the timing, persistence and teardown checks before reporting
+`0005 = 02`. Older builds including 0.4 shared `01` despite different timing semantics. They stay
+on BLE control. Deploy compatible storage, API and workers before qualifying the new firmware
+with the paired SDK. Finish or drain requests to older issuers first. A mixed fleet can ignore
+the revision header or reject a valid request. A missing capability in a lease cannot grant
+handover. Preserve accepted tasks, history and receipts during rollout and rollback. Verify
+[hardware acceptance and recovery](local-wifi-transfer-extensions.md#ordinary-06-firmware-acceptance)
+on each target build, including the longer offline revocation window.
 
 **A · Cancel the GET first.** On user stop or planned rotation, the SDK disables retries, cancels
 the native GET socket even if a read is blocked, joins the reader and settles in-flight storage
@@ -179,13 +182,18 @@ This exception covers offline device reads, FINISH and device control. It convey
 write to cloud storage, publish or delete a recording. Highlight, batch reuse and automatic BLE
 fallback remain outside v1.
 
-Append read-only `B07A000B-0005-1000-8000-00805F9B34FB`. Exactly one byte `01` means the complete v1
-contract, including result recovery. Preserve existing handles, all 16 bytes of 0001 including flags
-0x1F, and Highlight 0004. Probe each physical connection after validating profile 2. Require SDK
-opt-in and explicit backend enablement. Select legacy before issuance only for a known unsupported
-peer or disabled rollout. A confirmed absent 0005 is unsupported. Require the old path to keep BLE
-online through OFF. A read error, malformed capability, authentication failure or uncertain outcome
-cannot authorize silent fallback.
+Read `B07A000B-0005-1000-8000-00805F9B34FB` on the trusted target for each physical connection
+after validating profile 2. Keep the characteristic read-only. Preserve existing handles, all
+16 bytes of 0001 including flags 0x1F, and Highlight 0004. Interpret the entire response.
+
+| Result | Action before new issuance |
+| --- | --- |
+| Exactly `02` | Eligible for v1 handover with §7 support, subject to the SDK, lease and grant checks. Markers and batches need their own capabilities too. |
+| Exactly `01` or confirmed absence on this peer, service and characteristic | Use the original BLE control grant through OFF. Keep marked transfers on 0004. No takeover or batch. A revision 1 device can still return authenticated history for a previous grant. |
+| Any other bytes, wrong peer, timeout, cancellation or ambiguous failure | Stop admission. Never retry with a weaker grant. |
+
+Keep the same rule after reconnect. Neither a cached device version nor another characteristic
+can upgrade this result. Authentication failures and uncertain outcomes require reconciliation.
 
 ## 2 · Online issuance and credential delivery
 
@@ -196,6 +204,18 @@ first-party proxy POST /devices/:id/local-handover-grant injects the authenticat
 gives partner credentials to the phone. The Dashboard pilot posts to
 `/dashboard/projects/{project}/devices/{device}/local-wifi/handover-grant` with a scoped
 user token. Omit `end_user_id` on Dashboard. The server resolves the verified user.
+
+**Client and device compatibility.** On Dashboard lease discovery (prepare, session creation,
+recovery and session status) send `X-Bota-Wifi-Handover: 2` with `X-Bota-Upload-Lease: 1` to
+declare client support. This may precede device discovery. An older client can still query an
+existing acceptance. Require a fresh successful `0005 = 02` read on this connection before
+using the handover capability on any new issuance POST. Send the same revision header on
+`local-wifi/handover-grant` (Dashboard or partner), `marked-control-grant`,
+`preaccept-marked-manifest` and `delivery/batch-grant`. The partner proxy forwards the negotiated
+revision for this request only. Never add it globally. It is a compatibility signal and confers
+no authority. Keep the existing identity, scope, nonce and signature checks. Ordinary
+`preaccept-manifest` uses its prior grant. Legacy BLE control, status of an accepted delivery,
+replay of existing evidence, cloud resume and receipt recovery do not need a new grant.
 
 The JSON request uses the existing control fields
 `end_user_id, binding_generation, session_id, auth_nonce_base64` plus
@@ -621,16 +641,17 @@ require joint approval, security review, matched vectors and board qualification
 | Selected mode | Requirements | Marker path |
 | --- | --- | --- |
 | Existing marked relay | Profile 2, 0004 = 01 and marked channel permission | BLE 0x4A seal and all pages before LINK_OPEN. Keep BLE through OFF. No HTTP marker resource. |
-| Ordinary handover v1 | 0005 = 01 and ordinary grant | Ordinary audio only. A marked capture is ineligible. |
-| Marked HTTPS trial | Qualified profile 2 with 0004, 0005 and separate read-only B07A000B-0007-1000-8000-00805F9B34FB = 01. Select by default for marked SoftAP transfers. No per-feature switch or App configuration. | Send only the manifest and descriptor on BLE. Retrieve index, marker bundle and audio over the same committed AP lease. No BLE 0x4A burst. |
+| Ordinary handover v1 | 0005 = 02 and ordinary grant | Ordinary audio only. A marked capture is ineligible. |
+| Marked HTTPS trial | Qualified profile 2 with 0004 = 01, 0005 = 02 and separate read-only B07A000B-0007-1000-8000-00805F9B34FB = 01. Select by default for marked SoftAP transfers. No per-feature switch or App configuration. | Send only the manifest and descriptor on BLE. Retrieve index, marker bundle and audio over the same committed AP lease. No BLE 0x4A burst. |
 
 ### M1 · Admission on router A
 
-1. On each trusted physical connection verify profile 2 and exactly one byte 01 on 0004, 0005 and
-   0007. For a marked SoftAP transfer automatically request the dedicated grant. No App, SDK,
+1. On each trusted physical connection verify profile 2 and single-byte values `0004 = 01`,
+   `0005 = 02` and `0007 = 01`. For a marked SoftAP transfer automatically request the dedicated grant. No App, SDK,
    firmware or backend toggle is required. The ordinary v1 opt-in does not gate this route.
-   Capability discovery cannot replace authorization. Only confirmed lack of 0005 or 0007 before
-   issuance allows the existing 0004 relay. Without 0004, use only an authorized marked BLE path.
+   Capability discovery cannot replace authorization. With 0004 present, a confirmed absence of
+   0005 or 0007 or a legacy `0005 = 01` selects the existing relay before issuance. Do not probe
+   0007 on a legacy peer. Without 0004, use only an authorized marked BLE path.
    Never relabel completion_state=2 as ordinary audio. After an authorization failure, malformed
    capability or unknown result, reconcile or stop. Never attempt a weaker grant.
 2. Install kind 5 (864 bytes, local_wifi bit 0x08). Wait for matching success. Obtain fresh N2 and

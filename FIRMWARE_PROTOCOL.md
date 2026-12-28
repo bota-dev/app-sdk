@@ -1942,7 +1942,8 @@ or unknown versions leave BLE available. Never send marked audio as ordinary.
 
 The [Marker HTTPS trial](protocol/local-wifi-handover-v1.md#marker-https-trial)
 requires separate discovery, a marked grant and matched builds. In the paired
-implementation `0007 = 01` supplements `0004` and `0005`. The marked grant
+implementation `0007 = 01` supplements `0004 = 01` and `0005 = 02`. The older
+`0005 = 01` keeps BLE control through OFF. The marked grant
 uses `BOTAWFM1`. An ordinary grant cannot read markers.
 Keep the legacy PREPARE unchanged. Trial PREPARE `0x32` returns a frozen
 `0xB2` descriptor alongside the audio manifest over trusted BLE. Suppress

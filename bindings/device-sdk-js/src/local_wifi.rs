@@ -49,6 +49,9 @@ enum Request {
     HandoverCapability {
         bytes: Vec<u8>,
     },
+    MarkerHttpsCapability {
+        bytes: Vec<u8>,
+    },
     MarkedHandoverCreate {
         session_id: u64,
         owner_revision: u32,
@@ -388,9 +391,14 @@ impl LocalWifiCodecs {
                 &bytes,
                 maximum_write_bytes,
             )?),
-            Request::HandoverCapability { bytes } => {
-                if bytes != [p::LOCAL_WIFI_HANDOVER_VERSION] {
-                    return Err(invalid("unknown handover capability"));
+            Request::HandoverCapability { bytes } => match bytes.as_slice() {
+                [p::LOCAL_WIFI_HANDOVER_LEGACY_CAPABILITY] => output(&false),
+                [p::LOCAL_WIFI_HANDOVER_CAPABILITY] => output(&true),
+                _ => Err(invalid("unknown handover capability")),
+            },
+            Request::MarkerHttpsCapability { bytes } => {
+                if bytes != [p::LOCAL_WIFI_MARKER_HTTPS_CAPABILITY] {
+                    return Err(invalid("unknown marker HTTPS capability"));
                 }
                 output(&true)
             }

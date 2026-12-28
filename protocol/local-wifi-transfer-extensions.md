@@ -7,7 +7,7 @@ Qualification of one feature does not imply support for any other feature.
 
 | Scope | Decision | Acceptance evidence |
 | --- | --- | --- |
-| [Ordinary 0.6](#ordinary-06-firmware-acceptance) | Repair the existing implementation. Keep the original capability bytes. | P0-08 through P0-10 on the target firmware. |
+| [Ordinary 0.6](#ordinary-06-firmware-acceptance) | Report `0005 = 02` only after meeting all ordinary requirements. Keep the 16-byte profile unchanged. | P0-08 through P0-10 on the target firmware. |
 | [STA controls and writer exchange](#sta-controls-during-transfer-and-switching-links) | Proposed 0006, ATT 0x81 and server coordination. | P1-03, P1-05 through P1-07, P2-02 and P2-04 through P2-06. |
 | [Marked transfer](local-wifi-handover-v1.md#marker-https-trial) | Paired builds use 0007, 0x32, 0xB2 and BOTAWFM1. Automatic on compatible peers with a dedicated grant. | P2-01, including BLE off before the index GET. |
 | [Returning a direct writer](#recovery-across-attempts) | Use a distinct return ID for each approval window and 0009 for prefix proposals. | P1-02 and P1-07. |
@@ -27,15 +27,25 @@ are synthetic framing data and cannot pass authorization or decryption.
 The firmware review on 25 December 2026 reported the following blockers. Verify each on the target
 BES build. Do not infer from 0005, an SDK test or an earlier board that the build meets the
 0.6 requirements. These checks clarify the existing ordinary contract in B–I and §§3–6.
-They require no additional capability byte.
+Use the existing single-byte 0005 characteristic. Report `02` only after passing all checks below.
+Keep 0001, 0004 and 0007 unchanged. The signed grant format and `handover_version=1` stay the same.
 
 | Check | Required behavior and rejection test |
 | --- | --- |
+| Discovery | On a fresh trusted link verify exactly `02` on 0005 before requesting any new takeover. With `01` or confirmed absence, keep BLE through OFF for ordinary and 0004 marked relay, skip 0007 and batch admission, and request no new handover. Check `03`, `02 00`, wrong peer, timeout and reconnect. Stop on errors and read again on a new link. |
 | Grant lifetime | Only kind 7 stays at 300 s. At admission require matching I, valid L and the signed R. For ordinary handover require E = min(I + 7200, R) and 0 < E − I ≤ 7200. Do not clip E to L or 300. Keep the N2 monotonic anchor. Reject a wrong E, including a 300 s grant when the signed formula yields more. |
 | GET bearer and watchdogs | At durable ACTIVE transfer the existing scoped bearer, AP, HTTPS and timers to the committed owner. The initial WIFI_TLS_TOKEN_TTL_S must not cap later GETs. Do not lengthen every token globally. For L = I + 870 and R = I + 3942, commit before admission expiry and maintain real progress. On fresh TLS connections require valid Range 206 at N2 + 301 and N2 + 901. Stop at N2 + 3942 or an earlier independent limit. No extension by retries. |
 | STOP and CLOSE | HTTP 202 always returns the full binary 184-byte snapshot, never seven ASCII bytes. Echo H at 0–47. At 48–55 encode STOP as 03 03 01 00 00 00 00 00 and CLOSE as 03 02 00 00 00 00 00 00. At 56–183 return the original 0xB0 for STOP or retained 0xB1 for CLOSE. CLOSING is a link state. Confirm OFF separately after release. |
 | Ownership and persistence | Serialize disconnect, TAKEOVER, STOP, FINISH and teardown under the same owner lock. Check grant, session, owner revision and connection generation. Persist and read back the committed state before ACTIVE. Atomically store FINISHED with the exact 128-byte EOF before returning 200. Fail closed on storage errors. Replay the same EOF after a lost reply. On reboot recover evidence, never reopen offline authorization. |
 | Teardown and idle | Check the captured session, owner and generation at every asynchronous timer, reader, AP and HTTPS stop callback, including before and after worker joins. Do not hold the owner lock across a blocking join. A stale callback cannot stop a successor. Apply the 60 s idle rule even without a socket. Only new contiguous payload progress or the first FINISH after commit refreshes idle. Range jumps, repeated bytes, poll and reconnect do not. Never derive a BLE checkpoint from bytes sent. |
+
+**Mixed versions.** Keep revision 1 on older builds, even those with similar packet layouts.
+New issuers advertise handover only on compatible lease requests. Existing accepted tasks,
+trusted BLE history and receipts survive an upgrade. Test both client versions against the
+new service and an older service with no handover capability. New firmware must not assume
+an old client understands revision 2. Upgrade the client first. Complete server and worker
+rollout before issuing grants. Older issuers may ignore the revision header. Avoid mixed
+issuers and drain in-flight work before rollback.
 
 **Independent work.** Section 7.6 is a separate proposal. Require 0006 RADIO_STATUS and its real
 notifications, conflict with no side effects via ATT 0x81 on the applicable configuration write,
@@ -463,10 +473,12 @@ Do not install or persist individual secrets with the admission list.
 
 ### B1 paired firmware interface
 
-Read B07A000B-0008-1000-8000-00805F9B34FB under LOCAL_WIFI before preparing siblings.
+Require `0005 = 02` on this connection. Then read B07A000B-0008-1000-8000-00805F9B34FB
+under LOCAL_WIFI before preparing siblings.
 The four bytes are 01, maximum entries (2–8), maximum envelope length u16 BE (at least
 261 + 192 × entries). A scoped characteristic absence preserves single-file operation.
-Malformed or uncertain reads fail. Marked members additionally require 0007 and M1–M5.
+Malformed or uncertain reads fail. Marked members additionally require `0004 = 01`,
+`0007 = 01` and M1–M5.
 While preparing a list retain the individual PREPARED, control and grant contexts by
 transport session. Only one list may be installed per owner. Expire incomplete staging at
 the earliest admission cutoff or on BLE disconnect before commit.
@@ -638,12 +650,62 @@ available. After publication require both matching receipts and device confirmat
 without this negotiation stay on their existing transfer path. A missing or unrecognized flag
 grants no new authority.
 
+### Long offline interval with missing marker pages
+
+Keep the original encrypted audio, immutable manifest and descriptor, seal, pages and exact
+FINISHED evidence until both receipts and trusted device confirmation. Retain the mobile
+journal, verified files and original EOF across restarts. An audio upload, server READY or
+elapsed time alone cannot authorize cleanup.
+
+1. Complete FINISH, deliver audio, then interrupt a marker page before verification. Reboot
+   the device and restart the App after the staging retention period. Test both retained and
+   missing staged audio. Verify that the same delivery remains pending and nothing is deleted.
+2. On an explicit resume, read `delivery/direct` first for a device writer. Require a released
+   writer and matching `can_resume_with_eof` and `writer_epoch`. Read `delivery`. If audio is
+   still present, replay only missing evidence. If the service confirms the staged audio is
+   missing, expect the original acceptance with `state=accepted` and `committed_bytes="0"`.
+   A timeout, storage error or unknown writer is not proof of data loss.
+3. Recheck the local file against the same owner and manifest. Use `resume-cloud` with the
+   original acceptance and EOF. For a returned device writer include its current epoch.
+   Reconcile a lost response before retrying. Send only the missing audio from the verified
+   server offset. Check `delivery/markers` before replay. For `markers_verified=false`, send
+   the original seal and pages in order. For `markers_verified=true` before publication,
+   repair only the audio with the same EOF and preserve the accepted marker batch. Require
+   a single publication and both receipts. Never create a second capture or synthesize EOF
+   or a page.
+4. Reject damaged bytes, missing local evidence, mismatched owners and stale epochs. Keep the
+   original on the device. Without a complete mobile EOF, check trusted grant history first.
+   Distinguish a completed device FINISH from a grant that expired before FINISH.
+
+#### Firmware repair after device FINISH
+
+This path requires firmware implementation and paired hardware testing. Cover storage loss
+after direct FINISH and marker verification but before publication, with no complete EOF on
+the phone. Retain the original encrypted bytes, EOF, marker evidence, grant history and owner
+through reboot until the normal dual receipt and confirmation procedure completes.
+
+1. With a valid credential for the original device, GET `delivery/direct` on the original
+   device session. Start repair only if the server explicitly returns `repair_delivery_id`
+   (32 lowercase hex characters). Match the original delivery, `owner_revision` and
+   `writer_epoch`. Use the server's `committed_bytes` as the offset. Stop on a mismatch,
+   missing offer or revoked credential. Never present an expired grant as authority.
+2. POST the exact original ciphertext to `delivery/contributor/parts`. Use the existing
+   part headers and add `X-Bota-Repair-Delivery` with the returned ID. Preserve the same
+   session, epoch, owner, EOF and marker batch. Never issue a new authorization, repeat
+   FINISH or replace the verified marker documents for this repair.
+3. If a response is lost, GET `delivery/direct` again. Continue only from the confirmed
+   offset with the matching offer. Stop sending when the offer ends. Await both original
+   receipts and trusted confirmation before cleanup. Test interrupted parts, an old
+   epoch, a different credential, a changed byte and loss of the final response.
+
 ### Expired marked grant before EOF
 
 This paired extension covers a pre-FINISH marked direct transfer that still has a
 staging delivery and no accepted EOF. It does not extend any signed lifetime. An
 expired grant ID identifies history only. The device must never use it to authorize
 a new read, write, submission, publication or deletion.
+Closing new admission still permits this recovery for the original owner of an already
+accepted marked delivery. It cannot authorize a new device takeover.
 
 1. The original Dashboard member reads `delivery/direct`. Require
    `state=needs_reconciliation`, `can_reauthorize_ble=true` and matching request,

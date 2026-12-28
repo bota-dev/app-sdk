@@ -143,6 +143,7 @@ export class JsLocalWifiTransfer {
   private readonly key: string;
   private delivery: JsValue = null;
   private negotiated = false;
+  private legacyHistory = false;
   private descriptor?: Uint8Array;
   private get markerHttps() { return this.negotiated && this.markersRequired; }
   private pair?: { id: number; started: number; duration: number; grantId: number[]; prepared: number[] };
@@ -289,8 +290,8 @@ export class JsLocalWifiTransfer {
     this.preflightDone = true;
   }
 
-  // Only a missing optional characteristic on this exact peer permits fallback.
-  // A malformed reply, stale connection or read failure must stop admission.
+  // Resolve only missing features on this peer or an explicit legacy 0005 as unsupported.
+  // Malformed replies, stale connections and read failures stop admission.
   private async readCapability(
     name: 'CHAR_LOCAL_WIFI_MARKERS' | 'CHAR_LOCAL_WIFI_HANDOVER' | 'CHAR_LOCAL_WIFI_MARKER_HTTPS',
     context: JsHostContext, optional = true,
@@ -309,10 +310,18 @@ export class JsLocalWifiTransfer {
           e.serviceUuid === endpoint.serviceUuid && e.characteristicUuid === endpoint.characteristicUuid) return false;
       throw error;
     }
-    if (name === 'CHAR_LOCAL_WIFI_MARKERS') checkLocalWifiMarkers(this.options.core, raw, context);
-    else if (this.rpc('HandoverCapability', { bytes: Array.from(bytes(raw)) }) !== true) {
-      throw new BotaJsHostError('invalid_response', context.operation);
+    if (name === 'CHAR_LOCAL_WIFI_MARKERS') {
+      checkLocalWifiMarkers(this.options.core, raw, context);
+      return true;
     }
+    const handover = name === 'CHAR_LOCAL_WIFI_HANDOVER';
+    const result = this.rpc(handover ? 'HandoverCapability' : 'MarkerHttpsCapability', { bytes: Array.from(bytes(raw)) });
+    if (handover && result === false) {
+      // Revision 1 still supports looking up earlier grants with a fresh BLE control key.
+      this.legacyHistory = true;
+      return false;
+    }
+    if (result !== true) throw new BotaJsHostError('invalid_response', context.operation);
     return true;
   }
 
@@ -507,7 +516,7 @@ export class JsLocalWifiTransfer {
       const result = obj(this.rpc('LinkState', { bytes: Array.from(keyProof), session_id: this.request.transport_session_id!, command: query }));
       if (result.state !== 0) throw new BotaJsHostError('protocol_rejected', context.operation);
     } finally { keyProof.fill(0); }
-    if (this.published || this.negotiated || this.options.transfer?.recoveryOnly === 'history') {
+    if (this.published || this.negotiated || this.legacyHistory || this.options.transfer?.recoveryOnly === 'history') {
       const key = this.key + '/handover';
       const saved = await this.step(context, () => this.options.ports.persistence.load(key, context));
       if (saved !== null) {

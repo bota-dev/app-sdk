@@ -253,7 +253,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     else await save(slot, entry);
   };
   const http = async (slot: Slot, path: string, body?: string, {
-    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal, parts, partialDelivery, offGrant, deliveryEof, returnEpoch,
+    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal, parts, partialDelivery, offGrant, deliveryEof, returnEpoch, handoverRequest,
   }: {
     drain?: boolean;
     preparedStatus?: (status: number) => void;
@@ -264,6 +264,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     offGrant?: string;
     deliveryEof?: string;
     returnEpoch?: string;
+    handoverRequest?: 'lease' | 'grant';
     parts?: { revision: number; range?: JsV2HttpRequest['fileRange']; writerEpoch?: string };
   } = {}): Promise<string> => {
     check(slot);
@@ -274,6 +275,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' };
     if (slot.input.scope.organizationId) headers['X-Organization-Id'] = slot.input.scope.organizationId;
     if (requestsLease(slot)) headers['X-Bota-Upload-Lease'] = '1';
+    // Lease discovery advertises client support. Only a negotiated device may request a new grant.
+    if (handoverRequest === 'grant' || (handoverRequest === 'lease' && requestsLease(slot))) {
+      headers['X-Bota-Wifi-Handover'] = '2';
+    }
     if (returnEpoch) headers['X-Bota-Writer-Epoch'] = returnEpoch;
     if (deliveryEof) headers['X-Bota-Delivery-Eof'] = deliveryEof;
     if (offGrant) headers['X-Bota-Off-Grant'] = offGrant;
@@ -371,7 +376,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       const journal = slot.journal;
       const plan = reduce(slot.input, { type: 'CreateSession', entry: previous, nonce: Array.from(bytes) });
       const response = await http(slot, plan.path, plan.bodyJSON, {
-        drain: true, beforeDispatch: () => save(slot, previous, 'session_create_unknown'),
+        drain: true, handoverRequest: 'lease', beforeDispatch: () => save(slot, previous, 'session_create_unknown'),
         authorizationRejected: () => rollback(slot, journal, previous),
       });
       const digest = reduce(slot.input, { type: 'NonceHash', nonce: Array.from(bytes) }).sha256;
@@ -390,7 +395,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const entry = reduce(slot.input, { type: 'AcceptRecording', responseJson: text }).entry;
     await save(slot, entry);
   };
-  const statusOf = (slot: Slot, entry: Entry) => retry(slot, () => http(slot, sessionPath(slot, entry)));
+  const statusOf = (slot: Slot, entry: Entry) => retry(slot, () => http(slot, sessionPath(slot, entry), undefined, { handoverRequest: 'lease' }));
   // The first prepare is read-only. Only an explicit challenge can trigger
   // the nonce-bearing request, which may atomically create the recording and owner.
   const directRecord = async (slot:Slot, request:JsValue) => {
@@ -621,10 +626,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       let text: string;
       try {
         text = dispatch
-          ? await http(slot, plan.path, plan.bodyJSON, { preparedStatus, drain: true,
+          ? await http(slot, plan.path, plan.bodyJSON, { preparedStatus, handoverRequest: 'lease', drain: true,
               beforeDispatch: () => save(slot, previous, previous ? 'session_create_unknown' : 'recording_create_unknown'),
               authorizationRejected: () => rollback(slot, journal, previous) })
-          : await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { preparedStatus }));
+          : await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { preparedStatus, handoverRequest: 'lease' }));
       } catch (error) {
         if (!(error instanceof HttpFailure && error.recordingDeleted)) throw error;
         check(slot);
@@ -798,7 +803,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           sourceChannel: slot.journal?.transport, replay: !!slot.journal?.recoveryNonceBase64, replayRoute: slot.journal?.recoveryRoute });
         const expectedChannel = plan.recoveryRoute?.channel ?? slot.journal?.transport;
         await save(slot, parent, 'ready', { recoveryNonceBase64: plan.recoveryNonceBase64, recoveryRoute: plan.recoveryRoute });
-        const response = await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { drain: true, partialDelivery, offGrant }));
+        const response = await retry(slot, () => http(slot, plan.path, plan.bodyJSON, { drain: true, partialDelivery, offGrant, handoverRequest: 'lease' }));
         const successor = reduce(slot.input, { type: 'AcceptRecovery', parent, responseJson: response, visited }).entry as Entry;
         if (slot.expectedSuccessor && canonical(slot.expectedSuccessor) !== canonical(successor)) {
           throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
@@ -1057,7 +1062,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
             const result = await http(slot,sessionPath(slot)+'/marked-control-grant',JSON.stringify({
               ...JSON.parse(plan.bodyJSON),owner_revision:slot.entry!.ownerRevision,
               authorization_sha256:Buffer.from(wireBytes(digest)).toString('hex'),
-            }));
+            }), { handoverRequest: 'grant' });
             check(slot,context);
             return result;
           } finally { bytes.fill(0); }
@@ -1073,7 +1078,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
               ...JSON.parse(plan.bodyJSON), handover_version: 1, upload_session_uuid: slot.entry!.sessionId,
               recording_uuid: slot.input.recording.uuid, recording_generation: slot.input.recording.generation,
               owner_revision: slot.entry!.ownerRevision, authorization_sha256: Buffer.from(wireBytes(digest)).toString('hex'),
-            }));
+            }), { handoverRequest: 'grant' });
             check(slot, context);
             return response;
           } finally { bytes.fill(0); }
@@ -1101,7 +1106,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           control_envelope_base64:marked.controlEnvelope,
           bundle_authorization_sha256:markerDigest(options.core,slot.authorization!,context.operationId).toString('hex')} : request;
         let response: string;
-        try { response = await http(slot, path, JSON.stringify(body)); }
+        try { response = await http(slot, path, JSON.stringify(body), marked ? { handoverRequest: 'grant' } : {}); }
         catch (error) {
           check(slot, context);
           const unknown = error instanceof BotaJsHostError && error.code === 'BOTA_UPLOAD_TRANSPORT'
@@ -1236,7 +1241,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       check(slot, context);
       const limits = reduce(slot.input, { type: 'Limits' });
       for (let poll = 0; poll < limits.maximumPolls; poll++) {
-        const text = slot.publishedStatus ?? await retry(slot, () => http(slot, sessionPath(slot)));
+        const text = slot.publishedStatus ?? await statusOf(slot, slot.entry!);
         const decision = reduce(slot.input, { type: 'Finalize', entry: slot.entry, responseJson: text,
           expectedChannel: slot.session?.channel, evidence: mapEvidence(evidence) });
         check(slot, context);
@@ -1738,7 +1743,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         const verified = JSON.parse(request).items[0];
         if (verified.recording_id!==slot.entry?.recordingId || verified.session_id!==slot.entry?.sessionId ||
             verified.owner_revision!==slot.entry?.ownerRevision) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-        const reply=await retry(slot,()=>http(slot,sessionPath(slot)+'/delivery/batch-grant',request));
+        const reply=await retry(slot,()=>http(slot,sessionPath(slot)+'/delivery/batch-grant',request,{ handoverRequest: 'grant' }));
         check(slot,context);
         if (!slot.lease || slot.lease.remaining()<=0) throw failure('BOTA_UPLOAD_EXPIRED');
         return reply;
