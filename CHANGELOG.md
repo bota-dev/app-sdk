@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep marked Wi-Fi uploads recoverable after a pause. Allow permanent abandonment only for ordinary recordings and expose a local eligibility check for the current binding.
+
 - Keep one Local Wi-Fi hotspot across ordered authorization pages for more than eight recordings on paired 000B firmware and Dashboard. Expose `supportsLocalWifiSequence` separately from single-page support. Keep verified EOFs and the leader result when a sibling expires.
 
 - Reserve hotspot cleanup time once per Local Wi-Fi batch so a short recording can still finish after a long one. Keep individual grant deadlines and cloud confirmation requirements.

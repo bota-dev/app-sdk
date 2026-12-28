@@ -111,6 +111,8 @@ export interface EncryptedUploadV2Backend {
   /** This runtime preserves the full ordered selection across signed pages. */
   readonly supportsLocalWifiSequence?: boolean;
   readonly supportsLocalWifiAbandon?: boolean;
+  /** Inspect the bound local index only. The server checks eligibility again. */
+  canAbandonLocalWifiDelivery?(target: { deviceId: string; serialNumber: string; bindingGeneration: number; captureKey: string }): Promise<boolean>;
   readonly supportsConfirmationOnly?: boolean;
   /** One cloud-only pass for an authenticated binding. Use wake on network or user events. */
   resumeLocalWifiDeliveries?(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
@@ -342,21 +344,35 @@ export function createManagedEncryptedUploadV2Backend(
       }
     }
   }
+  const deliveryScope = (target: { deviceId: string; bindingGeneration: number }) => ({
+    apiOrigin, apiBasePath: path, scopeKey: config.scopeKey, accountId: config.accountId,
+    projectId: config.projectId, endUserId: config.endUserId, organizationId: config.organizationId ?? '',
+    environment: config.environment, deviceId: target.deviceId, bindingGeneration: target.bindingGeneration,
+  });
   const backend: EncryptedUploadV2Backend = {
     ...(native?.listOfflineDeliveries && native.resumeOfflineDelivery ? {
       supportsConfirmationOnly: native.supportsConfirmationOnly === true,
       supportsLocalWifiBatch: typeof native.downloadAcceptedBatch === 'function',
       supportsLocalWifiSequence: native.supportsLocalWifiSequence === true && typeof native.downloadAcceptedBatch === 'function',
       supportsLocalWifiAbandon: !!native.abandonOfflineDelivery,
+      async canAbandonLocalWifiDelivery({deviceId, bindingGeneration, serialNumber, captureKey}) {
+        if (disposed || config.signal.aborted || !native.abandonOfflineDelivery || !serialNumber ||
+            !/^[0-9a-f]{64}$/.test(captureKey)) return false;
+        const scope = deliveryScope({deviceId, bindingGeneration});
+        const rows = await native.listOfflineDeliveries!(JSON.stringify(scope), config.signal);
+        return !disposed && !config.signal.aborted && rows.some(row => {
+          const {input, key} = JSON.parse(row);
+          return key === captureKey && input.scope.serialNumber === serialNumber &&
+            (input.recording.markersRequired === undefined || input.recording.markersRequired === false);
+        });
+      },
       async resumeLocalWifiDeliveries(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
       shouldResume?: (captureKey: string) => Promise<boolean> }) {
         target = { ...target };
         const abandon = target.abandonCaptureKey;
         if (abandon !== undefined && (!native.abandonOfflineDelivery || !target.serialNumber || !target.wake ||
             !/^[0-9a-f]{64}$/.test(abandon))) throw new Error('Invalid cancellation scope');
-        const scope = { apiOrigin, apiBasePath: path, scopeKey: config.scopeKey, accountId: config.accountId,
-          projectId: config.projectId, endUserId: config.endUserId, organizationId: config.organizationId ?? '',
-          environment: config.environment, deviceId: target.deviceId, bindingGeneration: target.bindingGeneration };
+        const scope = deliveryScope(target);
         const controller = new AbortController();
         let id: string | undefined;
         let settle!: () => void;

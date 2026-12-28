@@ -1347,6 +1347,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       try { return object(JSON.parse(text)); } catch { throw failure('BOTA_UPLOAD_INVALID_DOCUMENT'); }
     };
     if (abandon) {
+      // A marked acceptance owns the only recovery material until publication.
+      if (input.recording.markersRequired) throw failure('BOTA_UPLOAD_STATE');
       const accepted = object(object(row.delivery).acceptance);
       const identity = object(accepted.identity);
       const matching = (remote: Record<string, JsValue>) => {

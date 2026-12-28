@@ -572,7 +572,7 @@ path supplied by the phone.
 | GET /delivery | Return the authenticated status including committed bytes as defined above. |
 | POST /resume-cloud | Send the original acceptance object. Return a fresh status snapshot in `status`, a positive decimal u64 string `writer_epoch` and an integer `expires_in_seconds` from 1 through 900. |
 | POST /delivery/parts | Send an exact ciphertext slice as octet-stream. Set `X-Bota-Owner-Revision`, `X-Bota-Writer-Epoch` and `X-Bota-Upload-Offset`. Send the smaller of 1 MiB and the remaining bytes. Return `writer_epoch` and the updated `status`. |
-| POST /delivery/abandon | After explicit user confirmation send the exact acceptance. Before submission the server cancels the writer and returns cancelled status. Pause and STOP never call this route. |
+| POST /delivery/abandon | For ordinary recordings only, send the exact acceptance after explicit user confirmation. Before submission the server cancels the writer and returns cancelled status. Marked recordings support pause and resume only. Reject abandonment with HTTP 409 and retain the acceptance, writer and progress. Pause and STOP never call this route. |
 | POST /delivery/submit | Send the original acceptance fields, `writer_epoch` and `eof_base64` of the verified original 128-byte EOF. After an acknowledgment, read GET /delivery. A successful submit alone cannot confirm publication. |
 
 For an unfinished device read, send `X-Bota-Partial-Delivery` with the original 32-character
@@ -602,7 +602,7 @@ and publication uniqueness. No credential or epoch is persisted on the phone.
   same lock and fencing rules. Retain necessary protected materials for active tasks, even if the
   user never joined the hotspot. Limit pending capacity by refusing new admissions. Never evict
   the oldest unpublished recording to free space. Apply mandatory deletion policies separately
-  with explicit deadlines and consequences. Pause and STOP preserve recovery. Explicit abandonment
+  with explicit deadlines and consequences. Pause and STOP preserve recovery. Explicit abandonment of an ordinary recording
   revokes the writer without sending successful device confirmation.
 - After durable publication and a valid receipt, discard only reconstructable phone copies.
   Preserve the pending confirmation. After the ordinary 30-day receipt lifetime, request controlled

@@ -1610,6 +1610,21 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
     verifyWifiOff:assert.fail, now:()=>now, requestCredentials:async()=>'fresh', readNonce:async()=>'07'.repeat(16),
     relayLease:!marked, preacceptLocalWifiManifest:!marked, localWifiHandover:paired && !marked, checkScope(){}, registerMaterial(_,m){material=m;return 'material';},
     unregisterMaterial(){}, uploadFile:async()=>{throw new Error('unexpected PUT');} };
+  const checkAbandon = async () => {
+    const host = createJsEncryptedUploadV2Backend({...options,core:core(),readNonce:assert.fail,context:assert.fail});
+    const scalar = loadSource('backend.ts').createJsUploadBackend({fetch,checkScope(){}});
+    const api = loadSource('../encryptedUploadV2Backend.ts').createManagedEncryptedUploadV2Backend(
+      {...scalar,...host}, {}, {...scope,baseUrl:scope.apiOrigin+scope.apiBasePath,
+        signal:new AbortController().signal,getAccessToken:assert.fail});
+    try {
+      const {serialNumber,nativeDeviceId,...binding} = scope;
+      const [row] = await host.listOfflineDeliveries(JSON.stringify(binding),new AbortController().signal);
+      const query = {deviceId:scope.deviceId,serialNumber,bindingGeneration:2,captureKey:JSON.parse(row).key};
+      assert.equal(await api.canAbandonLocalWifiDelivery(query),!marked);
+      assert.equal(await api.canAbandonLocalWifiDelivery({...query,serialNumber:'other'}),false);
+      assert.equal(await api.canAbandonLocalWifiDelivery({...query,bindingGeneration:3}),false);
+    } finally { await api.dispose(); }
+  };
   let backend = createJsEncryptedUploadV2Backend(options);
   try {
     await backend.prepareWithRecovery(JSON.stringify(input('local-1')),undefined,undefined,{onHandoverState:phase=>phases.push(phase)});
@@ -1620,6 +1635,16 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
       await f.host.requireMarkers(f.context,Array(32).fill(7));
       const transfer = await f.host.run(f.context,hash(authorization));
       assert.deepEqual(phases,['pending','active']);
+      await checkAbandon();
+      const before = [...f.saved];
+      const previousRequests = calls.length;
+      const guard = createJsEncryptedUploadV2Backend({...options,core:core(),readNonce:assert.fail,context:assert.fail});
+      try {
+        await assert.rejects(guard.abandonOfflineDelivery(JSON.stringify(input('marked-abandon'))),
+          {code:'BOTA_UPLOAD_STATE'});
+        assert.equal(calls.length, previousRequests);
+        assert.deepEqual([...f.saved],before);
+      } finally { await guard.dispose(); }
       await assert.rejects(material.reconcileStaging(transfer.manifest,transfer.evidence,f.context));
       assert.equal(markersVerified,lostMarkerReply);
       await backend.dispose();
@@ -1678,6 +1703,7 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
   } finally { await f.host.close(); await backend.dispose(); }
   now += 8 * 86400000;
   if (mode === 'abandon') {
+    await checkAbandon();
     const next = createJsEncryptedUploadV2Backend({...options,core:core(),context:assert.fail,readNonce:assert.fail});
     const run = key=>next.abandonOfflineDelivery(JSON.stringify(input(key)));
     try {

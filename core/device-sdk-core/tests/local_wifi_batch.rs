@@ -37,12 +37,14 @@ fn batch_admission_and_fragment_boundaries_match_the_pinned_list() {
 
 #[test]
 fn a_single_hotspot_has_ordered_signed_pages_without_a_singleton_tail() {
-    let plan = |count| plan_local_wifi_sequence(&[1, 8, 2, 0], [7; 16], count).unwrap();
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let plan = |count| plan_local_wifi_sequence(&[1, 8, 2, 0], nonce, count).unwrap();
     for (count, sizes) in [(9, vec![7, 2]), (16, vec![8, 8]), (17, vec![8, 7, 2])] {
         let pages = plan(count);
         assert_eq!(pages.iter().map(|p| p.count).collect::<Vec<_>>(), sizes);
         for (index, page) in pages.iter().enumerate() {
-            assert_eq!(&page.batch_id[..12], &[7; 12]);
+            assert_eq!(&page.batch_id[..12], &nonce[..12]);
             assert_eq!(&page.batch_id[12..14], &count.to_be_bytes());
             assert_eq!(&page.batch_id[14..], &(index as u16).to_be_bytes());
         }
@@ -59,10 +61,13 @@ fn a_single_hotspot_has_ordered_signed_pages_without_a_singleton_tail() {
         &[1, 7, 0, 64],
         &[1, 8, 0],
     ] {
-        assert!(plan_local_wifi_sequence(bytes, [7; 16], 10).is_err());
+        assert!(plan_local_wifi_sequence(bytes, nonce, 10).is_err());
     }
     for count in [0, 8, 513] {
-        assert!(plan_local_wifi_sequence(&[1, 8, 2, 0], [7; 16], count).is_err());
+        assert!(plan_local_wifi_sequence(&[1, 8, 2, 0], nonce, count).is_err());
     }
-    assert!(plan_local_wifi_sequence(&[1, 8, 0, 64], [0; 16], 9).is_err());
+    // A nonzero tail cannot rescue an empty run ID, since the page header replaces it.
+    let mut empty_run = nonce;
+    empty_run[..12].fill(0);
+    assert!(plan_local_wifi_sequence(&[1, 8, 0, 64], empty_run, 9).is_err());
 }
