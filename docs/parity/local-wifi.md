@@ -303,11 +303,12 @@ After `0005 = 02`, 0008 discovery limits admission. Each recording has a distinc
 persisted acceptance and EOF. The scheduler owns the network until the final release.
 The protocol and supported radio transitions are in the
 [paired firmware contract](../../protocol/local-wifi-transfer-extensions.md).
-Ordinary direct replacement requires an unwritten preaccepted Dashboard session
-and independent device authorization. A marked direct transfer uses the separate
-[marked recovery contract](../../protocol/local-wifi-transfer-extensions.md#recovery-of-a-marked-direct-writer).
-Apply the delivery and recovery migrations and upgrade the API and workers before admission.
-Test both directions with paired firmware before rollout.
+The phone remains responsible for upload after switching networks.
+For [a missing EOF](../../protocol/local-wifi-transfer-extensions.md#expired-marked-grant-before-eof),
+check FINISH history, prove OFF and obtain a signed replacement for the same capture.
+Use a verified checkpoint or read the whole recording from zero. Confirm publication
+in the cloud before reporting success. Require both receipts for marked cleanup.
+Test recovery and confirmation with paired firmware before rollout.
 
 ## HTTPS handover integration checklist
 

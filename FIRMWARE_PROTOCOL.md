@@ -645,15 +645,15 @@ The proposal carries SHA-256 over bytes [0, P) and the new BLE parameters.
   kind 5 bound to the successor's audio authorization. The host waits for
   SIGNED_BLOB_V2 RESULT with the same kind and write ID and result 0 before
   0x22. The device must use the matching admitted authorization for 0x22,
-  which carries no authorization digest. With no prior checkpoint, verify the bounds
-  and prefix and persist the accepted nonzero point before returning 0x45.
+  which carries no authorization digest. To accept a new nonzero point, verify
+  the bounds and prefix and persist that point before returning 0x45.
   Echo all fields including the revision.
 * Existing builds with a device checkpoint require an exact match or
   report the actual durable tuple in 0x46. For this proposal only, the App may retry once
-  after a 0x000F reply on the active transport. Require a different tuple
-  with a usable positive revision, offset D in (0, P] and a locally verified
-  digest. A device revision can exceed the proposal revision. Require 0x45
-  for the second request before changing the sink.
+  after a 0x000F reply on the active transport. To resume above zero, require
+  a different tuple with a usable positive revision, offset D in (0, P] and
+  a locally verified digest. A device revision can exceed the proposal revision.
+  Require 0x45 for the second RESUME before changing the sink.
 * Proposed BES forward resume needs no source-channel indicator. Require
   a valid signed BLE REPLACEMENT for the same binding and immutable
   recording, a higher owner revision and a new upload session matching
@@ -684,13 +684,17 @@ The proposal carries SHA-256 over bytes [0, P) and the new BLE parameters.
   revision and prefix digest. Repeated acknowledgements cannot advance it.
   Validate the active session on ABORT and CONFIRM as well as WINDOW_ACK.
   Reject stale work before committing a delayed prefix verification.
-* For this trial, reject START at zero when a nonempty D exists. Preserve D
-  and its owner. A 0x46 in response to START ends the current App attempt.
-  A phone missing its local prefix cannot use D. This blocks general rollout
-  until authorized full rereads can preserve the prior durable evidence.
-* Stop on zero, a conflicting or repeated rejection, a lost response or
-  invalid proof. Preserve recovery evidence. Never use destructive ABORT
-  to force acceptance. Ordinary BLE lost-ACK recovery remains unchanged.
+* If the device cannot adopt a valid prefix and has no durable checkpoint for
+  this capture, reply with 0x46, reason 0x000F, revision zero, offset zero and
+  SHA-256 of the empty byte string. Only this reply allows one whole-file START
+  under the signed replacement. Keep the old phone prefix until START is accepted.
+  For a usable nonempty D report the actual point. Never manufacture a zero reply.
+* If a phone cannot propose a prefix, firmware must support a full reread under
+  a verified replacement without destroying the previous durable evidence before
+  admission. A 0x46 in response to START ends this attempt. Test both 16 and 64
+  packet windows and loss of the START reply. A conflicting or repeated rejection,
+  a lost response or invalid proof stops the attempt. Never force a destructive
+  ABORT. Ordinary BLE lost-ACK recovery remains unchanged.
 
 The generated React Native host allows 90 seconds after a successful GATT
 write for each Wi-Fi prefix proposal and for ordinary BLE RESUME when

@@ -58,10 +58,13 @@ pub struct EncryptedUploadV2Checkpoint {
 
 impl EncryptedUploadV2Checkpoint {
     /// A Wi-Fi proposal has no BLE revision ordering. Only the active peer
-    /// can supply a different, nonempty point within the verified prefix.
+    /// can supply a different point within the verified prefix. An empty
+    /// offer must independently prove the canonical empty digest.
     pub fn allows_wifi_prefix_offer(&self, revision: u32, offset: u64) -> bool {
+        if offset == 0 {
+            return self.next_ciphertext_offset > 0 && revision == 0;
+        }
         (1..u32::MAX).contains(&revision)
-            && offset > 0
             && offset <= self.next_ciphertext_offset
             && (revision != self.checkpoint_revision || offset != self.next_ciphertext_offset)
     }
@@ -586,6 +589,7 @@ impl EncryptedUploadV2BatchCoordinator {
                 if self.wifi_proposal {
                     if self.reconciled
                         || !self.checkpoint_is_usable(&checkpoint)
+                        || (checkpoint.next_ciphertext_offset == 0 && !canonical_empty(&checkpoint))
                         || !self.selected_checkpoint.as_ref().is_some_and(|old| {
                             old.allows_wifi_prefix_offer(
                                 checkpoint.checkpoint_revision,

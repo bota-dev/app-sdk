@@ -752,7 +752,9 @@ for (const failure of ['disconnect while reading', 'old journal on readback']) {
   });
 }
 
-for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native, duplicate, successor, wifiFallback, roundTrip, proposal, deviceOffset, marked, wait, width = 16, controlWindow } of [
+for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native, duplicate, successor, wifiFallback, roundTrip, proposal, deviceOffset, marked, lostStart, wait, width = 16, controlWindow } of [
+  { name: 'lost whole-file START preserves the prior Wi-Fi bytes', proposal: 'zero', lostStart: true },
+  { name: 'marked whole-file START requires both receipts', proposal: 'zero', marked: 'complete' },
   { name: 'a new owner advances past revision 2185 with revision 1', proposal: 'accepted', deviceOffset: 108, native: 'proposal' },
   { name: 'a matching BLE point keeps revision 2185 on the new owner', proposal: 'accepted', deviceOffset: 208, native: 'proposal' },
   { name: 'a strict device retains revision 2185 on the reconciled retry', proposal: 'older', deviceOffset: 108, native: 'proposal' },
@@ -762,10 +764,10 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     'wrong-version', 'wrong-result', 'wrong-length', 'wrong-progress', 'wrong-profile', 'reserved', 'truncated'].map(marked => ({
     name: 'marked Wi-Fi to BLE confirmation ' + marked, proposal: 'accepted', marked,
   })),
-  ...[16, 64].flatMap(width => ['accepted', 'older', 'same-offset'].map(proposal => ({
+  ...[16, 64].flatMap(width => ['accepted', 'older', 'same-offset', 'zero'].map(proposal => ({
     name: 'D' + width + ' Wi-Fi proposal ' + proposal, width, proposal, native: 'proposal',
   }))),
-  ...['identical', 'zero', 'initial', 'ahead', 'wrong-reason', 'wrong-transport', 'bad-hash', 'repeat',
+  ...['identical', 'bad-zero', 'initial', 'ahead', 'wrong-reason', 'wrong-transport', 'bad-hash', 'repeat',
     'lost', 'failed-readback', 'bad-source', 'not-replacement', 'stale-accept', 'before-first-window',
     'lost-first-ack', 'failed-first-save', 'opening-timeout', 'lost-offer-reply', 'damaged-offer'].map(proposal => ({
     name: 'Wi-Fi proposal retains source on ' + proposal, proposal,
@@ -909,7 +911,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     if (marked) markerFrames(frame(0x4a, 12), markerDocs).forEach(notify);
     const eof = frame(0x44, 92);
     const finalSequence = completeCheckpoint || retryAtEnd ? 0 : duplicate ? width + Math.ceil(10 / (320 / width))
-      : interrupt || (proposal && proposal !== 'older' && !lostOffer) || (successor && !rollback) ? 1 : 2;
+      : interrupt || (proposal && proposal !== 'older' && proposal !== 'zero' && !lostOffer) || (successor && !rollback) ? 1 : 2;
     eof.writeUInt32LE(finalSequence, 12); eof.writeUInt32LE(1, 16); eof.writeBigUInt64LE(330n, 20);
     digest(ciphertext).copy(eof, 28); digest(manifest).copy(eof, 60); notify(eof);
   };
@@ -944,7 +946,11 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
       async truncate(handle, length) {
         if (successor) assert(calls.includes('durable-checkpoint'), 'no early truncation of a prior owner');
         if (roundTrip) assert(!saved.has(wifiKey), 'commit both journals before truncation');
-        if (proposal && !retryFirstWindow) {
+        if (proposal === 'zero') {
+          assert.equal(length, '0');
+          assert(calls.includes('start'));
+          assert(!saved.has(wifiKey));
+        } else if (proposal && !retryFirstWindow) {
           const journal = saved.get(wifiKey);
           assert.equal(journal.bleProposal.accepted, true);
           assert.equal(journal.checkpoint.next_ciphertext_offset, length);
@@ -1036,7 +1042,13 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
           });
         }
         if (parsed.kind === 'start') {
-          assert(!proposal);
+          if (proposal === 'zero') {
+            assert.equal(parsed.nextCiphertextOffset, '0');
+            assert.equal(parsed.checkpointRevision, 0);
+            assert.deepEqual(saved.get(wifiKey).checkpoint, savedTransfer.checkpoint);
+            assert.deepEqual(buffers.get(sink.id), ciphertext.subarray(0, 208));
+            if (lostStart) throw new Error('START response lost');
+          } else assert(!proposal);
           if (wifiFallback) {
             // A Wi-Fi readback is not a peer-acknowledged BLE window.
             assert.equal(parsed.checkpointRevision, 0);
@@ -1089,17 +1101,17 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
             assert.deepEqual(Buffer.from(parsed.prefixSha256), digest(ciphertext.subarray(0, offset)));
             if (proposal === 'lost') throw new Error('lost before acceptance');
             if (lostOffer && calls.filter(call => call === 'resume_request').length === 2) throw new Error('lost second reply');
-            if (proposal === 'repeat' || (first && (lostOffer || ['older', 'same-offset', 'identical', 'zero', 'initial',
+            if (proposal === 'repeat' || (first && (lostOffer || ['older', 'same-offset', 'identical', 'zero', 'bad-zero', 'initial',
               'ahead', 'wrong-reason', 'wrong-transport', 'bad-hash'].includes(proposal)))) {
               const reject = frame(0x46, 60);
               const position = ['identical', 'same-offset'].includes(proposal) ? 208 : proposal === 'ahead' ? 209
-                : ['zero', 'initial'].includes(proposal) ? 0 : first ? 108 : 54;
+                : ['zero', 'bad-zero', 'initial'].includes(proposal) ? 0 : first ? 108 : 54;
               reject.writeUInt16LE(proposal === 'wrong-reason' ? 14 : 15, 12);
-              reject.writeUInt32LE(['identical', 'initial'].includes(proposal) ? 1 : proposal === 'zero' ? 0 : first ? 2185 : 2184, 16);
+              reject.writeUInt32LE(['identical', 'initial'].includes(proposal) ? 1 : ['zero','bad-zero'].includes(proposal) ? 0 : first ? 2185 : 2184, 16);
               reject.writeBigUInt64LE(BigInt(position), 20);
               digest(ciphertext.subarray(0, position)).copy(reject, 28);
               if (proposal === 'wrong-transport') reject[4] ^= 1;
-              if (proposal === 'bad-hash') reject[28] ^= 1;
+              if (proposal === 'bad-hash' || proposal === 'bad-zero') reject[28] ^= 1;
               notify(reject);
               return;
             }
@@ -1396,7 +1408,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     const success = ['complete', 'lost-notification'].includes(marked);
     if (success) assert.ok((await operation).notifications.some(value => value.Completed));
     else await assert.rejects(operation);
-    const expected = ['blob-result-5', 'resume_request', 'window_ack', 'manifest-submit', 'submit-markers', 'finalize', 'receipt'];
+    const expected = ['blob-result-5', 'resume_request', ...(proposal === 'zero' ? ['start'] : []), 'window_ack', 'manifest-submit', 'submit-markers', 'finalize', 'receipt'];
     if (marked !== 'audio-only') expected.push('blob-result-6');
     if (!['audio-only', 'rejected-receipt'].includes(marked)) {
       expected.push('confirm', ['lost-notification', 'no-terminal'].includes(marked) ? 'status-read' : 'status-notification');
@@ -1537,7 +1549,16 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
     await executor.destroy();
     return;
   }
-  if (proposal && !['accepted', 'older', 'same-offset'].includes(proposal)) {
+  if (lostStart) {
+    await assert.rejects(operation);
+    assert.deepEqual(saved.get(wifiKey).checkpoint, savedTransfer.checkpoint);
+    assert.deepEqual(buffers.get(sink.id), retained);
+    assert.deepEqual(calls.filter(c => c === 'resume_request' || c === 'start'), ['resume_request', 'start']);
+    assert(!calls.includes('confirm'));
+    await executor.destroy();
+    return;
+  }
+  if (proposal && !['accepted', 'older', 'same-offset', 'zero'].includes(proposal)) {
     await assert.rejects(operation);
     const recovered = await readSaved(false);
     assert.deepEqual(recovered.checkpoint, savedTransfer.checkpoint);
@@ -1675,7 +1696,11 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   if (native === 'rollback') assert.deepEqual(proofs, [
     ['inspect', 216, 216], ['inspect', 108, 216], ['inspect', 108, 108], ['append', 108, 330], ['inspect', 330, 330],
   ]);
-  if (proposal) {
+  if (proposal === 'zero') {
+    assert.deepEqual(calls.filter(c => c === 'resume_request' || c === 'start'), ['resume_request', 'start']);
+    assert.deepEqual(proofs.filter(row => row[0] === 'append'), [['append', 0, 330]]);
+    assert.equal(saved.has(wifiKey) || saved.has('encrypted-upload-v2/canonical-transfer'), false);
+  } else if (proposal) {
     assert.deepEqual(admittedProgress, [[proposal === 'older' ? '108' : '208', '330']]);
     assert.equal(saved.has(wifiKey) || saved.has('encrypted-upload-v2/canonical-transfer'), false);
     assert.equal(calls.includes('start'), false);
@@ -1688,7 +1713,7 @@ for (const { name, interrupt, rejectedStatus, transportFailure, rollback, native
   assert.equal(calls.includes('expired-retained-authorization'), false);
   const resumedOpening = rollback === 'zero' ? 'start' : 'resume_request';
   const expected = [
-    ...(proposal ? Array(proposal === 'accepted' ? 1 : 2).fill('resume_request') : []),
+    ...(proposal === 'zero' ? ['resume_request', 'start'] : proposal ? Array(proposal === 'accepted' ? 1 : 2).fill('resume_request') : []),
     ...(successor && !rollback ? ['resume_request', 'durable-checkpoint'] : []),
     ...(rollback ? ['resume_request', 'durable-checkpoint', resumedOpening] : []),
     ...(interrupt ? ['durable-checkpoint', 'window_ack', 'resume_request'] : []),

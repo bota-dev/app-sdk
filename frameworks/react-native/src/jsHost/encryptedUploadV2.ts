@@ -1237,7 +1237,7 @@ export class JsEncryptedUploadV2Host {
     try {
       this.requireOwner(context);
       if (this.queueFailed) throw this.queueFailure;
-      if (this.wifiProposal) {
+      if (this.wifiProposal && !this.restartAfterOpen) {
         if (!checkpoint) throw new BotaJsHostError('checkpoint_integrity_missing', context.operation);
         await this.saveWifiProposal(checkpoint, false, context);
       }
@@ -1263,10 +1263,15 @@ export class JsEncryptedUploadV2Host {
         }
         const core = this.coreCheckpoint(native);
         this.reconciledCheckpoint = { native, core };
-        if (this.wifiProposal) this.loadedReceiverCheckpoint = native;
+        if (this.wifiProposal) {
+          // Rust accepted a scoped mismatch and the sink proved the exact prefix.
+          // Keep the Wi-Fi journal until the peer accepts the whole-file START.
+          if (decimal(native.next_ciphertext_offset) === '0') this.restartAfterOpen = true;
+          else this.loadedReceiverCheckpoint = native;
+        }
         return event('ResumeReconciled', { checkpoint: core });
       }
-      if (this.wifiProposal) {
+      if (this.wifiProposal && !this.restartAfterOpen) {
         await this.saveWifiProposal(checkpoint, true, context);
         this.reconciledCheckpoint = null;
         await startReceiver();
@@ -1282,12 +1287,14 @@ export class JsEncryptedUploadV2Host {
         this.options.onTransferProgress?.(decimal(object(checkpoint).next_ciphertext_offset), decimal(request.ciphertext_length));
       } else if (this.restartAfterOpen) {
         const store = this.options.ports.persistence;
-        const prior = this.options.savedTransfer!;
+        const prior = this.wifiProposal ?? this.options.savedTransfer!;
         const key = prior.transport === 'ble' ? this.key : this.key + '/local-wifi';
         const actual = await this.step(context, () => store.load(key, context));
         if (canonical(actual) !== canonical(prior.journal)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
         if (prior.priorBle) await this.step(context, () => retireCheckpoint(store, this.key, context, prior.priorBle!.journal));
         await this.step(context, () => retireCheckpoint(store, key, context));
+        this.wifiProposal = undefined;
+        this.reconciledCheckpoint = null;
         // The receiver verifies the empty prefix and truncates excess bytes
         // before accepting the first new window.
         await startReceiver();
