@@ -47,6 +47,8 @@ export interface RawJsCoreFactory {
 }
 
 export interface JsHostContext {
+  /** Android system lookup found the bound GATT link for this connect only. */
+  readonly retainedGatt?: boolean;
   /** Set only on the initial foreground Android auto-reconnect scan. */
   readonly lowLatencyScan?: boolean;
   /** The service-filtered system lookup has already run for this attempt. */
@@ -239,6 +241,9 @@ export interface BleWindowReport {
 
 export interface JsWorkflowOptions {
   initialAutoReconnect?: AbortSignal;
+  retryAutoReconnect?: AbortSignal;
+  /** A retry inside one automatic attempt may only inherit its radio-only restriction. */
+  nestedAutoReconnect?: AbortSignal;
   systemCandidate?: { id: string; lookup(peripheralId: string): Promise<boolean> };
   reconnectTarget?: { address: string; peripheralId?: string };
   savedConnection?: JsValue;

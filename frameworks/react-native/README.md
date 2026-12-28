@@ -43,6 +43,15 @@ bytes. A timed-out request cancels the port operation and waits for it to
 settle before the next command. Custom BLE ports must honor the abort
 signal and settle their pending requests.
 
+## First pairing and pairing after reset
+
+The current source keeps the provisioning arguments compatible. Supply the
+encrypted envelope and the correct environment. The SDK sends only credential
+fragments, including when firmware refuses writes to the reserved endpoint.
+Complete the authenticated reset and its receipt before starting a new bind.
+Use a fresh envelope for every attempt. Reconnecting an already bound device
+requires its full serial number and performs no credential write.
+
 ## Removal and reset refusals
 
 On Goer firmware, a device-busy deprovision response resolves to `{ success: false, error: 'device_busy' }`.

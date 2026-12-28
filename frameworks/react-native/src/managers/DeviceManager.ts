@@ -10,7 +10,7 @@ import type { FindBindingProvider } from '../findDevice';
 import type { FindDeviceCapabilities, FindDeviceStatus } from '../findDevice';
 import EventEmitter from 'eventemitter3';
 import { getCompatibilityBluetoothState } from '../compatibility/bluetoothState';
-import { initialAutoReconnect } from '../reconnectPolicy';
+import { automaticReconnect } from '../reconnectPolicy';
 import type { ClientPresence } from '../clientPresence';
 
 import type {
@@ -135,7 +135,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
   private scanActive = false;
   private autoReconnectEnabled = false;
   private autoReconnectSerial: string | null = null;
-  private initialScan?: AbortController;
+  private autoDiscovery?: AbortController;
   private autoReconnectTimer: ReturnType<typeof setInterval> | null = null;
   private readonly reconnectListeners = new Set<(serialNumber: string, state: AutoReconnectState) => void>();
   private recoveryPending = false;
@@ -1195,7 +1195,8 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     if (this.autoReconnectTimer || !eligible()) return;
     let attempting = false;
     const scheduled = () => this.autoReconnectTimer === timer && eligible();
-    const attempt = async (initial?: AbortSignal): Promise<void> => {
+    const controller = new AbortController();
+    const attempt = async (initial = false): Promise<void> => {
       if (this.autoReconnectTimer !== timer || attempting || this.connectionAttempts) return;
       if (!eligible()) {
         this.stopAutoReconnectLoop();
@@ -1204,7 +1205,7 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       }
       attempting = true;
       try {
-        const options = { scanTimeout: 5_000, [initialAutoReconnect]: initial };
+        const options = { scanTimeout: 5_000, [automaticReconnect]: { initial, signal: controller.signal } };
         await this.queueReconnect(serial, options, scheduled);
       } catch (error) {
         if (this.autoReconnectTimer === timer && (this.terminalRecoveryError(error) || !eligible())) {
@@ -1216,15 +1217,14 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
       }
     };
     const timer = this.autoReconnectTimer = setInterval(() => void attempt(), 3_000);
-    // Only the first attempt of this loop may use foreground discovery hints.
-    this.initialScan = new AbortController();
-    void attempt(this.initialScan.signal);
+    this.autoDiscovery = controller;
+    void attempt(true);
   }
 
   private stopAutoReconnectLoop(): void {
-    // Revoke only the early scan deadline. Pause still joins existing work.
-    this.initialScan?.abort();
-    this.initialScan = undefined;
+    // Revoke discovery shortcuts. Pause still joins existing work.
+    this.autoDiscovery?.abort();
+    this.autoDiscovery = undefined;
     if (!this.autoReconnectTimer) return;
     clearInterval(this.autoReconnectTimer);
     this.autoReconnectTimer = null;

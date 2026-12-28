@@ -35,16 +35,16 @@ physical acceptance. See [BLE link security](../parity/ble-link-security.md).
 ## Provisioning
 
 - Provisioning reads the connection-bound nonce and device public key before it
-  asks the host to resolve an opaque material ID. The core validates and chunks
-  the returned endpoint and token, subscribes for the result before writing, and
-  overwrites volatile nonce, key, and payload buffers on every terminal path.
+  asks the host to resolve an opaque material ID. The core validates the
+  compatibility selector and the encrypted envelope, subscribes for results,
+  writes only envelope fragments, and clears volatile buffers on termination.
   Backend requests and durable credential storage remain host responsibilities.
 - Provisioning material stays nonce-bound and one-shot. Never split it into a
   read-then-provision sequence.
 - Deprovision is remove-only and still authenticated. It must never send opcode
   `0x05` without first writing the application grant, and it must never call
   factory reset.
-- Writing `API_ENDPOINT` is retained compatibility behavior. See
+- First bind and rebind omit `API_ENDPOINT`. See
   [React Native provisioning](react-native.md#provisioning-and-settings).
 
 ## Device token envelope

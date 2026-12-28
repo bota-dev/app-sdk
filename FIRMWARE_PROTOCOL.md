@@ -222,8 +222,13 @@ contain no live credentials.
 
 Provisioning reads `AUTH_NONCE` and `PK_D` (the workflow requires a 64-byte
 device public key), obtains authorized host material and subscribes to
-`PROVISIONING_RESULT` before writes. The one-byte API endpoint selector is a
-compatibility field, not a URL or proof that firmware switched environment.
+`PROVISIONING_RESULT` before writes. In the unreleased SDK, first pairing
+and pairing after a completed reset both omit the reserved `0003/0003`
+selector. The host material retains the one-byte field for ABI compatibility.
+Firmware selects its environment from the signed build profile. Integrators
+must check that the backend and device environments match before binding.
+Older clients may still write this field. Firmware should acknowledge and
+ignore it without changing the environment.
 
 **Encrypted delivery (unreleased candidate):** the existing bind request adds
 `credential_delivery: "hpke_v1"`; its response carries `credential_envelope`
@@ -236,14 +241,20 @@ Web and Flutter provisioning material carries bytes. For encrypted delivery, sup
 for the complete crypto, payload, SDK and rollout contract.
 
 Encrypted writes use `index:u8 || count:u8 || data`, zero-based, ordered,
-with at most 64 fragments and 768 reassembled bytes. Data capacity is `MTU - 7`
-(minimum MTU23). Only the immediately repeated identical fragment is idempotent;
+with at most 64 fragments and 768 reassembled bytes. The unreleased SDK uses
+up to `min(MTU - 7, 178)` data bytes per credential fragment (minimum MTU 23).
+The two-byte header brings the maximum GATT value to 180 bytes. This limit
+does not change link negotiation or recording transfers. Only the immediately
+repeated identical fragment is idempotent;
 index0 starts a new assembly. Disconnect clears partial state; a partial assembly
 older than 30 seconds is cleared on the next write. Initial BLE installation
 accepts purpose1; purpose2 belongs to a refresh consumer and cannot be relayed
 through this initial-bind path. Firmware verifies/decrypts, persists and reads
-back the token before reporting the existing result. Missing encrypted support or validation failure must never trigger a fallback
-to `DEVICE_TOKEN`.
+back the token before reporting the existing result. The SDK requires both
+the final write acknowledgement and a one-byte `00` provisioning success.
+A three-byte factory-reset success on the same characteristic is ignored
+during provisioning. Missing encrypted support or validation failure must
+never trigger a fallback to `DEVICE_TOKEN`.
 
 **Encrypted-only policy:** new binding and refresh return only
 `credential_envelope`. The retired `DEVICE_TOKEN_ENCRYPTION_ENABLED` variable
