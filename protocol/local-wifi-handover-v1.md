@@ -9,7 +9,7 @@ owner and verifying fresh authorization. No offline retention period is guarante
 Revision 0.6 keeps the 0.5 grant and control formats and clocks. The read-only handover
 characteristic now reports revision 2 to distinguish older timing rules. Section 7 specifies
 durable preacceptance, delayed cloud delivery and recovery after prolonged inactivity.
-It defines a negotiated extension. Deployed profile 2 and its BLE requirement are unchanged.
+This negotiated extension preserves profile 2 and its BLE requirement.
 
 ## Transfer sequence
 
@@ -640,7 +640,7 @@ for separate proposals.
 documents and audio from the device over HTTPS. Bluetooth can be turned off before the first marker
 GET. Trusted BLE remains necessary for initial authorization, the small registration metadata and
 final device confirmation. This proposal supersedes the BLE-first marker download for phase two
-only. It grants no new rights to deployed clients. All new identifiers and signed formats below
+only. Existing clients retain their original permissions. All new identifiers and signed formats below
 require joint approval, security review, matched vectors and board qualification before rollout.
 
 | Selected mode | Requirements | Marker path |
@@ -792,7 +792,7 @@ profile 3, matching transport, 100% and exact durable audio length. If no notifi
 within 2 s, read once on that connection. Otherwise retain evidence for reconciliation. Missing
 documents, OFF, EOF or a single receipt cannot authorize deletion.
 
-**Qualification pending.** Test automatic selection without configuration and legacy discovery.
+**Required qualification before release.** Test automatic selection without configuration and legacy discovery.
 Exercise the three modes separately. Turn Bluetooth off immediately
 after durable ACTIVE and before the first index GET. Interrupt the index, a marker page and the
 audio independently. Test a valid zero-marker snapshot, mixed-owner data, short or trailing bodies,
