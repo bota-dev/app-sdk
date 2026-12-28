@@ -14,7 +14,7 @@ interface Peripheral {
   manufacturerData?: string | null;
   rssi: number | null;
   mtu: number;
-  discoverAllServicesAndCharacteristics(): Promise<Peripheral>;
+  discoverAllServicesAndCharacteristics(transactionId?: string): Promise<Peripheral>;
 }
 /** Structural subset of react-native-ble-plx. The host owns permissions and manager lifetime. */
 export interface BlePlxManager {
@@ -335,7 +335,12 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
       try {
         let device: Peripheral | undefined;
         let connectionError: unknown;
-        try { device = await manager.connectToDevice(peripheralId, { requestMTU: policy.MAX_MTU,
+        // A second MTU exchange on a retained Android link can overlap the
+        // first serial read. getMtu still checks the live link after admission.
+        const deferMtu = platform === 'android' && context.operation === 'Reconnect' &&
+          context.retainedGatt === true && mode !== 'known';
+        try { device = await manager.connectToDevice(peripheralId, {
+          ...(deferMtu ? {} : { requestMTU: policy.MAX_MTU }),
           ...(mode === 'known' ? { autoConnect: true } : {}) }); }
         catch (error) { connectionError = error; }
         connectionSettled = true;
@@ -357,8 +362,8 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
           throw radioLoss();
         }
         if (!device) throw connectionError;
-        // Android BLE PLX completes requestMTU before returning the connected
-        // peripheral. Android can negotiate 517 even when we requested 512.
+        // The current Android client may already know the link capacity.
+        // Android can negotiate 517 even when we requested 512.
         const connectMtu = platform === 'android' && device.id === peripheralId &&
           Number.isInteger(device.mtu) && device.mtu > policy.DEFAULT_MTU && device.mtu <= 517
           ? device.mtu : undefined;
@@ -374,7 +379,8 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
       const link = connected.get(peripheralId);
       const generation = connectionGenerations.get(peripheralId);
       if (!link || generation === undefined) throw new Error('Peripheral has no local connection');
-      const discovered = await link.device.discoverAllServicesAndCharacteristics();
+      const discovered = await oneShot(context, transactionId =>
+        link.device.discoverAllServicesAndCharacteristics(transactionId));
       check(context);
       if (connectionGenerations.get(peripheralId) !== generation || connected.get(peripheralId) !== link) throw Object.assign(
         new Error('Peripheral changed during service discovery'), { code: 'connection_failed' });

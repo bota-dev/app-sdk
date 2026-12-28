@@ -1906,7 +1906,7 @@ test('scan startup errors propagate before a public subscription is accepted', a
   await f.adapter.destroy();
 });
 
-test('generated provisioning waits for exact application material and subscribes before endpoint/token writes', async () => {
+test('generated provisioning waits for exact application material and subscribes before encrypted writes', async () => {
   const f = fixture();
   f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
   f.values.set(f.metadata.CHAR_PK_D, new Uint8Array(64).fill(3));
@@ -1919,7 +1919,7 @@ test('generated provisioning waits for exact application material and subscribes
   const write = f.ports.ble.write;
   f.ports.ble.write = async (address, bytes, response, context) => {
     await write(address, bytes, response, context);
-    if (address.characteristicUuid === 'B07A000A-0001-1000-8000-00805F9B34FB') notify(Uint8Array.of(0));
+    if (address.characteristicUuid === 'B07A000A-0001-1000-8000-00805F9B34FB' && bytes[0] + 1 === bytes[1]) notify(Uint8Array.of(0));
   };
   const requests = [];
   f.adapter.onProvisioningMaterialRequested(value => {
@@ -1934,7 +1934,7 @@ test('generated provisioning waits for exact application material and subscribes
   assert.equal(requests[0].devicePublicKey, '03'.repeat(64));
   const subset = f.calls.filter(call => Array.isArray(call) && ['subscribe', 'write', 'remove-provisioning'].includes(call[0]) && (call[0] !== 'write' || call[1].characteristicUuid !== f.metadata.CHAR_TIME_SYNC));
   assert.equal(subset[0][0], 'subscribe');
-  assert.deepEqual(subset[1][2], [1]);
+  assert.deepEqual(subset.slice(1, -1).map(call => call[2].slice(0, 2)), [[0, 2], [1, 2]]);
   assert.equal(subset.at(-1)[0], 'remove-provisioning');
   await f.adapter.destroy();
 });
@@ -1985,15 +1985,149 @@ for (const [scenario, encrypted, status] of [
           code: 'protocol_rejected', operation: 'provision', protocolStatus: status, retryable: false,
         });
         const writes = writesBeyondTimeSync(f);
-        assert.deepEqual(writes.map(call => call[1].characteristicUuid), [f.metadata.CHAR_API_ENDPOINT, characteristic]);
-        assert.deepEqual(writes[0][2], [0]);
-        assert.deepEqual(writes[1][2], [0, 1, ...credential]);
+        assert.deepEqual(writes.map(call => call[1].characteristicUuid), [characteristic, characteristic]);
+        assert.deepEqual(writes[0][2], [0, 2, ...credential.slice(0, 178)]);
+        assert.deepEqual(writes[1][2], [1, 2, ...credential.slice(178)]);
       } finally {
         await runtime.client.destroy();
         await f.adapter.destroy();
         f.core.dispose();
       }
     });
+}
+
+const bindingVector = JSON.parse(readFileSync(
+  new URL('../../../../../protocol/vectors/credential-binding-compatibility.json', import.meta.url), 'utf8'));
+const credentialUuid = 'B07A000A-0001-1000-8000-00805F9B34FB';
+
+for (const platform of ['android', 'ios']) {
+  for (const { selector: profile, mtu, writeSizes } of bindingVector.profiles) {
+    test(`${platform} ${profile}: encrypted first bind, reconnect, factory reset and rebind`,
+      { timeout: 10000 }, async t => {
+        const f = fixture({ platform });
+        const { metadata: m, ports, values } = f;
+        const serial = 'C8SU2XXWHI';
+        const writes = [], fragments = [], resets = [];
+        let report, bound = false, persisted = false;
+        const setBound = value => {
+          bound = value;
+          values.set(m.CHAR_PAIRING_STATE, Uint8Array.of(bound ? 2 : 0));
+        };
+        setBound(false);
+        values.set(m.CHAR_PK_D, new Uint8Array(64).fill(3));
+        values.set(m.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
+        ports.ble.getMtu = async () => mtu;
+        ports.ble.scan = async (_duplicates, candidate) => {
+          candidate({ peripheral_id: 'note', name: 'Bota Note XWHI', advertised_address: null, rssi: -50 });
+          return { async remove() {} };
+        };
+        ports.ble.subscribe = async (address, callback) => {
+          if (address.characteristicUuid === m.CHAR_PROVISIONING_RESULT) report = callback;
+          return { async remove() { if (report === callback) report = undefined; } };
+        };
+        ports.ble.write = async ({ characteristicUuid: id }, bytes, response) => {
+          if (id === m.CHAR_TIME_SYNC) return;
+          writes.push(id);
+          if (id === m.CHAR_API_ENDPOINT && profile === 'ignore-selector') return;
+          if (id === m.CHAR_API_ENDPOINT && !bound) throw new Error('unbound selector refused');
+          assert.equal(response, true);
+          if (id === credentialUuid) {
+            assert.equal(bound, false);
+            assert.equal(bytes.length, writeSizes[fragments.length]);
+            assert.equal(bytes[0], fragments.length);
+            assert.equal(bytes[1], writeSizes.length);
+            fragments.push(Buffer.from(bytes.slice(2)));
+            if (fragments.length === bytes[1]) {
+              if (persisted) report(Uint8Array.from(bindingVector.replayedResetReceipt)); // delayed reset receipt
+              setBound(true);
+              report(Uint8Array.from(bindingVector.success));
+            }
+            return;
+          }
+          assert.equal(id, m.CHAR_DEVICE_COMMAND);
+          resets.push([...bytes]);
+          if (bytes[0] === 6 && bytes.length === 5) {
+            assert.equal(bound, true);
+            report(Uint8Array.from(bindingVector.replayedResetReceipt));
+          }
+          if (bytes[0] === 10 && bytes.length === 1) {
+            assert.equal(persisted, true);
+            setBound(false);
+          }
+        };
+        const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+        const runtime = createBotaReactNativeJsRuntime(ports);
+        t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+        await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+        const manager = runtime.client.devices;
+        const bindAndReconnect = async generation => {
+          const device = await manager.connect({ id: 'note', rssi: -50, discoveredAt: new Date(0) });
+          assert.equal(device.serialNumber, serial);
+          assert.equal(device.isProvisioned, false);
+          assert.equal(device.mtu, mtu);
+          const envelope = Buffer.concat([Buffer.from('BOTATOK1'), Buffer.alloc(bindingVector.envelopeBytes - 8, generation)]);
+          fragments.length = 0;
+          writes.length = 0;
+          await manager.provisionEnvelope(device, envelope.toString('base64url'), 'production');
+          assert.deepEqual(writes, writeSizes.map(() => credentialUuid));
+          assert.deepEqual(Buffer.concat(fragments), envelope);
+          await manager.disconnect(device);
+          writes.length = 0;
+          const connected = await manager.reconnect(serial, { scanTimeout: 1000 });
+          assert.equal(connected.serialNumber, serial);
+          assert.equal(connected.isProvisioned, true);
+          assert.deepEqual(writes, []);
+          return connected;
+        };
+        const first = await bindAndReconnect(7);
+        const grant = Buffer.alloc(179);
+        grant.writeUInt32BE(7);
+        await runtime.sdk.factoryReset.factoryReset(first, { commandId: 'reset-one', bindingGeneration: 7 },
+          async () => grant.toString('base64'), async result => {
+            assert.deepEqual(result, { success: true, localRecordingsDeleted: 10 });
+            persisted = true;
+          });
+        assert.deepEqual(resets, [[...grant], [6, 0, 0, 0, 7], [10]]);
+        await manager.disconnect(first);
+        values.set(m.CHAR_AUTH_NONCE, new Uint8Array(16).fill(4));
+        const second = await bindAndReconnect(8);
+        await manager.disconnect(second);
+        assert.equal(resets.length, 3);
+      });
+  }
+
+  for (const missing of [true, false]) {
+    test(`${platform} fails closed on ${missing ? 'missing encrypted service' : 'malformed bind success'}`,
+      { timeout: 5000 }, async t => {
+        const f = fixture({ platform });
+        f.values.set(f.metadata.CHAR_PAIRING_STATE, Uint8Array.of(0));
+        f.values.set(f.metadata.CHAR_PK_D, new Uint8Array(64).fill(3));
+        f.values.set(f.metadata.CHAR_AUTH_NONCE, new Uint8Array(16).fill(2));
+        let notify;
+        f.ports.ble.subscribe = async (address, callback) => {
+          if (address.characteristicUuid === f.metadata.CHAR_PROVISIONING_RESULT) notify = callback;
+          return { async remove() {} };
+        };
+        const write = f.ports.ble.write;
+        f.ports.ble.write = async (address, bytes, ...args) => {
+          await write(address, bytes, ...args);
+          if (address.characteristicUuid !== credentialUuid) return;
+          if (missing) throw Object.assign(new Error('Missing credential service'), { code: 'service_not_found' });
+          if (bytes[0] + 1 === bytes[1]) notify(Uint8Array.from(bindingVector.invalidSuccess));
+        };
+        const { createBotaReactNativeJsRuntime } = loadSource('../runtime.ts');
+        const runtime = createBotaReactNativeJsRuntime(f.ports);
+        t.after(async () => { await runtime.client.destroy(); await f.adapter.destroy(); f.core.dispose(); });
+        await runtime.client.configure({ logLevel: 'none', backgroundSyncEnabled: false });
+        const manager = runtime.client.devices;
+        const device = await manager.connect({ id: 'note', rssi: -50, discoveredAt: new Date(0) });
+        const envelope = Buffer.concat([Buffer.from('BOTATOK1'), Buffer.alloc(222)]);
+        await assert.rejects(manager.provisionEnvelope(device, envelope.toString('base64url')),
+          { operation: 'provision', code: missing ? 'connection_failed' : 'protocol_rejected' });
+        assert.deepEqual(writesBeyondTimeSync(f).map(call => call[1].characteristicUuid),
+          missing ? [credentialUuid] : [credentialUuid, credentialUuid]);
+      });
+  }
 }
 
 test('cancelling a provisioning callback rejects its late response and emits no protected command', async () => {

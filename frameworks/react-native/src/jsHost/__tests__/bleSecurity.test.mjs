@@ -30,6 +30,35 @@ function fixture(platform = 'ios', timeoutMs = 60_000) {
   return { port, calls, losses, address, manager, setValue(v) { value = v; }, setRead(f) { read = f; }, setBond(f) { bond = f; } };
 }
 
+test('only retained Android reconnects defer the MTU request until after link admission', async () => {
+  for (const [platform, operation, retained, mode, mtu, discovered, defer] of [
+    ['android', 'Reconnect', true, undefined, 517, 517, true],
+    ['android', 'Reconnect', true, undefined, 23, 23, true],
+    ['android', 'Reconnect', true, undefined, 247, 23, true],
+    ['android', 'Reconnect', false, undefined, 247, 247, false],
+    ['android', 'Reconnect', true, 'known', 247, 247, false],
+    ['android', 'Connect', true, undefined, 247, 247, false],
+    ['ios', 'Reconnect', true, undefined, 247, 247, false],
+  ]) {
+    const f = fixture(platform);
+    const ctx = { ...context(), operation, retainedGatt: retained };
+    let options, requests = 0;
+    f.manager.connectToDevice = async (id, opts) => {
+      options = opts;
+      return { id, mtu, async discoverAllServicesAndCharacteristics() { return { id, mtu: discovered }; } };
+    };
+    f.manager.requestMTUForDevice = async id => { requests++; return { id, mtu: 185 }; };
+    await f.port.connect('device', ctx, mode);
+    assert.deepEqual(options, defer ? {} : mode ? { requestMTU: 512, autoConnect: true } : { requestMTU: 512 });
+    await f.port.discoverServices('device', ctx);
+    await f.port.ensureSecure('device', ctx);
+    assert.equal(requests, 0);
+    const reuse = platform === 'android' && mtu > 23 && mtu === discovered;
+    assert.equal(await f.port.getMtu('device', ctx), reuse ? mtu : 185);
+    assert.equal(requests, reuse ? 0 : 1);
+  }
+});
+
 test('Android uses the matching negotiated MTU once and never carries it to another link', async () => {
   const f = fixture('android'), ctx = context();
   let requests = 0, mtu = 517;
@@ -250,5 +279,78 @@ for (const platform of ['android', 'ios']) {
     await subscription.remove();
     await f.port.disconnect('device', ctx);
     assert.ok(f.calls.includes('disconnect'));
+  });
+}
+
+// A BLE manager may acknowledge cancellation before the read itself settles.
+for (const platform of ['android', 'ios']) {
+  const serial = { peripheralId: 'device', serviceUuid: '180A', characteristicUuid: '2A25' };
+  const ctx = () => ({ ...context(), operation: 'Reconnect' });
+  for (const order of ['read-first', 'cancel-first', 'cancel-failed', 'parent-abort']) {
+    test(platform + ' serial deadline joins one exact read and cancellation: ' + order, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const f = fixture(platform), read = deferred(), cancelled = deferred(), controller = new AbortController();
+      const calls = [];
+      f.manager.readCharacteristicForDevice = async (_id, _service, _char, tx) => {
+        calls.push(['read', tx]); return read.promise;
+      };
+      f.manager.cancelTransaction = async tx => {
+        calls.push(['cancel', tx]);
+        if (order === 'cancel-failed') throw new Error('native cancellation failed');
+        await cancelled.promise;
+      };
+      const c = { ...ctx(), signal: controller.signal };
+      await f.port.connect('device', c);
+      let settled = false;
+      const result = f.port.read(serial, c).finally(() => { settled = true; });
+      const expected = order === 'cancel-failed' ? 'cleanup_incomplete' : order === 'parent-abort' ? 'cancelled' : 'timeout';
+      const checked = assert.rejects(result, { code: expected });
+      t.mock.timers.tick(2999); await tick();
+      assert.equal(calls.length, 1);
+      if (order === 'parent-abort') controller.abort();
+      t.mock.timers.tick(1); await tick();
+      assert.ok(calls[0][1]);
+      assert.deepEqual(calls[1], ['cancel', calls[0][1]]);
+      const late = { value: Buffer.from('C8SU2XXWHI').toString('base64') };
+      if (order === 'read-first') read.resolve(late);
+      else cancelled.resolve();
+      await tick();
+      assert.equal(settled, false);
+      read.resolve(late); cancelled.resolve();
+      await checked;
+      assert.equal(calls.length, 2);
+      await assert.rejects(f.port.read(f.address, ctx()), { code: 'ble_security_required' });
+    });
+  }
+
+  test(platform + ' failed teardown after serial cancellation blocks further ownership', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(platform);
+    let rejectRead;
+    f.setRead(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
+    f.manager.cancelTransaction = async () => rejectRead(Object.assign(new Error('cancelled'), { errorCode: 2 }));
+    f.manager.cancelDeviceConnection = async () => { throw new Error('disconnect failed'); };
+    await f.port.connect('device', ctx());
+    const failed = assert.rejects(f.port.read(serial, ctx()), { code: 'timeout' });
+    t.mock.timers.tick(3000);
+    await failed;
+    await assert.rejects(f.port.disconnect('device', ctx()), { code: 'cleanup_incomplete' });
+  });
+
+  test(platform + ' serial timeout stays scoped to reconnect and supports full UUIDs', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(platform);
+    await f.port.connect('device', ctx());
+    for (const operation of ['Connect', 'ReadIdentity', 'UpdateFirmware', 'Reconnect']) {
+      const pending = deferred();
+      f.setRead(() => pending.promise);
+      const result = f.port.read({ ...serial, serviceUuid: '0000180a-0000-1000-8000-00805f9b34fb',
+        characteristicUuid: '00002a25-0000-1000-8000-00805f9b34fb' }, { ...ctx(), operation });
+      t.mock.timers.tick(operation === 'Reconnect' ? 2999 : 6000);
+      pending.resolve({ value: 'AQ==' });
+      assert.deepEqual(await result, Uint8Array.of(1));
+      t.mock.timers.tick(3001);
+      assert.ok(!f.calls.includes('cancel-read'));
+    }
   });
 }

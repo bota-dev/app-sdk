@@ -1,3 +1,4 @@
+#import <CoreBluetooth/CoreBluetooth.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTInvalidating.h>
 #import <UIKit/UIKit.h>
@@ -17,6 +18,11 @@
 RCT_EXPORT_MODULE(BotaBleSession)
 + (BOOL)requiresMainQueueSetup { return YES; }
 - (dispatch_queue_t)methodQueue { return dispatch_get_main_queue(); }
+
+// Startup must not create a central manager and trigger a permission prompt.
+RCT_EXPORT_METHOD(hasBluetoothPermission:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  resolve(@(CBManager.authorization == CBManagerAuthorizationAllowedAlways));
+}
 
 - (void)releaseToken:(NSString *)token {
   dispatch_block_t finish = _waiting[token];
