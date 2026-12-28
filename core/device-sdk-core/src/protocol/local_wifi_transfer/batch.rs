@@ -6,6 +6,49 @@ use sha2::{Digest, Sha256};
 const VERSION: u8 = 1;
 const FRAME_HEADER: usize = 6;
 
+/// Bound the staged set to the largest supported per-device admission quota.
+pub const MAX_LOCAL_WIFI_SEQUENCE_MEMBERS: u16 = 512;
+
+#[derive(serde::Serialize)]
+pub struct LocalWifiSequencePage {
+    pub batch_id: [u8; 16],
+    pub count: u8,
+}
+
+/// 000B is independent of the legacy 0008 capability. Each ordinary B1
+/// signature covers the run nonce, total and page ordinal via its batch ID.
+pub fn plan_local_wifi_sequence(
+    capability: &[u8],
+    nonce: [u8; 16],
+    total: u16,
+) -> Result<Vec<LocalWifiSequencePage>, DeviceSdkError> {
+    let [VERSION, 8, hi, lo] = *capability else {
+        return Err(invalid());
+    };
+    let capacity = u16::from_be_bytes([hi, lo]);
+    if !(9..=MAX_LOCAL_WIFI_SEQUENCE_MEMBERS).contains(&capacity)
+        || !(9..=capacity).contains(&total)
+        || nonce[..12] == [0; 12]
+    {
+        return Err(invalid());
+    }
+    let mut pages = Vec::new();
+    let mut batch_id = nonce;
+    batch_id[12..14].copy_from_slice(&total.to_be_bytes());
+    let mut remaining = total;
+    while remaining > 0 {
+        // B1 rejects singletons. Redistribute the final nine as 7 + 2.
+        let count = if remaining == 9 { 7 } else { remaining.min(8) };
+        batch_id[14..].copy_from_slice(&(pages.len() as u16).to_be_bytes());
+        pages.push(LocalWifiSequencePage {
+            batch_id,
+            count: count as u8,
+        });
+        remaining -= count;
+    }
+    Ok(pages)
+}
+
 fn envelope_length(count: u8) -> Result<usize, DeviceSdkError> {
     if !(2..=8).contains(&count) {
         return Err(invalid());

@@ -4,6 +4,14 @@ import { loadSource } from './loadSource.mjs';
 
 const { downloadAcceptedBatch, downloadLocalWifiBatch } = loadSource('localWifiBatch.ts');
 
+test('reserve cleanup once per AP without extending any recording or the signed batch', () => {
+  const { readUntil } = loadSource('localWifiHandover.ts');
+  assert.equal(readUntil(100000), 70000);
+  assert.equal(readUntil(100000, 400000), 100000);
+  assert.equal(readUntil(100000, 110000), 80000);
+  assert.equal(readUntil(100000, 90000), 60000);
+});
+
 function example() {
   const controller = new AbortController();
   const context = { operationId: 'op', operation: 'TransferRecording', generation: '5',
@@ -322,5 +330,75 @@ for (const fault of ['unknown','foreign','expired','cancelled','lost retry']) {
     assert.equal(f.trace.includes('select:C'),false);
     assert.equal(f.trace.includes('stop'),fault === 'cancelled');
     assert.equal(f.trace.at(-1),'leave');
+  });
+}
+
+for (const mode of [9, 16, 17, 64, 'reordered', 'install failed', 'late join', 'cancel']) {
+  test('one ordered hotspot across signed pages: ' + mode, async t => {
+    const { createGeneratedJsCore } = loadSource('core.ts');
+    const {source, context, trace, saved, controller} = example();
+    source.core = createGeneratedJsCore();
+    t.after(() => source.core.dispose());
+    const count = typeof mode === 'number' ? mode : 17;
+    const plan = source.core.codec('localWifiTransfer', {
+      op:'BatchSequence', bytes:[1,8,0,64], nonce:Array(16).fill(11), total:count,
+    });
+    source.pages = plan.map(p => ({batchId:Buffer.from(p.batch_id).toString('hex'),count:p.count}));
+    source.batchId = source.pages[0].batchId;
+    source.joinBy = 60000;
+    const ids = Array.from({length:count}, (_, i) => String(i+1));
+    source.items = ids.map((id, i) => ({
+      ...source.items[0], id, path:'/recordings/'+id+'/2', recordingId:'rec_'+id,
+      sessionId:'00112233-4455-4677-8899-'+id.padStart(12,'0'), deliveryId:id.padStart(32,'0'),
+      manifestSha256:'4'.repeat(64), authorizationSha256:'5'.repeat(64),
+      envelopeSha256:id.padStart(64,'0'), marked:i===count-1, descriptorSha256:i===count-1?'8'.repeat(64):null,
+    }));
+    const requests=[], installed=[], buffers=[];
+    source.install = async (data, c, page) => {
+      assert.equal(requests.length, plan.length);
+      assert.equal(trace.at(-1),'save:pending');
+      assert.equal(data[15],page.count);
+      buffers.push(data);
+      installed.push(page);
+      if (installed.length===2 && mode==='install failed') throw new Error('rejected');
+      if (installed.length===2 && mode==='cancel') controller.abort();
+    };
+    const join=source.join;
+    source.join=async (c, until)=>{
+      assert.equal(until,45000);
+      assert.deepEqual(installed,source.pages);
+      const lease=await join(c);
+      if (mode==='late join') source.now=()=>45000;
+      return lease;
+    };
+    const run=()=>downloadAcceptedBatch(source,context,async (body,start)=>{
+      assert.ok(!trace.includes('join'));
+      const request=JSON.parse(body);
+      assert.equal(start,requests.reduce((n,p)=>n+p.items.length,0));
+      assert.equal(request.batch_id,source.pages[requests.length].batchId);
+      requests.push(request);
+      const n=request.items.length;
+      if (mode==='reordered' && start>0) request.items.reverse();
+      const wire=Buffer.alloc(261+n*192);
+      wire.write('BOTAWFB1');wire.set([0,16,0,1,0,3,0,n],8);
+      return JSON.stringify({...request,format:'bota-local-wifi-batch-v1',join_by:start===0?1055:1040,
+        expires_at:1445,envelope_base64:wire.toString('base64')});
+    },()=>1000000);
+    if (typeof mode === 'number') {
+      assert.deepEqual(await run(),{completed:ids,pending:[]});
+      assert.deepEqual(requests.flatMap(p=>p.items.map(i=>i.recording_id)),ids.map(id=>'rec_'+id));
+      assert.deepEqual([...saved.keys()],ids);
+      for (const step of ['join','commit','takeover','ble-off','close','leave'])
+        assert.equal(trace.filter(s=>s===step).length,1,step);
+      assert.equal(trace.indexOf('close')>trace.indexOf('saved:'+count),true);
+      assert.equal(trace.includes('stop'),false);
+    } else {
+      await assert.rejects(run());
+      assert.equal(trace.includes('takeover'),false);
+      assert.equal(trace.includes('join'),mode==='late join');
+      if (mode==='reordered') assert.equal(installed.length,0);
+      if (mode==='late join') assert.ok(trace.includes('leave'));
+    }
+    assert.ok(buffers.every(b=>b.every(x=>x===0)));
   });
 }

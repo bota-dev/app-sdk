@@ -108,6 +108,8 @@ export interface EncryptedUploadV2SyncTarget {
 
 export interface EncryptedUploadV2Backend {
   readonly supportsLocalWifiBatch?: boolean;
+  /** This runtime preserves the full ordered selection across signed pages. */
+  readonly supportsLocalWifiSequence?: boolean;
   readonly supportsLocalWifiAbandon?: boolean;
   readonly supportsConfirmationOnly?: boolean;
   /** One cloud-only pass for an authenticated binding. Use wake on network or user events. */
@@ -256,7 +258,7 @@ export function createManagedEncryptedUploadV2Backend(
               { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64,
                 ...(target.confirmationOnly ? { confirmationOnly: true } : {}),
                 ...(target.transport === 'local_wifi' && target.batch?.recordings.length ? {
-                  batch: { ...target.batch, recordings: target.batch.recordings.slice(0,7).map(r => capture(device,r,target).recording) }
+                  batch: { ...target.batch, recordings: target.batch.recordings.map(r => capture(device,r,target).recording) }
                 } : {}),
                 ...(target.onHandoverState ? { onHandoverState: target.onHandoverState } : {}) })
             : await native.prepare(input);
@@ -344,6 +346,7 @@ export function createManagedEncryptedUploadV2Backend(
     ...(native?.listOfflineDeliveries && native.resumeOfflineDelivery ? {
       supportsConfirmationOnly: native.supportsConfirmationOnly === true,
       supportsLocalWifiBatch: typeof native.downloadAcceptedBatch === 'function',
+      supportsLocalWifiSequence: native.supportsLocalWifiSequence === true && typeof native.downloadAcceptedBatch === 'function',
       supportsLocalWifiAbandon: !!native.abandonOfflineDelivery,
       async resumeLocalWifiDeliveries(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
       shouldResume?: (captureKey: string) => Promise<boolean> }) {

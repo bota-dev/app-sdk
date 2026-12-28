@@ -1850,6 +1850,11 @@ Existing profile 2 peers still require BLE. See the
 [integration checklist](docs/parity/local-wifi.md#https-handover-integration-checklist).
 The paired [B1 profile](protocol/local-wifi-transfer-extensions.md#b1-paired-firmware-interface)
 adds independent 0008 discovery and one lease for 2–8 preaccepted recordings.
+For larger selections the [000B extension](protocol/local-wifi-transfer-extensions.md#ordered-pages-on-one-hotspot)
+installs all signed pages before LINK_OPEN. Keep the hotspot READY across pages
+and perform one final CLOSE for the entire ordered selection. Reject an
+incomplete list before opening. A proven expired sibling remains pending.
+Keep other verified EOFs and never skip through an uncertain FINISH.
 See the [radio controls](protocol/local-wifi-transfer-extensions.md#sta-controls-during-transfer-and-switching-links)
 for 0006 and ATT 0x81. A new STA route leaves the phone in charge.
 For [recovery before EOF](protocol/local-wifi-transfer-extensions.md#expired-marked-grant-before-eof)

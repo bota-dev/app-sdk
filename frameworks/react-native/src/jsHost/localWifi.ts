@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer';
 import { downloadMarkerBundle, markerDigest, markerHttpsFiles, markerSnapshotKey } from './markerHttps';
-import type { BatchAdmission, BatchMember } from './localWifiBatch';
+import type { BatchAdmission, BatchMember, BatchPage } from './localWifiBatch';
 import { Handover } from './localWifiHandover';
 import type { BotaJsHostPorts, GattAddress, JsHostContext, JsHostSubscription, JsValue, OpaqueHostHandle, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
@@ -74,6 +74,7 @@ type Plan = Record<string, JsValue>;
 export interface BatchChain {
   count: number;
   members: JsLocalWifiTransfer[];
+  pages?: BatchPage[];
   firstMarked?: number;
   next(index: number, chain: BatchChain, signal: AbortSignal): Promise<void>;
   download(owner: BatchAdmission, context: JsHostContext): Promise<{ completed: string[]; pending: string[] }>;
@@ -123,7 +124,7 @@ export class JsLocalWifiTransfer {
   private reader: JsLocalWifiReader | undefined;
   private lease: JsLocalWifiLease | undefined;
   private material: JsLocalWifiMaterial | undefined;
-  private active: Promise<{ manifest: Uint8Array; evidence: JsValue }> | undefined;
+  private active: Promise<Result | null> | undefined;
   private closePromise: Promise<void> | undefined;
   private context: JsHostContext | undefined;
   private expiry: ReturnType<typeof setTimeout> | undefined;
@@ -149,13 +150,18 @@ export class JsLocalWifiTransfer {
   private handover: Handover | undefined;
   private dispatchStarted = false;
   private envelopeHash?: string;
-  private staged?: { item: BatchMember; plan: Plan; resume: () => Promise<Plan>; result?: Result };
+  private staged?: { item: BatchMember; plan: Plan; resume: () => Promise<Plan>; result?: Result | null };
 
-  private batchAddress(): GattAddress {
-    return this.address('CHAR_LOCAL_WIFI_BATCH');
+  private batchAddress(sequence = false): GattAddress {
+    return this.address(sequence ? 'CHAR_LOCAL_WIFI_SEQUENCE' : 'CHAR_LOCAL_WIFI_BATCH');
   }
   async discoverBatch(context: JsHostContext, chain: BatchChain) {
-    if (!this.negotiated || !this.options.recordingId || chain.count < 2) return;
+    const sequence = chain.count > 8;
+    const unsupported = () => new BotaJsHostError('unsupported_capability', context.operation);
+    if (!this.negotiated || !this.options.recordingId || chain.count < 2) {
+      if (sequence) throw unsupported();
+      return;
+    }
     const endpoint = this.batchAddress();
     let value: Uint8Array;
     try {
@@ -163,16 +169,42 @@ export class JsLocalWifiTransfer {
     } catch (error) {
       const e = error as Partial<GattAddress> & {code?: string};
       if (e.code === 'characteristic_not_found' && e.characteristicUuid === endpoint.characteristicUuid &&
-          e.serviceUuid === endpoint.serviceUuid && e.peripheralId === endpoint.peripheralId) return;
+          e.serviceUuid === endpoint.serviceUuid && e.peripheralId === endpoint.peripheralId) {
+        if (sequence) throw unsupported();
+        return;
+      }
       throw error;
     }
-    try {
-      const count = number(this.rpc('BatchCapability', { bytes: Array.from(value) }));
-      chain.count = Math.min(chain.count, count);
-    } catch { throw new BotaJsHostError('invalid_response', context.operation); }
+    let count: number;
+    try { count = number(this.rpc('BatchCapability', { bytes: Array.from(value) })); }
+    catch { throw new BotaJsHostError('invalid_response', context.operation); }
+    if (sequence) {
+      if (count !== 8 || !this.options.ports.randomBytes) throw unsupported();
+      const address = this.batchAddress(true);
+      let capability: Uint8Array;
+      try {
+        capability = bytes(await this.step(context, () => this.options.gatt(context,
+          () => this.options.ports.ble.read(address, context))));
+      } catch (error) {
+        if ((error as {code?:string})?.code === 'characteristic_not_found') throw unsupported();
+        throw error;
+      }
+      const nonce = await this.options.ports.randomBytes(16);
+      try {
+        const plan = this.rpc('BatchSequence', {bytes:Array.from(capability), nonce:Array.from(nonce), total:chain.count});
+        if (!Array.isArray(plan)) throw unsupported();
+        chain.pages = plan.map(value => {
+          const page = obj(value);
+          return {batchId:Buffer.from(bytes(page.batch_id)).toString('hex'), count:number(page.count)};
+        });
+      } catch { throw unsupported(); }
+    } else chain.count = Math.min(chain.count, count);
     const marked = chain.firstMarked ?? -1;
     if (!this.markersRequired && marked >= 0 && marked < chain.count - 1) {
-      if (!await this.supportsMarkedHandover(context, true)) chain.count = marked + 1;
+      if (!await this.supportsMarkedHandover(context, true)) {
+        if (sequence) throw unsupported();
+        chain.count = marked + 1;
+      }
     }
     if (chain.count >= 2) this.options.chain = chain;
   }
@@ -299,7 +331,7 @@ export class JsLocalWifiTransfer {
     this.negotiated = https;
     this.markerContextDigest = [...digest];
   }
-  run(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null = null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
+  run(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null = null): Promise<Result | null> {
     if (this.active || !this.preflightDone || this.closed) throw new BotaJsHostError('stale_host_owner', context.operation);
     const abort = () => this.cancel();
     context.signal.addEventListener('abort', abort, { once: true });
@@ -363,7 +395,7 @@ export class JsLocalWifiTransfer {
     await this.step(context, () => this.options.ports.persistence.remove(this.key, context));
     if (this.dispatchStarted) await this.step(context, () => this.options.ports.persistence.remove(this.key + '/handover', context));
   }
-  private async transfer(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null): Promise<{ manifest: Uint8Array; evidence: JsValue }> {
+  private async transfer(context: JsHostContext, authorizationSha256: JsValue, manifestLength: string | null): Promise<Result | null> {
     const definition = { manifest_length: manifestLength, request: this.request,
       authorization_sha256: authorizationSha256, ...(this.markersRequired && !this.markerHttps
         ? { markers_required: true, marker_context_digest: this.markerContextDigest } : {}) };
@@ -657,7 +689,7 @@ export class JsLocalWifiTransfer {
       };
       if (this.options.chain) {
         const result = await this.stageBatch(this.options.chain,plan,resume,context);
-        if (deferRetirement) await retire();
+        if (result && deferRetirement) await retire();
         return result;
       }
       await this.download(plan,context,resume);
@@ -682,7 +714,7 @@ export class JsLocalWifiTransfer {
     return { manifest: bytes(result.manifest), evidence: result.evidence! };
   }
   private async installBatch(batchId:string, count:number, envelope:Uint8Array, context:JsHostContext) {
-    const endpoint = this.batchAddress();
+    const endpoint = this.batchAddress(!!this.options.chain?.pages);
     const plan = obj(this.rpc('BatchInstall', {
       batch_id: Array.from(Buffer.from(batchId, 'hex')), count, bytes: Array.from(envelope),
       maximum_write_bytes: this.options.maximumWriteBytes,
@@ -705,7 +737,7 @@ export class JsLocalWifiTransfer {
     }
   }
 
-  private async stageBatch(chain:BatchChain, plan:Plan, resume:()=>Promise<Plan>, context:JsHostContext):Promise<Result> {
+  private async stageBatch(chain:BatchChain, plan:Plan, resume:()=>Promise<Plan>, context:JsHostContext):Promise<Result | null> {
     const pair = this.pair;
     if (!pair || !this.envelopeHash || !this.options.recordingId || !this.delivery)
       throw new BotaJsHostError('unsupported_capability',context.operation);
@@ -730,27 +762,32 @@ export class JsLocalWifiTransfer {
     } else {
       await this.runBatch(chain,context);
     }
-    if (!this.staged.result) throw new BotaJsHostError('local_wifi_interrupted',context.operation);
+    // Only a settled scheduler outcome may leave a sibling without an EOF.
+    // The leader still needs its own evidence to finish the parent transfer.
+    if (this.staged.result === undefined || (this === chain.members[0] && !this.staged.result))
+      throw new BotaJsHostError('local_wifi_interrupted', context.operation);
     return this.staged.result;
   }
 
   private async runBatch(chain: BatchChain, context: JsHostContext) {
     const members = chain.members, first = members[0]!;
     const items = members.map(m => m.staged!.item);
-    const batchId = Buffer.from(await this.options.ports.randomBytes!(16)).toString('hex');
+    const batchId = chain.pages?.[0]?.batchId ?? Buffer.from(await this.options.ports.randomBytes!(16)).toString('hex');
+    const pageIds = chain.pages?.flatMap(page => Array<string>(page.count).fill(page.batchId));
     const now = () => performance.now();
     const joinBy = Math.min(...members.map(m => Math.min(m.controlDeadline,
       m.staged!.item.deadline, now() + (m.options.delivery!.admissionRemainingMs?.() ?? 0))));
     let admission = joinBy;
+    let batchDeadline: number;
     let current = first;
     let lease: JsLocalWifiLease;
     const check = (ctx:JsHostContext) => { for (const m of members) m.check(ctx); };
     const select = async (m: JsLocalWifiTransfer, ctx: JsHostContext) => {
       const pair = m.pair!;
       const handover = m.handover = new Handover(pair.id,pair.grantId,pair.prepared,pair.started,pair.duration,lease,
-        (op,v)=>m.rpc(op,v),async()=>m.options.ports.randomBytes!(16),check);
+        (op,v)=>m.rpc(op,v),async()=>m.options.ports.randomBytes!(16),check,batchDeadline);
       const cutoff = m === first ? admission : m.staged!.item.deadline;
-      if (now() >= cutoff - 30000) throw new BotaJsHostError('timeout',ctx.operation);
+      if (now() >= handover.readDeadline || (m === first && now() >= admission - 30000)) throw new BotaJsHostError('timeout',ctx.operation);
       await handover.takeover(ctx,cutoff,()=>{
         check(ctx);
         if (m !== first) return;
@@ -761,38 +798,47 @@ export class JsLocalWifiTransfer {
           member.controlAttempted = false;
           member.options.delivery!.onDispatch?.();
         }
-      },true);
+      });
       current = m;
     };
     try {
-      await chain.download({
+      const outcome = await chain.download({
         core: this.options.core,
         batchId,items,joinBy,deadline:Math.max(...items.map(i=>i.deadline)),now,checkOwner:check,
-        install:(data,c)=>this.installBatch(batchId,items.length,data,c),
-        join:async c=>{
+        pages:chain.pages,
+        install:(data,c,page)=>this.installBatch(page.batchId,page.count,data,c),
+        join:async (c,until)=>{
+          if (now() >= until - 30000) throw new BotaJsHostError('timeout',c.operation);
           const ready = await this.join(c);
-          admission = Math.min(admission,ready.readyDeadline);
+          admission = Math.min(admission,ready.readyDeadline,until);
           lease = this.lease!;
           this.lease = undefined;
           return lease;
         },
         persist:async (phase,c)=>{
-          for (const m of members) {
+          for (const [index,m] of members.entries()) {
             const pair = m.pair!, key = m.key+'/handover', store = m.options.ports.persistence;
             const snapshot = {namespace:store.namespace,scope:m.options.sink.scope,sinkId:m.options.sink.id,
               sessionId:m.request.transport_session_id!,grantId:pair.grantId,prepared:pair.prepared,
-              phase,prefix:m.staged!.plan.offset!,batchId};
+              phase,prefix:m.staged!.plan.offset!,batchId:pageIds?.[index] ?? batchId};
             await m.step(c,()=>store.save(key,snapshot,c));
             if (canonical(await store.load(key,c)) !== canonical(snapshot))
               throw new BotaJsHostError('checkpoint_commit_mismatch',c.operation);
           }
         },
-        onActive:()=>{
-          if (this.expiry) clearTimeout(this.expiry);
-          for (const m of members) { m.retireControl(); m.options.delivery!.onActive?.(); }
+        onActive: () => {
+          for (const member of members) member.options.delivery!.onActive?.();
         },
         control:{
-          takeover:async (_,c)=>{ await select(first,c); return {batchId,phase:'active'}; },
+          takeover:async (_,c,end)=>{
+            batchDeadline = end;
+            await select(first,c);
+            // Authenticated ACTIVE ends admission. Keep the user prompt behind
+            // network commit and durable readback of every member below.
+            if (this.expiry) clearTimeout(this.expiry);
+            for (const member of members) member.retireControl();
+            return {batchId,phase:'active'};
+          },
           select:async (_,item,c)=>{
             const index = items.findIndex(i=>i.id===item.id);
             if (index > 0) {
@@ -817,11 +863,14 @@ export class JsLocalWifiTransfer {
         },
         receive:async (_,reader,c)=>{
           current.lease = {open:reader.open,close:async()=>{},
-            rejoinHandover:lease.rejoinHandover?.bind(lease)};
+            // Rejoin the same AP for its remaining lifetime. The reader still
+            // enforces this member's earlier signed cutoff.
+            rejoinHandover:lease.rejoinHandover
+              ? (_,ctx)=>lease.rejoinHandover!(Math.floor(batchDeadline-now()),ctx) : undefined};
           const {plan,resume} = current.staged!;
           if (current !== first) current.options.onProgress?.(decimal(plan.offset),decimal(current.request.ciphertext_length));
           try {
-            await current.receiveAuthorized(plan,c,resume,now()+current.handover!.remainingMs-30000);
+            await current.receiveAuthorized(plan,c,resume,current.handover!.readDeadline);
             return bytes(current.rpc('Finish',{id:current.receiverId!}));
           } finally { current.lease = undefined; }
         },
@@ -830,6 +879,11 @@ export class JsLocalWifiTransfer {
           await current.options.stored?.();
         },
       },context);
+      const pending = new Set(outcome.pending);
+      for (const member of members) {
+        const staged = member.staged!;
+        if (pending.has(staged.item.id) && staged.result === undefined) staged.result = null;
+      }
     } finally {
       // Only the scheduler owns STOP/CLOSE and the joined network lease.
       for (const m of members) m.handover = undefined;
@@ -909,7 +963,7 @@ export class JsLocalWifiTransfer {
         pair.duration, this.lease!, (op, value) => this.rpc(op, value),
         async () => this.options.ports.randomBytes!(16), c => this.options.checkOwner(c));
       await persist('pending');
-      const deadline = await handover.takeover(context, admission, () => {
+      await handover.takeover(context, admission, () => {
         this.check(context);
         if (performance.now() >= admission - 30000) throw new BotaJsHostError('timeout', context.operation);
         if ((this.options.delivery?.admissionRemainingMs?.() ?? Infinity) <= 0) {
@@ -924,7 +978,7 @@ export class JsLocalWifiTransfer {
       this.retireControl();
       if (this.expiry) clearTimeout(this.expiry);
       this.expiry = setTimeout(() => this.cancel(), Math.max(0, handover.remainingMs));
-      renewAt = deadline - 30000;
+      renewAt = handover.readDeadline;
       await persist('active');
       this.check(context);
       if (performance.now() >= renewAt) throw new BotaJsHostError('timeout', context.operation);
@@ -940,16 +994,16 @@ export class JsLocalWifiTransfer {
         const delivery = obj(this.delivery);
         const core = this.options.core, checkOwner = (c:JsHostContext) => {
           this.check(c);
-          if (handover.remainingMs <= 30000) throw new BotaJsHostError('timeout',c.operation);
+          if (performance.now() >= handover.readDeadline) throw new BotaJsHostError('timeout',c.operation);
         };
         const snapshotKey = markerSnapshotKey(this.options.journalKey,String(obj(delivery.acceptance).delivery_id));
-        await downloadMarkerBundle({core,lease:this.lease!,checkOwner,
+        await downloadMarkerBundle({core,lease:this.lease!,checkOwner,batchDeadline:handover.batchDeadline,
           remainingMs: () => handover.remainingMs, consumeRetry: () => retries++ < 2,
           admission:{format:'bota-local-wifi-handover-marked-v1',phase:'ACTIVE',durable:true,
             descriptor:this.descriptor!,contextDigest:bytes(this.markerContextDigest),prepare:obj(delivery.config).prepare!},
           verifyActive:async c => {
             const end = await handover.verifyActive(c);
-            renewAt = Math.min(renewAt,end-30000);
+            renewAt = Math.min(renewAt,handover.readDeadline);
             return end;
           },
           ...markerHttpsFiles({core,files:this.options.ports.files!,checkOwner,snapshotKey,
@@ -981,7 +1035,8 @@ export class JsLocalWifiTransfer {
           await this.lease!.rejoinHandover!(this.handover.remainingMs, context);
           this.check(context);
         }
-        renewAt = Math.min(renewAt, await this.handover.verifyActive(context) - 30000);
+        await this.handover.verifyActive(context);
+        renewAt = Math.min(renewAt, this.handover.readDeadline);
         this.check(context);
         plan = await resume();
         if (plan.download === false) return;

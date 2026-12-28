@@ -36,6 +36,11 @@ enum Request {
     BatchCapability {
         bytes: Vec<u8>,
     },
+    BatchSequence {
+        bytes: Vec<u8>,
+        nonce: [u8; 16],
+        total: u16,
+    },
     BatchEnvelope {
         bytes: Vec<u8>,
         count: u8,
@@ -298,14 +303,24 @@ enum Request {
         session_id: u64,
     },
 }
+// A staged member owns one receiver/control pair. Replacement on resume
+// or conversion to a marked handover briefly needs one more slot.
+const MAX_STAGED_HANDLES: usize = MAX_LOCAL_WIFI_SEQUENCE_MEMBERS as usize + 1;
+
 impl LocalWifiCodecs {
+    pub(crate) fn staged_receivers(&self) -> usize {
+        self.receivers.len()
+    }
+
     fn admit(
         &mut self,
         control: LocalWifiControl,
         envelope: Vec<u8>,
         handover: Option<LocalWifiHandover>,
     ) -> Result<Vec<u8>, DeviceSdkError> {
-        if self.controls.len() >= 16 || (handover.is_some() && self.handovers.len() >= 16) {
+        if self.controls.len() >= MAX_STAGED_HANDLES
+            || (handover.is_some() && self.handovers.len() >= MAX_STAGED_HANDLES)
+        {
             return Err(invalid("control handles exhausted"));
         }
         self.next = self
@@ -376,6 +391,11 @@ impl LocalWifiCodecs {
             Request::BatchCapability { bytes } => {
                 output(&decode_local_wifi_batch_capability(&bytes)?)
             }
+            Request::BatchSequence {
+                bytes,
+                nonce,
+                total,
+            } => output(&plan_local_wifi_sequence(&bytes, nonce, total)?),
             Request::BatchEnvelope { bytes, count } => {
                 validate_local_wifi_batch_envelope(&bytes, count)?;
                 output(&true)
@@ -523,7 +543,7 @@ impl LocalWifiCodecs {
                 authorization_sha256,
             } => {
                 v2::validate_request(&request)?;
-                if !request.local_wifi || self.receivers.len() >= 16 {
+                if !request.local_wifi || self.receivers.len() >= MAX_STAGED_HANDLES {
                     return Err(invalid("local WiFi receiver unavailable"));
                 }
                 let prepare = LocalWifiPrepare {

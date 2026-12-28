@@ -29,6 +29,7 @@ export type BotaDeviceAdapter = Partial<Omit<BotaRuntimeSpec, 'getConstants'>>;
 export type BotaNativeOperation = keyof BotaDeviceAdapter;
 export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>> & {
   supportsConfirmationOnly?: true;
+  supportsLocalWifiSequence?: true;
   downloadAcceptedBatch?: JsEncryptedUploadV2Backend['downloadAcceptedBatch'];
   listOfflineDeliveries?(scopeJSON: string, signal: AbortSignal): Promise<string[]>;
   abandonOfflineDelivery?(inputJSON: string): Promise<'stopped'>;

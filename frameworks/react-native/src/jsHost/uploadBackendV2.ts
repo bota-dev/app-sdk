@@ -75,6 +75,7 @@ export interface JsEncryptedUploadV2BackendOptions {
 }
 export type JsEncryptedUploadV2Backend = Pick<BotaUploadBackendAdapter, 'prepare' | 'cancel' | 'complete' | 'prepareWithRecovery' | 'inspectManagedRecovery' | 'listOfflineDeliveries'> & {
   supportsConfirmationOnly: true;
+  supportsLocalWifiSequence: true;
   downloadAcceptedBatch(owner:BatchAdmission, context:JsHostContext):ReturnType<typeof downloadAcceptedBatch>;
   abandonOfflineDelivery(inputJSON: string): Promise<'stopped'>;
   resumeOfflineDelivery(inputJSON: string, wake: boolean): Promise<LocalWifiRecoveryResult>;
@@ -844,7 +845,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   const material = (slot: Slot): JsEncryptedUploadV2Material => ({
     recordingId: slot.entry!.recordingId,
     ...(slot.recovery?.batch && slot.preaccept && slot.batchLimit && slot.batchLimit>=2 && !slot.parent ? { batch: {
-      count: Math.min(slot.batchLimit-1,slot.recovery.batch.recordings.length),
+      count: slot.recovery.batch.recordings.length >= 8 ? slot.recovery.batch.recordings.length
+        : Math.min(slot.batchLimit-1,slot.recovery.batch.recordings.length),
       firstMarked: slot.recovery.batch.recordings.findIndex(item => item.markersRequired === true),
       download: (owner: BatchAdmission, context: JsHostContext) => backend.downloadAcceptedBatch(owner, context),
       async prepare(index: number) {
@@ -1251,6 +1253,14 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         slot.lease = new RelayLease(slot.session!, Number(slot.input.recording.ciphertextLength),
           body => retry(slot, () => http(slot, sessionPath(slot) + '/lease', JSON.stringify(body))), now, JSON.parse(response).lease_phase === 'cloud');
       }
+      // A sequence is indivisible. Reject a known capacity mismatch before
+      // staging sibling grants, even if a legacy backend can serve page one.
+      const total = (slot.recovery?.batch?.recordings.length ?? 0) + 1;
+      if (total > 8 && !slot.historyOnly && slot.uploadCiphertext) {
+        const limit = JSON.parse(response).batch_sequence_max_items;
+        if (!slot.preaccept || slot.batchLimit !== 8 || !Number.isSafeInteger(limit) || limit < total)
+          throw failure('unsupported_capability');
+      }
       if (!slot.parent) slot.registration = options.registerMaterial(slot.input.operationId, material(slot));
       check(slot);
       slot.preparing = false;
@@ -1451,6 +1461,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   };
   const backend: JsEncryptedUploadV2Backend = {
     supportsConfirmationOnly: true,
+    supportsLocalWifiSequence: true,
     ...(options.checkScope ? {
       async listOfflineDeliveries(scopeJSON: string, signal: AbortSignal) {
         await indexWork;
@@ -1477,13 +1488,18 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           slot.entry.ownerRevision!==leader.revision || !slot.lease || slot.lease.remaining()<=0 ||
           slot.session?.channel!=='local_wifi') throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
       check(slot,context);
-      return downloadAcceptedBatch(owner,context,async request=>{
+      return downloadAcceptedBatch(owner,context,async (request,start)=>{
+        // Each B1 request belongs to its own page leader's session and writer.
+        const page = start === 0 ? slot : slot.children?.[start-1];
         const verified = JSON.parse(request).items[0];
-        if (verified.recording_id!==slot.entry?.recordingId || verified.session_id!==slot.entry?.sessionId ||
-            verified.owner_revision!==slot.entry?.ownerRevision) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-        const reply=await retry(slot,()=>http(slot,sessionPath(slot)+'/delivery/batch-grant',request,{ handoverRequest: 'grant' }));
-        check(slot,context);
-        if (!slot.lease || slot.lease.remaining()<=0) throw failure('BOTA_UPLOAD_EXPIRED');
+        if (!page?.entry || page.handover || page.session?.channel!=='local_wifi' || !requestsLease(page) ||
+            verified.recording_id!==page.entry.recordingId || verified.session_id!==page.entry.sessionId ||
+            verified.owner_revision!==page.entry.ownerRevision) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+        check(page,context);
+        if (!page.lease || page.lease.remaining()<=0) throw failure('BOTA_UPLOAD_EXPIRED');
+        const reply=await retry(page,()=>http(page,sessionPath(page)+'/delivery/batch-grant',request,{ handoverRequest: 'grant' }));
+        check(page,context);
+        if (page.lease.remaining()<=0) throw failure('BOTA_UPLOAD_EXPIRED');
         return reply;
       },now);
     },

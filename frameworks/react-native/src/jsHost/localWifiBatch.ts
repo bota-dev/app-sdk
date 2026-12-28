@@ -38,7 +38,7 @@ type BatchResult<T> = Promise<T | PendingReply<T>>;
 
 
 interface BatchControl {
-  takeover(channel: ControlChannel, context: JsHostContext): BatchResult<{ batchId: string; phase: 'active' }>;
+  takeover(channel: ControlChannel, context: JsHostContext, batchDeadline: number): BatchResult<{ batchId: string; phase: 'active' }>;
   select(channel: ControlChannel, item: BatchRecording, context: JsHostContext):
     BatchResult<ItemReply & { phase: 'selected' | 'expired' | 'revoked' }>;
   finish(channel: ControlChannel, item: BatchRecording, finish: Uint8Array, context: JsHostContext):
@@ -73,24 +73,35 @@ export interface BatchMember extends BatchRecording {
   readonly descriptorSha256:string|null;
 }
 
-export interface BatchAdmission extends Omit<BatchOwner,'items'> {
+export interface BatchPage {
+  readonly batchId: string;
+  readonly count: number;
+}
+
+export interface BatchAdmission extends Omit<BatchOwner,'items'|'join'> {
+  /** Present only after 000B admission. Each page is a normal signed B1. */
+  readonly pages?: readonly BatchPage[];
+  join(context:JsHostContext, joinDeadline:number):Promise<JsLocalWifiLease>;
   readonly core: Pick<RawJsCoreFactory, 'codec'>;
   readonly items: readonly BatchMember[];
   /** Earliest member control/cloud cutoff on the same monotonic clock as now(). */
   readonly joinBy: number;
   /** The device must authenticate the opaque envelope and match every installed
    * grant. Only an authenticated acknowledgement may resolve this operation. */
-  install(envelope:Uint8Array, context:JsHostContext):Promise<void>;
+  install(envelope:Uint8Array, context:JsHostContext, page:BatchPage):Promise<void>;
 }
 
 const hex = (value:string, size:number) => typeof value==='string' && value.length===size &&
   /^[0-9a-f]+$/.test(value) && !/^0+$/.test(value);
 
 export async function downloadAcceptedBatch(owner:BatchAdmission, context:JsHostContext,
-  grant:(request:string)=>Promise<string>, utcMs:()=>number) {
+  grant:(request:string, firstIndex:number)=>Promise<string>, utcMs:()=>number) {
   const {batchId,joinBy,deadline}=owner;
   const members=owner.items.map(i=>Object.freeze({...i}));
-  if (!hex(batchId,32) || members.length<2 || members.length>8 || !Number.isFinite(joinBy) ||
+  const pages=(owner.pages ?? [{batchId,count:members.length}]).map(p=>Object.freeze({...p}));
+  if (pages[0]?.batchId!==batchId || new Set(pages.map(p=>p.batchId)).size!==pages.length ||
+      pages.some(p=>!hex(p.batchId,32) || !Number.isInteger(p.count) || p.count<2 || p.count>8) ||
+      pages.reduce((n,p)=>n+p.count,0)!==members.length || !Number.isFinite(joinBy) ||
       !Number.isFinite(deadline) || joinBy>deadline ||
       [new Set(members.map(i=>i.recordingId)),new Set(members.map(i=>i.sessionId)),
        new Set(members.map(i=>i.deliveryId)),new Set(members.map(i=>i.path)),new Set(members.map(i=>i.id))]
@@ -110,36 +121,53 @@ export async function downloadAcceptedBatch(owner:BatchAdmission, context:JsHost
     owner.checkOwner(context);
     if (!(owner.now()<until)) throw failure('timeout');
   };
-  check(joinBy);
-  const requestAt=owner.now(), wall=utcMs();
-  const reply=JSON.parse(await grant(JSON.stringify({batch_id:batchId,items})));
-  if (reply?.format!=='bota-local-wifi-batch-v1' || reply.batch_id!==batchId || !Array.isArray(reply.items) ||
-      reply.items.length!==items.length || !Number.isSafeInteger(reply.join_by) ||
-      !Number.isSafeInteger(reply.expires_at) || reply.expires_at<reply.join_by ||
-      typeof reply.envelope_base64!=='string' || reply.envelope_base64.length>2396 ||
-      items.some((item,n)=>!reply.items[n] || Object.keys(reply.items[n]).length!==Object.keys(item).length ||
-        Object.entries(item).some(([key,value])=>reply.items[n][key]!==value))) throw mismatch();
-  const envelope=Buffer.from(reply.envelope_base64,'base64');
-  const joinDeadline=Math.min(joinBy,requestAt+60000,requestAt+(reply.join_by*1000-wall));
-  const end=Math.min(deadline,requestAt+(reply.expires_at*1000-wall));
+  let joinDeadline=joinBy, end=0, start=0;
+  const grants: {page:BatchPage; envelope:Buffer}[]=[];
   try {
-    if (envelope.toString('base64') !== reply.envelope_base64 || !Number.isFinite(end)) throw mismatch();
-    try {
-      if (owner.core.codec('localWifiTransfer', {
-        op: 'BatchEnvelope', bytes: Array.from(envelope), count: items.length,
-      }) !== true) throw mismatch();
-    } catch { throw mismatch(); }
+    // Validate the entire selection before dispatching any installation or LINK_OPEN.
+    for (const page of pages) {
+      check(joinDeadline);
+      const requestAt=owner.now(), wall=utcMs();
+      const slice=items.slice(start,start+page.count);
+      const reply=JSON.parse(await grant(JSON.stringify({batch_id:page.batchId,items:slice,
+        ...(pages.length>1?{sequence:true}:{})}),start));
+      if (reply?.format!=='bota-local-wifi-batch-v1' || reply.batch_id!==page.batchId || !Array.isArray(reply.items) ||
+          reply.items.length!==page.count || !Number.isSafeInteger(reply.join_by) ||
+          !Number.isSafeInteger(reply.expires_at) || reply.expires_at<reply.join_by ||
+          typeof reply.envelope_base64!=='string' || reply.envelope_base64.length>2396 ||
+          slice.some((item,n)=>!reply.items[n] || Object.keys(reply.items[n]).length!==Object.keys(item).length ||
+            Object.entries(item).some(([key,value])=>reply.items[n][key]!==value))) throw mismatch();
+      const envelope=Buffer.from(reply.envelope_base64,'base64');
+      grants.push({page,envelope});
+      joinDeadline=Math.min(joinDeadline,requestAt+60000,requestAt+(reply.join_by*1000-wall));
+      // expires_at is the latest member expiry in this page, never a renewal.
+      const pageEnd=requestAt+(reply.expires_at*1000-wall);
+      if (envelope.toString('base64')!==reply.envelope_base64 || !Number.isFinite(pageEnd)) throw mismatch();
+      try {
+        if (owner.core.codec('localWifiTransfer', {
+          op:'BatchEnvelope', bytes:Array.from(envelope), count:page.count,
+        })!==true) throw mismatch();
+      } catch { throw mismatch(); }
+      end=Math.max(end,pageEnd);
+      for (let i=0;i<page.count;i++) {
+        const item=members[start+i]!;
+        const until=Math.min(pageEnd,item.deadline);
+        members[start+i]=Object.freeze({...item,deadline:until});
+      }
+      start+=page.count;
+    }
     check(joinDeadline);
     // A final ATT response can be lost after the device pins the list.
-    // Retain the exact grant IDs before dispatch, including on install failure.
     await owner.persist('pending',context);
+    for (const {page,envelope} of grants) {
+      check(joinDeadline);
+      await owner.install(envelope,context,page);
+    }
     check(joinDeadline);
-    await owner.install(envelope,context);
-    check(joinDeadline);
-  } finally { envelope.fill(0); }
-  return downloadLocalWifiBatch({batchId,deadline:end,items:members,control:owner.control,
+  } finally { for (const {envelope} of grants) envelope.fill(0); }
+  return downloadLocalWifiBatch({batchId,deadline:Math.min(deadline,end),items:members,control:owner.control,
     now:()=>owner.now(),checkOwner:c=>owner.checkOwner(c),onActive:()=>owner.onActive(),
-    join:c=>{check(joinDeadline);return owner.join(c);},
+    join:c=>{check(joinDeadline);return owner.join(c,joinDeadline);},
     persist:async (phase,c)=>{if (phase==='pending') check(joinDeadline);else await owner.persist(phase,c);},
     receive:(item,reader,c)=>owner.receive(item,reader,c),saveEof:(item,eof,c)=>owner.saveEof(item,eof,c),
   },context);
@@ -279,7 +307,7 @@ export async function downloadLocalWifiBatch(owner: BatchOwner, context: JsHostC
     if (!lease.commitHandover) throw failure('unsupported_capability');
     await owner.persist('pending', context);
     check();
-    const takeover = await resolve(control.takeover(lease, context));
+    const takeover = await resolve(control.takeover(lease, context, deadline));
     if (takeover.batchId !== batchId || takeover.phase !== 'active') throw mismatch();
     uncertain = false;
     active = true;

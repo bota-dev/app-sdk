@@ -1860,3 +1860,54 @@ test('confirmation-only admission checks the scoped publication without a create
     assert.ok(f.calls.every(c=>c.url.endsWith(SESSION) && c.request.method==='GET'));
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+
+for (const capacity of [undefined,8,64]) test('000B respects device quota and signs each page under its own leader: '+capacity,async()=>{
+  const recordings=Array.from({length:8},(_,i)=>({...input().recording,uuid:'02020202-1234-1234-1234-'+String(i+1).padStart(12,'0')}));
+  const sessions=[SESSION,...recordings.map((_,i)=>'22112233-4455-6677-8899-'+String(i+1).padStart(12,'0'))];
+  const signed=[];
+  const f=fixture((url,request)=>{
+    if (url.endsWith('/delivery/batch-grant')) {
+      const body=JSON.parse(request.body), n=body.items.length;
+      const leader=body.items[0];
+      assert.equal(body.sequence,true);
+      assert.ok(url.endsWith('/'+leader.recording_id+'/encrypted-upload-v2/sessions/'+leader.session_id+'/delivery/batch-grant'));
+      assert.equal(request.headers['X-Bota-Wifi-Handover'],'2');
+      signed.push([leader.session_id,n]);
+      const wire=Buffer.alloc(261+n*192);
+      wire.write('BOTAWFB1');wire.set([0,16,0,1,0,3,0,n],8);
+      return response(url,200,{...body,format:'bota-local-wifi-batch-v1',join_by:1704067260,expires_at:1704067300,
+        envelope_base64:wire.toString('base64')});
+    }
+    assert.ok(url.endsWith(preparePath));
+    const index=recordings.findIndex(r=>r.uuid===JSON.parse(request.body).recording_uuid)+1;
+    return response(url,200,prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true,
+      batch_max_items:8,batch_sequence_max_items:capacity,recording_id:'rec_'+(index+1),session_id:sessions[index],
+      owner_revision:index+2}));
+  },{relayLease:true,localWifiHandover:true,checkScope(){}});
+  f.options.fetch.supportsFileRange=true;
+  f.options.files.open=async()=>assert.fail();
+  try {
+    f.nonceState.value='07'.repeat(16);
+    const prepare=()=>f.backend.prepareWithRecovery(requestFor('head','local_wifi'),undefined,undefined,{
+      batch:{recordings,onState:async()=>{},onAccepted:async()=>{},onStored:async()=>{}}});
+    if (capacity!==64) {
+      await assert.rejects(prepare(),{code:'unsupported_capability'});
+      assert.equal(f.materials.size,0);
+      return;
+    }
+    await prepare();
+    const batch=f.materials.get('head').batch;
+    assert.equal(batch.count,8);
+    for (let i=0;i<batch.count;i++) await batch.prepare(i);
+    const items=sessions.map((sessionId,i)=>({sessionId,id:String(i),path:'/recordings/'+i+'/2',recordingId:'rec_'+(i+1),
+      revision:i+2,deliveryId:String(i+1).repeat(32),authorizationSha256:'1'.repeat(64),manifestSha256:'2'.repeat(64),
+      envelopeSha256:'3'.repeat(64),descriptorSha256:null,marked:false,deadline:5000,etag:'"'+('3'.repeat(64))+'"'}));
+    const pages=[7,2].map((count,i)=>({batchId:'f'.repeat(24)+'0009000'+i,count}));
+    const owner={core:f.core,batchId:pages[0].batchId,pages,items,joinBy:3000,deadline:5000,checkOwner(){},now:()=>1,
+      async persist(){},async install(){},async join(){throw new Error('ready to join');}};
+    await assert.rejects(f.backend.downloadAcceptedBatch(owner,f.context('head')),/ready to join/);
+    assert.deepEqual(signed,[[sessions[0],7],[sessions[7],2]]);
+    await f.backend.cancel('head');
+    assert.equal(f.materials.size,0);
+  } finally {await f.backend.dispose();f.core.dispose();}
+});

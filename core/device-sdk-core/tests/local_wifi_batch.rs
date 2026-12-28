@@ -34,3 +34,35 @@ fn batch_admission_and_fragment_boundaries_match_the_pinned_list() {
     assert_eq!(&plan.acknowledgement[2..18], &[4; 16]);
     assert_eq!(&plan.acknowledgement[18..], &Sha256::digest(&grant)[..]);
 }
+
+#[test]
+fn a_single_hotspot_has_ordered_signed_pages_without_a_singleton_tail() {
+    let plan = |count| plan_local_wifi_sequence(&[1, 8, 2, 0], [7; 16], count).unwrap();
+    for (count, sizes) in [(9, vec![7, 2]), (16, vec![8, 8]), (17, vec![8, 7, 2])] {
+        let pages = plan(count);
+        assert_eq!(pages.iter().map(|p| p.count).collect::<Vec<_>>(), sizes);
+        for (index, page) in pages.iter().enumerate() {
+            assert_eq!(&page.batch_id[..12], &[7; 12]);
+            assert_eq!(&page.batch_id[12..14], &count.to_be_bytes());
+            assert_eq!(&page.batch_id[14..], &(index as u16).to_be_bytes());
+        }
+    }
+    for count in 9..=512 {
+        let pages = plan(count);
+        assert!(pages.iter().all(|p| (2..=8).contains(&p.count)));
+        assert_eq!(pages.iter().map(|p| u16::from(p.count)).sum::<u16>(), count);
+    }
+    for bytes in [
+        &[1, 8, 0, 9][..],
+        &[1, 8, 2, 1],
+        &[2, 8, 2, 0],
+        &[1, 7, 0, 64],
+        &[1, 8, 0],
+    ] {
+        assert!(plan_local_wifi_sequence(bytes, [7; 16], 10).is_err());
+    }
+    for count in [0, 8, 513] {
+        assert!(plan_local_wifi_sequence(&[1, 8, 2, 0], [7; 16], count).is_err());
+    }
+    assert!(plan_local_wifi_sequence(&[1, 8, 0, 64], [0; 16], 9).is_err());
+}

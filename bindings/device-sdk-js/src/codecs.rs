@@ -1144,7 +1144,7 @@ impl CodecState {
                 if self.hashers.contains_key(&id) {
                     return Err(invalid("hasher ID already exists"));
                 }
-                if self.hashers.len() >= MAX_DECODERS {
+                if self.hashers.len() >= MAX_DECODERS + self.local_wifi.staged_receivers() {
                     return Err(invalid("too many integrity hashers"));
                 }
                 self.hashers.insert(id, dto::WebIntegrityHasher::new());
@@ -1407,6 +1407,7 @@ fn metadata() -> Value {
         CHAR_LOCAL_WIFI_HANDOVER,
         CHAR_LOCAL_WIFI_RADIO_STATUS,
         CHAR_LOCAL_WIFI_BATCH,
+        CHAR_LOCAL_WIFI_SEQUENCE,
         CHAR_LOCAL_WIFI_PREFIX,
         CHAR_LOCAL_WIFI_RETURN,
         CHAR_LOCAL_WIFI_MARKER_HTTPS,

@@ -1105,7 +1105,7 @@ export class JsEncryptedUploadV2Host {
               child.startContext = owner;
               await child.withGrant(() => child.prepareSession(owner, group, entry));
               const result = await child.localWifi!.run(owner,child.authorizationSha256!,child.extendedManifestLength);
-              result.manifest.fill(0);
+              result?.manifest.fill(0);
             } finally { await child.close(); }
           },
         });
@@ -1150,6 +1150,7 @@ export class JsEncryptedUploadV2Host {
       await context.emit(event('TransferStarted'));
       this.pumpPromise = this.localWifi.run(context, this.authorizationSha256!, this.extendedManifestLength).then(async result => {
         this.requireOwner(context);
+        if (!result) throw new BotaJsHostError('local_wifi_interrupted', context.operation);
         this.manifest = result.manifest; this.evidence = result.evidence;
         await context.emit(event('TransferCompleted', result.evidence));
       }).catch(async error => {

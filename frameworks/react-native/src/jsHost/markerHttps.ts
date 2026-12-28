@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer';
+import { readUntil } from './localWifiHandover';
 import type { JsFilePort, JsHostContext, JsValue, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
 import type { JsLocalWifiLease, JsLocalWifiReader } from './localWifi';
@@ -30,6 +31,7 @@ export function markerSnapshotKey(journalKey:string, deliveryId:string) {
 interface MarkerDownload {
   core: Pick<RawJsCoreFactory, 'codec'>;
   lease: Pick<JsLocalWifiLease, 'open' | 'rejoinHandover'>;
+  readonly batchDeadline?: number;
   remainingMs?(): number;
   consumeRetry?(): boolean;
   admission: {
@@ -61,10 +63,11 @@ export async function downloadMarkerBundle(options: MarkerDownload, context: JsH
   ]);
   const expected = identity();
   let deadline = Infinity;
+  const cutoff = () => readUntil(deadline, options.batchDeadline);
   const check = () => {
     if (context.signal.aborted) throw new BotaJsHostError('cancelled', context.operation);
     options.checkOwner(context);
-    if (deadline - performance.now() <= 30000) throw new BotaJsHostError('timeout', context.operation);
+    if (performance.now() >= cutoff()) throw new BotaJsHostError('timeout', context.operation);
     if (admission !== options.admission || core !== options.core || lease !== options.lease ||
         admission.phase !== 'ACTIVE' || !admission.durable || identity() !== expected) {
       throw new BotaJsHostError('identity_mismatch', context.operation);
@@ -73,7 +76,7 @@ export async function downloadMarkerBundle(options: MarkerDownload, context: JsH
   for (let attempts = 0; ; attempts++) {
     check();
     try {
-      await readMarkerBundle(options, context, () => deadline);
+      await readMarkerBundle(options, context, cutoff);
       check();
       return;
     }
@@ -82,8 +85,9 @@ export async function downloadMarkerBundle(options: MarkerDownload, context: JsH
       if (!(error instanceof InterruptedRead)) throw error;
       if (attempts >= 2 || !options.verifyActive || options.consumeRetry?.() === false) throw error.cause;
       if ((error.cause as { code?: string })?.code === 'local_wifi_lease_lost') {
-        const budget = Math.min(options.remainingMs?.() ?? 0, deadline - performance.now());
-        if (!lease.rejoinHandover || !Number.isFinite(budget) || budget <= 30000) throw error.cause;
+        const now = performance.now();
+        const budget = Math.min(options.remainingMs?.() ?? 0, deadline - now);
+        if (!lease.rejoinHandover || !Number.isFinite(budget) || now >= readUntil(now + budget, options.batchDeadline)) throw error.cause;
         await lease.rejoinHandover(budget, context);
         check();
       }
@@ -113,7 +117,7 @@ async function readMarkerBundle(options: MarkerDownload, context: JsHostContext,
   const fail = () => new BotaJsHostError('invalid_response', context.operation);
   const check = () => {
     if (context.signal.aborted) throw new BotaJsHostError('cancelled', context.operation);
-    if (deadline() - performance.now() <= 30000) throw new BotaJsHostError('timeout', context.operation);
+    if (performance.now() >= deadline()) throw new BotaJsHostError('timeout', context.operation);
     if (admission.format !== 'bota-local-wifi-handover-marked-v1' ||
         admission.phase !== 'ACTIVE' || admission.durable !== true) {
       throw new BotaJsHostError('identity_mismatch', context.operation);

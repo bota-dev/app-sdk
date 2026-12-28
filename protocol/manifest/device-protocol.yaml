@@ -123,6 +123,7 @@ services:
       - { name: CHAR_LOCAL_WIFI_BATCH, uuid: B07A000B-0008-1000-8000-00805F9B34FB }
       - { name: CHAR_LOCAL_WIFI_PREFIX, uuid: B07A000B-0009-1000-8000-00805F9B34FB }
       - { name: CHAR_LOCAL_WIFI_RETURN, uuid: B07A000B-000A-1000-8000-00805F9B34FB }
+      - { name: CHAR_LOCAL_WIFI_SEQUENCE, uuid: B07A000B-000B-1000-8000-00805F9B34FB }
 
   # Retired country-v1 allocation. Kept reserved; public installers reject it.
   - name: SERVICE_BOTA_REGULATORY

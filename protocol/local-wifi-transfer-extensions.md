@@ -11,7 +11,7 @@ Qualification of one feature does not imply support for any other feature.
 | [STA controls](#sta-controls-during-transfer-and-switching-links) | 0006 and ATT 0x81. | P1-03, P1-05 through P1-07, P2-02 and P2-04 through P2-06. |
 | [Marked transfer](local-wifi-handover-v1.md#marker-https-trial) | Paired builds use 0007, 0x32, 0xB2 and BOTAWFM1. Automatic on compatible peers with a dedicated grant. | P2-01, including BLE off before the index GET. |
 | [Link change](#expired-marked-grant-before-eof) | Use scoped OFF, 0009 where supported and whole-file fallback. | P1-02 and P1-07. |
-| [Multiple recordings](#multiple-recordings-on-one-ap) | B1 discovery, installation and per-member authenticated selection. | P2-03, including one join and one release for three recordings. |
+| [Multiple recordings](#multiple-recordings-on-one-ap) | B1 pages, 000B discovery and ordered selection across one hotspot. | P2-03, including one join and one release for three recordings. |
 
 Use the existing [joint acceptance matrix](https://app.notion.com/p/402fb1290ea081b4ac0bc76a5797ab8e)
 in §18.12. Record implementation and device evidence separately.
@@ -175,21 +175,20 @@ operation never changes a device upload. Pause is never /delivery/abandon.
 
 ## Multiple recordings on one AP
 
-**PROTO-001 §7.7 design proposal**
+**PROTO-001 §7.7 · paired integration profile**
 
-**Current limit.** Ordinary 0.6 and marked M1–M5 each close the AP after one recording. Marker
+**Without a signed list.** Ordinary 0.6 and marked M1–M5 close the AP after one recording. Marker
 documents and audio belong to one recording. Multiple serial GETs and a phone queue cannot extend
 the authorization to a second recording.
 
 **Paired profile B1.** Only the independently discovered capability below enables this
-profile. Keep serial single-recording behavior on older hardware. Hardware acceptance is pending.
+profile. Keep the existing single-recording and B1 modes for selections of up to eight. Hardware acceptance is pending.
 
 **Batch target.** For a compatible multi-selection automatically negotiate one batch before joining
 the hotspot. No user toggle. On router A with trusted BLE, authorize and preaccept each eligible
 immutable recording, then sign a bounded ordered list. Bind the device, binding generation, batch
 owner, batch ID, nonce time, expiry, and each entry's recording and upload IDs, generation, owner
-revision, manifest, optional marker commitment, length and deadline. Exclude entries without
-authority or capacity. Keep them waiting. The first item's grant never authorizes the others.
+revision, manifest, optional marker commitment, length and deadline. A selection requiring multiple pages must be admitted in full before any hotspot opens. The first item's grant never authorizes the others.
 
 **One lease and one reader.** Open the AP and commit once for the full list. Only after verified
 durable batch ACTIVE may BLE be switched off. Authenticate selection by batch ID, entry identity,
@@ -217,8 +216,10 @@ for remaining items after an unresolved selection. No single-file grant or
 ### Paired batch admission for §7.7
 
 Use Dashboard authorization for admission and B1 below for installation.
-The Dashboard returns `batch_max_items` with its relay capabilities. Use the smallest of
-that value, the 0008 capacity and eight. A missing or sub-two limit keeps the serial queue.
+The Dashboard returns `batch_max_items` per signed page. For a selection of up to eight
+use the smallest of that value, the 0008 capacity and eight. A missing or sub-two
+limit keeps the existing serial queue for small selections. For a larger selection
+require the [ordered sequence](#ordered-pages-on-one-hotspot) before opening the AP.
 After independent handover issuance and durable acceptance of each recording, POST
 `delivery/batch-grant` under the first upload session. Send a fresh nonzero 16-byte
 `batch_id` as lowercase hex and an ordered `items` array of 2–8 entries. Each contains
@@ -243,8 +244,11 @@ deadline u64, exclusive batch deadline u64 and 16 bytes of owner commitment. App
 owner revision u32, ciphertext length u64, original I u64, original E u64, handover envelope
 hash, audio authorization hash, manifest hash and descriptor hash (zero for ordinary).
 UUIDs use RFC byte order. Verify every individual envelope and its N2 clock independently.
-Start before the earliest control, cloud or 60-second admission cutoff. Stop by the last
-item's E and keep each earlier item cutoff. A signed list alone never commits a takeover.
+Start before the earliest control, cloud or 60-second admission cutoff. The shared AP
+expires at the latest signed member expiry, even if that member was transferred first.
+Reserve 30 seconds once at the end of the shared AP lifetime. Each member still needs
+its own valid grant through FINISH. STATUS can shorten that time. Never extend a grant
+or skip an eligible member merely because its remaining time is under 30 seconds. A signed list alone never commits a takeover.
 For an identical retry return the same envelope and absolute deadlines without extending them.
 Do not install or persist individual secrets with the admission list.
 
@@ -282,11 +286,82 @@ window. FINISH keeps link READY. STOP on the active item or CLOSE on the last fi
 item drains the entire list. Reply CLOSING, then persist OFF for all installed grants.
 An uncertain mutation blocks further selection. Keep each durable prefix and EOF.
 
+### Ordered pages on one hotspot
+
+For more than eight eligible recordings, freeze the full selection before LINK_OPEN.
+Check the SDK's read-only `supportsLocalWifiSequence` capability as well as the
+peer and service limits. An earlier runtime with only `supportsLocalWifiBatch`
+can truncate the request to a single page. Do not submit the selection to it.
+If the leader is paused, a member is blocked or admission is partial, preserve
+the original journals and stop this attempt. Do not retry the tail as another group.
+Order by recording start time, oldest first. Preserve catalog order for ties.
+On a switch from BLE finish the current recording first and order the unstarted tail.
+Marker status and file size do not affect order. The page boundary has no effect on
+the radio, the reader, or cloud publication.
+
+1. Require a trusted link with `0005 = 02`, eight entries on 0008 and in
+   `batch_max_items`, plus the matching Marker capabilities for mixed selections.
+   Read **B07A000B-000B-1000-8000-00805F9B34FB** on LOCAL_WIFI before staging
+   siblings. Its four bytes are `01 08` and the maximum **total recordings** as
+   u16 BE (9–512). Advertise only what the device can stage and retain.
+   The total must also fit Dashboard `batch_sequence_max_items` (the existing
+   per-device pending limit, default 64). Live admission can still deny a grant.
+   On absence, invalid data or insufficient capacity, leave the selection pending.
+   Do not open a partial hotspot or retry as separate hotspot sessions.
+2. Prepare and preaccept every member while both Internet and trusted BLE are
+   available. Split the list into pages of eight. If nine remain, use seven and
+   two. For example, 17 gives 8 + 7 + 2. For each page POST the existing
+   `delivery/batch-grant` at **that page's first session**, with `sequence: true`.
+   Use the same fresh nonzero 12-byte nonce across the run. Each signed 16-byte
+   batch ID contains the nonce, total recordings u16 BE and zero-based page
+   number u16 BE. Retry only the same request. For sequence pages the signed
+   16-byte owner commitment is common to this account and run. Check equality
+   across pages. The ordinary B1 request and response layout is unchanged.
+3. Verify all responses before installing any page. Write each B1 envelope to
+   **000B** using the same ATT framing and 50-byte readback as 0008. Verify the
+   page-specific ID, count and envelope digest on each readback. A page ACK
+   stages only that page. Firmware must authenticate every signature, require
+   one device, binding, environment, owner, nonce and total, consecutive page
+   numbers starting at zero, canonical page sizes and unique recordings, grants
+   and sessions. Refuse mixed modes, substitutions, gaps and duplicate entries.
+   Only a complete ordered set can commit. Clear incomplete staging on expiry
+   or pre-commit disconnect. An uncertain reply never authorizes a partial open.
+4. Use the earliest individual control, lease and page join cutoff for initial
+   admission. Keep the original 60-second page join windows. The SDK needs more than
+   30 seconds left on the earliest cutoff before joining and starting takeover. Open once under the
+   last prepared BLE control and commit with the first recording. Mark the whole
+   sequence ACTIVE before releasing BLE. The shared AP lifetime is bounded by
+   the latest signed member expiry. Each member still has its own hard deadline.
+   Never reset timers or fetch further grants between pages. Retain READY after
+   each FINISH, including the last item of a nonfinal page. Save and verify that
+   item's EOF before advancing. STOP drains the whole selection. CLOSE once at
+   the end. On interruption retain each verified EOF and pending original.
+   A retry after OFF needs fresh admission. Only cloud publication counts as upload.
+
+If a sibling expires, retain its source and pending registration. Only a proven
+expiry permits a gap. A missing FINISH, unverified response or unknown outcome
+blocks selection. Preserve all other verified EOFs and return the leader's
+own evidence when available. After skipping an expired tail, CLOSE with the
+last finished grant. Report incomplete recordings separately and query each
+original cloud delivery. Never infer publication from the list or the local EOF.
+
+**Acceptance.** With no cellular data and BLE off after ACTIVE, transfer 9, 16 and
+17 recordings, including a marked recording across a page boundary. Require one
+LINK_OPEN, one network join, ordered GET and FINISH per recording, one CLOSE and
+one OFF. Test a missing page, insufficient capacity, replay with another owner,
+lost acknowledgement, expiry before commit and STOP at the boundary. Check that
+no later GET starts after STOP and no unconfirmed recording is removed.
+
 ## Expired marked grant before EOF
 
 The same procedure covers ordinary recordings. Retain the original sealed audio, manifest
 and marker documents across expiry and reboot. A phone cache, FINISH, a 128-byte EOF,
 all bytes received or a successful part upload cannot establish publication.
+
+A full byte count precedes the final GET close, FINISH, the authenticated reply and
+durable storage of the 128-byte EOF. For diagnosis correlate the last completed GET,
+receipt of FINISH, durable FINISHED, reply length, phone validation and journal readback.
+A missing phone record alone cannot establish whether firmware replied.
 
 1. Query the original cloud session and delivery. Published means upload success. Use
    the matching signed receipts to confirm on the device. Keep the source until durable
@@ -294,8 +369,10 @@ all bytes received or a successful part upload cannot establish publication.
 2. With a complete original EOF, validate it and the full ciphertext. Retry the original
    submission against the server offset. If staging was evicted, send the entire verified
    ciphertext again. Preserve marker identity and require marker verification before publication.
-3. With no complete EOF, check FINISH history first when available. Do not synthesize EOF
-   from the byte count. For a BLE retry the phone must prove the old AP is OFF as below.
+3. With no complete EOF, Wi-Fi recovery checks FINISH history when available. Validate
+   a recovered EOF against the file. A direct BLE retry may re-read the entire recording
+   without that lookup. Never infer EOF from the byte count. Prove the old AP is OFF
+   before a BLE replacement as described below.
    Require an empty, unsubmitted delivery, no active writer and the same authenticated binding.
    The phone sends X-Bota-Partial-Delivery and X-Bota-Off-Grant on the original /recover
    request. Obtain a fresh nonce and signed successor with the original marker requirement.
@@ -318,6 +395,11 @@ The next read returns the exact 34-byte request followed by 00 only after all re
 for this grant are released. Scope the reply to the connection and consume it once.
 Retain grant identity across reboot. Unknown IDs, disconnect, CLOSING and timeouts
 cannot prove OFF. Storage STATUS_V2 is on a separate service.
+
+Test ordinary A, marked B and ordinary C with one LINK_OPEN, one join and one CLOSE.
+Leave 20 seconds on B with several minutes on the batch and enough time to finish B.
+Expect three matching EOFs. Separately expire B before selection and verify that only
+the expired item remains pending. STOP must prevent selection of the next member.
 
 Exercise ordinary and marked recordings at zero, partial and full length with missing EOF.
 Include AP expiry, reboot, lost OFF, lost recovery response, revoked binding, lost cloud
