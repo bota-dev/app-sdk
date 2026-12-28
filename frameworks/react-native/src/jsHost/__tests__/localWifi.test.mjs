@@ -1395,20 +1395,6 @@ function restoredOwner(f) {
     run: (wake = true) => loadSource('localWifiDelivery.ts').resumeLocalWifiDelivery(options, context, wake) };
 }
 
-test('a contributing device owns the current epoch until the phone obtains a new one',native,async()=>{
-  const f=deliveryFixture();
-  await f.run();
-  const r=restoredOwner(f);
-  const resume=r.options.resumeCloud;
-  r.options.resumeCloud=async a=>({...await resume(a),writer_epoch:'2',deviceContributing:true,expires_in_seconds:0});
-  assert.equal(await r.run(),'pending_upload');
-  assert.deepEqual(r.calls,['status','hash','lease']);
-  r.change({committed_bytes:'330'});
-  r.options.resumeCloud=resume;
-  assert.equal(await r.run(),'await_publication');
-  assert.deepEqual(r.calls.slice(3),['status','hash','lease','submit','status']);
-});
-
 test('offline delivery on day eight uses server offset after restart and never repeats a submitted upload', native, async () => {
   const f = deliveryFixture();
   await f.run();
@@ -1487,12 +1473,11 @@ test('offline delivery rejects stale writer acknowledgments, invalid lifetimes a
   assert.deepEqual(rebound.calls, ['status']);
 });
 
-for (const mode of ['pilot','restart','live','registration-crash','stream-inspect','marked','marked-evicted','marked-verified-evicted','marked-direct-evicted','marked-direct','marked-device','missing-index','abandon']) test('managed WiFi registration survives cloud expiry without BLE or a second recording ' + mode, native, async () => {
+for (const mode of ['pilot','restart','live','registration-crash','stream-inspect','marked','marked-evicted','marked-verified-evicted','missing-index','abandon']) test('managed WiFi registration survives cloud expiry without BLE or a second recording ' + mode, native, async () => {
   const paired = mode !== 'pilot';
-  const direct = mode.startsWith('marked-direct') || mode === 'marked-device';
   const evicted = mode.endsWith('-evicted');
   const lostMarkerReply = !evicted || mode === 'marked-verified-evicted';
-  const marked = mode === 'marked' || evicted || direct ? await markedPeer('none') : undefined;
+  const marked = mode === 'marked' || evicted ? await markedPeer('none') : undefined;
   const f = marked?.f ?? (paired ? takeoverFixture() : fixture());
   const marker = Buffer.alloc(280,3), markerContext = Buffer.alloc(176,2);
   let markersVerified = false;
@@ -1555,7 +1540,7 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
       policy:'v2_required', authorization_base64:authorization.toString('base64'), authorization_sha256:Buffer.from(hash(authorization)).toString('hex'),
       expires_at:new Date(now + 900000).toISOString(), state:'staging', channel:'local_wifi', ciphertext_length:330,
       ciphertext_sha256:recording.ciphertextSha256, lease_supported:true,
-      ...(marked ? {marked_offline_delivery_v1:true,markers_required:true,marked_direct_v1:direct,marked_ble_recovery_v1:direct} : {offline_delivery_v1:true})};
+      ...(marked ? {marked_offline_delivery_v1:true,markers_required:true} : {offline_delivery_v1:true})};
     else if (op === 'authorization' && marked) {
       value = {profile:'recording-markers/1',context_base64:markerContext.toString('base64'),
         authorization_base64:marker.toString('base64'),authorization_sha256:Buffer.from(hash(marker)).toString('hex')};
@@ -1592,15 +1577,6 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
     else if (op === 'preaccept-manifest') {
       value = {identity:JSON.parse(request.body).identity, delivery_id:'a'.repeat(32), state:'accepted'};
       status = {...value, committed_bytes:'40'};
-    } else if (op === 'direct' && direct) {
-      const request_id = '8'.repeat(32);
-      value = request.method === 'POST' ? {state:'pending',request_id} :
-        evicted && status.state !== 'published'
-        ? {state:'needs_reconciliation',request_id,recording_id:'rec_1',profile:'encrypted_upload_v2',
-          session_id:upload,owner_revision:5,can_resume_with_eof:true,writer_epoch:'8'}
-        : {state:'published',request_id,recording_id:'rec_1',profile:'encrypted_upload_v2',session_id:upload,
-          owner_revision:5,source_session_id:upload,source_owner_revision:5,
-          completion_receipt_sha256:'c'.repeat(64),marker_receipt_sha256:'d'.repeat(64)};
     } else if (op === 'delivery') value = status;
     else if (op === 'abandon') {
       const sent = JSON.parse(request.body);
@@ -1611,7 +1587,7 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
     }
     else if (op === 'resume-cloud') {
       assert.equal(Buffer.from(request.headers['X-Bota-Delivery-Eof'], 'base64').length,128);
-      assert.equal(request.headers['X-Bota-Writer-Epoch'], direct && evicted && opened === 2 ? '8' : undefined);
+      assert.equal(request.headers['X-Bota-Writer-Epoch'], undefined);
       value = {status,writer_epoch:'9',expires_in_seconds:900};
     }
     else if (op === 'parts') {
@@ -1646,37 +1622,10 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
       assert.deepEqual(phases,['pending','active']);
       await assert.rejects(material.reconcileStaging(transfer.manifest,transfer.evidence,f.context));
       assert.equal(markersVerified,lostMarkerReply);
-      if (direct) {
-        await material.localWifiDelivery.releaseDirect({action:'release',request_id:'8'.repeat(32),reader_released:true,
-          descriptor_sha256:Buffer.from(hash(marked.descriptor)).toString('hex'),delivery_id:status.delivery_id,
-          identity:status.identity},f.context);
-      }
       await backend.dispose();
       backend = createJsEncryptedUploadV2Backend({...options,core:core(),readNonce:assert.fail,context:assert.fail});
       const {serialNumber,nativeDeviceId,...binding} = scope;
       assert.equal((await backend.listOfflineDeliveries(JSON.stringify(binding),new AbortController().signal)).length,1);
-      if (direct && !evicted) {
-        now += 8 * 86400000;
-        const before = calls.length;
-        assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('age')),false),'dormant');
-        assert.equal(calls.length,before);
-        status = {...status,state:'published'};
-        if (mode === 'marked-device') {
-          const row = [...f.saved.values()].find(row => row.delivery);
-          row.delivery.eof = null;
-          const snapshot = [...f.saved.keys()].find(key => key.endsWith('/marker-snapshot'));
-          assert.ok(snapshot);
-          delete f.saved.get(snapshot).scope;
-          assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('device-published')),true,async()=>true),'direct_published');
-          assert.ok(!f.saved.has(snapshot));
-          assert.ok(![...f.saved.keys()].some(key => key.endsWith('/delivery') || key.endsWith('/direct')));
-          return;
-        }
-        assert.equal(await backend.resumeOfflineDelivery(JSON.stringify(input('returned')),true,assert.fail),'pending_confirmation');
-        assert.ok([...f.saved.values()].some(row => row.phase === 'pending_confirmation'));
-        assert.ok(![...f.saved.keys()].some(key => key.endsWith('/direct')));
-        return;
-      }
       if (evicted) {
         now += 8 * 86400000;
         status = {...status,state:'accepted',committed_bytes:'0'};
@@ -1685,7 +1634,6 @@ for (const mode of ['pilot','restart','live','registration-crash','stream-inspec
         assert.equal(markersVerified,true);
         const repair = ['delivery','resume-cloud','parts','submit','delivery','markers'];
         if (!lostMarkerReply) repair.push('markers');
-        if (direct) repair.unshift('direct');
         assert.equal(opened,2);
         assert.deepEqual(calls.slice(-repair.length),repair);
         status = {...status,state:'published'};
@@ -1948,48 +1896,14 @@ for (const mixed of [false,true]) test('B1 generated receivers share one join an
     ['join','takeover','commit','finish','takeover','finish','close','lease-close']);
   for(const f of [a,b]) {assert.equal(f.pending().eof.length,128);assert.equal(f.file().length,330);}
 });
-
-for(const route of ['eligible','stale','unreachable','absent','marked','marked-no-off'])test('STA direct transition at a flushed prefix: '+route,native,async()=>{
-  const marked=route==='marked' || route==='marked-no-off';
-  const peer=marked?await markedPeer('direct'):undefined;
-  const f=peer?.f??takeoverFixture(), ble=f.options.ports.ble,read=ble.read;
-  f.options.isLinkRetired=()=>false;
-  let calls=0, approval;
+test('a phone reader stays active when the device also has a cloud route',native,async()=>{
+  const f=takeoverFixture(),ble=f.options.ports.ble,read=ble.read;
   ble.read=(address,c)=>{
-    if (address.characteristicUuid.startsWith('B07A000B-000A')) return Uint8Array.of(1,route==='marked-no-off'?2:3);
-    if (address.characteristicUuid!==f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS) return read(address,c);
-    if(route==='absent') throw Object.assign(new Error(),{code:'characteristic_not_found'});
-    calls++;
-    return Uint8Array.of(1,33,route==='unreachable'?1:33,4,0,2,route==='unreachable'?1:2,0,
-      route==='stale'?calls:1,0,0,0);
+    assert.notEqual(address.characteristicUuid,f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS);
+    return read(address,c);
   };
-  f.options.delivery.releaseDirect=async row=>{
-    assert.ok(f.calls.indexOf('reader-close')<f.calls.indexOf('stop'));
-    assert.equal(f.calls.at(-1),'lease-close');
-    approval=row;
-  };
-  if(route==='eligible'||marked){
-    const transfer=async()=>{
-      if (!marked) return f.run();
-      try {
-        await f.host.preflight(f.context);
-        await f.host.requireMarkers(f.context,Array(32).fill(7));
-        return await f.host.run(f.context,Array(32).fill(4));
-      } finally { await f.host.close(); }
-    };
-    if (route==='marked-no-off') {
-      await transfer();
-      assert.equal(approval,undefined);
-      assert.ok(f.calls.includes('finish'));
-      return;
-    }
-    await assert.rejects(transfer(),e=>e.code==='BOTA_UPLOAD_PENDING');
-    if (marked) assert.equal(approval.descriptor_sha256,Buffer.from(hash(peer.descriptor)).toString('hex'));
-    assert.equal(approval.prefix_bytes,'100');
-    assert.equal(approval.prefix_sha256,Buffer.from(hash(f.file())).toString('hex'));
-    assert.equal(approval.identity.owner_revision,5);
-    assert.equal(f.calls.includes('finish'),false);
-  } else { await f.run();assert.equal(approval,undefined); }
+  await f.run();
+  assert.ok(f.calls.includes('finish'));
 });
 
 async function markedPeer(fault,second=false) {
@@ -2044,7 +1958,7 @@ async function markedPeer(fault,second=false) {
       assert.equal(body[0],second && body[16]===0xa1?1:2);
       return lease.post(path,body,...rest);
     }, async open(plan,c) {
-      assert.equal(f.options.isLinkRetired(),fault!=='direct');
+      assert.equal(f.options.isLinkRetired(),true);
       if (!plan.path.includes('/markers')) return lease.open(plan,c);
       const isIndex = plan.path.endsWith('/index');
       const data = Buffer.from(isIndex ? index : bundle);

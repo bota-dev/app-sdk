@@ -40,7 +40,6 @@ export interface JsEncryptedUploadV2Options {
   /** True only after the OS confirms loss of this transfer’s physical connection. */
   readonly onHandoverDispatch?: (context: JsHostContext) => void;
   readonly isLinkRetired?: () => boolean;
-  readonly radioAttempt?: { disabled: boolean };
   readonly peripheralId?: string;
   readonly maximumWriteBytes?: number;
   readonly gatt?: <T>(context: JsHostContext, body: () => Promise<T>) => Promise<T>;
@@ -1051,7 +1050,6 @@ export class JsEncryptedUploadV2Host {
         appendMarker: (fields, owner) => this.appendMarkerDocument(fields, owner),
         delivery: this.options.material!.localWifiDelivery, recordingId: this.options.material!.recordingId,
         chain, accepted: entry?.accepted, stored: entry?.stored,
-        radioAttempt: this.options.radioAttempt,
         isLinkRetired: this.options.isLinkRetired, onHandoverDispatch: this.options.onHandoverDispatch,
         controlGrant: (sessionId, owner) => this.options.material!.localWifiControlGrant!(sessionId, owner),
         recovery: this.options.material!.localWifiRecovery

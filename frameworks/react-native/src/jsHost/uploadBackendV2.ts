@@ -77,7 +77,7 @@ export type JsEncryptedUploadV2Backend = Pick<BotaUploadBackendAdapter, 'prepare
   supportsConfirmationOnly: true;
   downloadAcceptedBatch(owner:BatchAdmission, context:JsHostContext):ReturnType<typeof downloadAcceptedBatch>;
   abandonOfflineDelivery(inputJSON: string): Promise<'stopped'>;
-  resumeOfflineDelivery(inputJSON: string, wake: boolean, retire?: () => Promise<boolean>): Promise<LocalWifiRecoveryResult>;
+  resumeOfflineDelivery(inputJSON: string, wake: boolean): Promise<LocalWifiRecoveryResult>;
   remainingRelayMs(operationId: string): number | undefined;
   drain(operationId: string): Promise<void>;
   dispose(): Promise<void>;
@@ -118,7 +118,6 @@ interface Slot {
   readonly onState?: (state: EncryptedUploadV2RecoveryState) => void | Promise<void>;
   recoveryState?: EncryptedUploadV2RecoveryState;
   batchLimit?: number;
-  directSupported?: boolean;
   readonly parent?: Slot;
   children?: Slot[];
   readonly recovery?: Recovery;
@@ -253,7 +252,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     else await save(slot, entry);
   };
   const http = async (slot: Slot, path: string, body?: string, {
-    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal, parts, partialDelivery, offGrant, deliveryEof, returnEpoch, handoverRequest,
+    drain = false, preparedStatus, beforeDispatch, authorizationRejected, validateRenewal, parts, partialDelivery, offGrant, deliveryEof, handoverRequest,
   }: {
     drain?: boolean;
     preparedStatus?: (status: number) => void;
@@ -263,7 +262,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     partialDelivery?: string;
     offGrant?: string;
     deliveryEof?: string;
-    returnEpoch?: string;
     handoverRequest?: 'lease' | 'grant';
     parts?: { revision: number; range?: JsV2HttpRequest['fileRange']; writerEpoch?: string };
   } = {}): Promise<string> => {
@@ -279,7 +277,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     if (handoverRequest === 'grant' || (handoverRequest === 'lease' && requestsLease(slot))) {
       headers['X-Bota-Wifi-Handover'] = '2';
     }
-    if (returnEpoch) headers['X-Bota-Writer-Epoch'] = returnEpoch;
     if (deliveryEof) headers['X-Bota-Delivery-Eof'] = deliveryEof;
     if (offGrant) headers['X-Bota-Off-Grant'] = offGrant;
     if (partialDelivery) headers['X-Bota-Partial-Delivery'] = partialDelivery;
@@ -396,76 +393,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     await save(slot, entry);
   };
   const statusOf = (slot: Slot, entry: Entry) => retry(slot, () => http(slot, sessionPath(slot, entry), undefined, { handoverRequest: 'lease' }));
-  // The first prepare is read-only. Only an explicit challenge can trigger
-  // the nonce-bearing request, which may atomically create the recording and owner.
-  const directRecord = async (slot:Slot, request:JsValue) => {
-    const key = slot.key+'/direct';
-    const record = {namespace,scope:namespace,entry:slot.entry! as unknown as JsValue,request};
-    await options.persistence.save(key,record,slot.context);
-    const saved = await options.persistence.load(key,slot.context);
-    check(slot);
-    if (canonical(record)!==canonical(saved)) throw failure('BOTA_UPLOAD_JOURNAL');
-  };
-  const retireDirect = async (slot:Slot,row:Record<string,any>) => {
-    const key=slot.key+'/direct', context=persistenceContext(slot);
-    check(slot);
-    if (row.namespace!==namespace || (row.scope!==undefined && row.scope!==namespace) ||
-        options.persistence.namespace!==namespace || canonical(await options.persistence.load(key,context))!==canonical(row)) {
-      throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    }
-    check(slot);
-    await options.persistence.remove(key,context);
-    if (await options.persistence.load(key,context)!==null) throw failure('BOTA_UPLOAD_JOURNAL');
-  };
-  const directStatus = async (slot:Slot, request:Record<string,any>, send=false) => {
-    const path = sessionPath(slot)+'/delivery/direct';
-    const get = async () => JSON.parse(await http(slot,path));
-    let result;
-    if (send) {
-      try { result=JSON.parse(await http(slot,path,JSON.stringify(request))); }
-      catch (error) {
-        check(slot);
-        if (error instanceof HttpFailure && error.status<500) throw error;
-        result=await get();
-      }
-    } else result=await get();
-    if (!send && result?.state==='absent') return result;
-    if (result?.request_id!==request.request_id ||
-        !['pending','expired','device','returning','phone','published','needs_reconciliation'].includes(result.state)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    if (result.can_resume_with_eof !== undefined) {
-      if (result.can_resume_with_eof !== true || result.state !== 'needs_reconciliation' ||
-          !slot.input.recording.markersRequired || result.profile !== 'encrypted_upload_v2' ||
-          result.session_id !== slot.entry?.sessionId || result.recording_id !== slot.entry?.recordingId ||
-          result.owner_revision !== slot.entry?.ownerRevision || typeof result.writer_epoch !== 'string' ||
-          !/^[1-9][0-9]{0,18}$/.test(result.writer_epoch)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    }
-    if (result.can_reauthorize_ble !== undefined && (
-        result.can_reauthorize_ble !== true || result.can_resume_with_eof !== true ||
-        !/^[0-9a-f]{32}$/.test(request.request_id) || !/^[0-9a-f]{32}$/.test(request.delivery_id) ||
-        !/^[0-9a-f]{64}$/.test(request.descriptor_sha256) || result.descriptor_sha256 !== request.descriptor_sha256 ||
-        result.delivery_id !== request.delivery_id)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    if (result.state === 'phone' && slot.input.recording.markersRequired && (
-        result.marked_ble_return !== true || result.profile !== 'encrypted_upload_v2' ||
-        result.recording_id !== slot.entry?.recordingId || result.session_id === slot.entry?.sessionId ||
-        !Number.isSafeInteger(result.owner_revision) || result.owner_revision <= slot.entry!.ownerRevision! ||
-        typeof result.writer_epoch !== 'string' || !/^[1-9][0-9]{0,18}$/.test(result.writer_epoch))) {
-      throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    }
-    if (result.state==='published') {
-      const source=slot.entry!, marked=slot.input.recording.markersRequired===true;
-      const digest=(v:unknown)=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v) && !/^0+$/.test(v);
-      if (result.recording_id!==source.recordingId || result.source_session_id!==source.sessionId ||
-          result.source_owner_revision!==source.ownerRevision || result.profile!=='encrypted_upload_v2' ||
-          !Number.isSafeInteger(result.owner_revision) || !digest(result.completion_receipt_sha256) ||
-          (marked ? (result.owner_revision!==source.ownerRevision || result.session_id!==source.sessionId || !digest(result.marker_receipt_sha256))
-            : (result.owner_revision<=source.ownerRevision! || result.session_id===source.sessionId ||
-              !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(result.session_id)))) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    }
-    return result;
-  };
-  // A truncated byte sequence cannot prove completion. Only a server-fenced
-  // marked return may replace it. A full but invalid EOF must fail verification.
-  const missingMarkedEof = (eof: JsValue | undefined) => eof == null ||
+  // Only a missing or truncated EOF can be replaced by a fresh authorization.
+  const missingEof = (eof: JsValue | undefined) => eof == null ||
     (Array.isArray(eof) && eof.length < 128 && wireBytes(eof).length < 128);
   const retireMarkerSnapshot = async (slot:Slot, key:string, stored:Record<string,any>, context:JsHostContext) => {
     const markerKey = key.replace(/delivery$/, 'marker-snapshot');
@@ -495,7 +424,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   };
   // Retire only the superseded delivery metadata. Keep the verified bytes and
   // their checkpoint available for a separately negotiated BLE proposal.
-  const retirePartial = async (slot:Slot,source:Entry,markedReturn=false) => {
+  const retirePartial = async (slot:Slot,source:Entry,marked=false) => {
     const key=deliveryKey(localIdentity(slot.input).journalKey);
     const context=persistenceContext(slot);
     const stored=await options.persistence.load(key,context);
@@ -504,8 +433,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const row=object(stored), delivery=object(row.delivery), identity=object(object(delivery.acceptance).identity);
     if (identity.session_id!==source.sessionId || identity.owner_revision!==source.ownerRevision ||
         row.namespace!==namespace || row.scope!==namespace || row.phase ||
-        (markedReturn ? !missingMarkedEof(delivery.eof) : delivery.eof)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    if (markedReturn) await retireMarkerSnapshot(slot, key, row, context);
+        !missingEof(delivery.eof)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+    if (marked) await retireMarkerSnapshot(slot, key, row, context);
     const handover=key.replace(/delivery$/, 'handover');
     const previous=await options.persistence.load(handover,context);
     check(slot);
@@ -517,105 +446,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     check(slot);
     await retireCheckpoint(options.persistence,key,context,row);
   };
-  // An expired marked grant is a locator only. The returned BLE owner gets
-  // new signed authorities and cannot claim the direct writer's cloud offset.
-  const checkMarkedReturn = (stored: JsValue, request: Record<string,any>) => {
-    const row = object(stored), delivery = object(row.delivery), acceptance = object(delivery.acceptance);
-    if (row.namespace !== namespace || row.scope !== namespace || !row.sinkId || row.phase || !missingMarkedEof(delivery.eof) ||
-        acceptance.delivery_id !== request.delivery_id || acceptance.state !== 'accepted' ||
-        canonical(acceptance.identity) !== canonical(request.identity)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-  };
-  const restoreDirect = async (slot:Slot):Promise<string|undefined> => {
-    if (!slot.entry?.sessionId || !slot.journal || !['local_wifi','ble'].includes(slot.journal.transport??'')) return;
-    const key = slot.key+'/direct', saved = await options.persistence.load(key,slot.context);
-    check(slot);
-    if (saved===null) return;
-    const row = object(saved), parent=slot.entry;
-    if (row.namespace!==namespace || row.entry?.recordingId!==parent.recordingId) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    if (slot.journal.transport==='ble') {
-      if (object(slot.input.capability).localWifiRawValueHex || !slot.journal.authorizationNonceSha256 ||
-          !slot.journal.localRecoveryParents?.some(source=>canonical(source)===canonical(row.entry)) ||
-          row.request?.identity?.session_id!==row.entry.sessionId || row.request.identity.owner_revision!==row.entry.ownerRevision) {
-        throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-      }
-      const text=await statusOf(slot,parent);
-      reduce(slot.input,{type:'ReconciledAuthorization',entry:parent,expectedChannel:'ble',
-        expectedNonceSha256:slot.journal.authorizationNonceSha256,responseJson:text});
-      await slot.recovery?.onDirectReturned?.();
-      await retirePartial(slot,row.entry,slot.input.recording.markersRequired === true);
-      await indexCapture(slot,true);
-      await retireDirect(slot,row);
-      return text;
-    }
-    if (row.entry.sessionId!==parent.sessionId && row.entry.ownerRevision<parent.ownerRevision!) {
-      await retireDirect(slot,row);
-      return;
-    }
-    if (canonical(row.entry)!==canonical(parent) || row.request?.identity?.session_id!==parent.sessionId ||
-        row.request.identity.owner_revision!==parent.ownerRevision) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    const status=await directStatus(slot,row.request);
-    if (status.state==='absent' || status.state==='expired') {
-      await retireDirect(slot,row);
-      return;
-    }
-    const marked = slot.input.recording.markersRequired === true;
-    if (status.state==='published' || (status.state==='needs_reconciliation' && !status.can_reauthorize_ble)) {
-      throw failure('BOTA_UPLOAD_PENDING');
-    }
-    if (status.state==='device') throw failure('BOTA_UPLOAD_DIRECT_OWNER');
-    if (status.state==='pending') throw failure('BOTA_UPLOAD_PENDING');
-    const channel=object(slot.input.capability).localWifiRawValueHex ? 'local_wifi' : 'ble';
-    const prior=slot.journal.recoveryNonceBase64;
-    if (prior && channel!==(slot.journal.recoveryRoute?.channel ?? 'local_wifi')) throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
-    if (status.state==='phone' && !prior) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-    if (marked) {
-      if (channel !== 'ble' || !slot.recovery?.directReturnKey || !options.verifyWifiOff ||
-          !(status.can_reauthorize_ble || (status.state === 'phone' && prior && status.marked_ble_return))) {
-        throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
-      }
-      const delivery = await options.persistence.load(deliveryKey(localIdentity(slot.input).journalKey),slot.context);
-      check(slot);
-      if (!delivery) throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
-      checkMarkedReturn(delivery,row.request);
-      if (status.state !== 'phone') {
-        try { await options.verifyWifiOff(slot.input.operationId,Buffer.from(row.request.request_id,'hex')); }
-        catch { check(slot); throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED'); }
-        check(slot);
-      }
-    }
-    const bytes=prior ? Buffer.from(prior,'base64') : await nonce(slot);
-    try {
-      const plan=reduce(slot.input,{type:'RecoverSession',entry:parent,nonce:Array.from(bytes),expired:false,
-        sourceChannel:'local_wifi',replay:!!prior,replayRoute:slot.journal.recoveryRoute});
-      await save(slot,parent,'ready',{transport:'local_wifi',recoveryNonceBase64:plan.recoveryNonceBase64,recoveryRoute:plan.recoveryRoute});
-      const body = { request_id:row.request.request_id, auth_nonce_base64:plan.recoveryNonceBase64,
-        ...(marked ? {action:'reauthorize_marked_ble',off:true,writer_epoch:status.writer_epoch,
-          descriptor_sha256:row.request.descriptor_sha256,delivery_id:row.request.delivery_id}
-          : {action:'return',channel,return_id:status.return_id}) };
-      const reply=JSON.parse(await retry(slot,()=>http(slot,sessionPath(slot)+'/delivery/direct',
-        JSON.stringify(body),{drain:true})));
-      if (reply?.state!=='phone' || reply.request_id!==row.request.request_id || (marked &&
-          (reply.marked_ble_return!==true || reply.writer_epoch!==status.writer_epoch || reply.recording_id!==parent.recordingId ||
-          (status.state==='phone' && (reply.session_id!==status.session_id || reply.owner_revision!==status.owner_revision))))) {
-        throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-      }
-      const {profile,session_id,owner_revision}=reply;
-      const successor=reduce(slot.input,{type:'AcceptRecovery',parent,visited:[parent.sessionId],
-        responseJson:JSON.stringify({profile,session_id,owner_revision})}).entry as Entry;
-      const text=await statusOf(slot,successor);
-      const proof=reduce(slot.input,{type:'ReconciledAuthorization',entry:successor,expectedChannel:channel,
-        expectedNonceSha256:plan.nonceSha256,responseJson:text});
-      await save(slot,successor,'ready',{transport:proof.channel,authorizationNonceSha256:plan.nonceSha256,recoveredFrom:parent});
-      await slot.recovery?.onDirectReturned?.();
-      if (channel==='ble') {
-        await retirePartial(slot,parent,marked);
-        await indexCapture(slot,true);
-      }
-      await retireDirect(slot,row);
-      return text;
-    } finally { bytes.fill(0); }
-  };
-
   const prepareCapture = async (slot: Slot, first: Record<string, any>): Promise<string> => {
     await notify(slot, 'reconciling');
     const previous = slot.entry;
@@ -732,7 +562,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           const identity = object(accepted.identity);
           if (row.namespace !== namespace || row.scope !== namespace) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
           if (identity.session_id === parent.sessionId && identity.owner_revision === parent.ownerRevision) {
-            if (delivery.eof) {
+            if (!missingEof(delivery.eof)) {
               // A local EOF may precede a crash or a lost submission response. Reconcile
               // this publication before reading another nonce or touching the device.
               const state = await deliver(slot, true);
@@ -742,9 +572,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
             }
             if (row.phase ||
                 !/^[a-f0-9]{32}$/.test(accepted.delivery_id)) throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
-            if (!slot.expectedSuccessor && !slot.journal?.recoveryNonceBase64 &&
+            if (object(slot.input.capability).localWifiRawValueHex && !slot.expectedSuccessor && !slot.journal?.recoveryNonceBase64 &&
                 (delivery.local_bytes === slot.input.recording.ciphertextLength || slot.fullWifiCheckpoint)) {
-              if (!object(slot.input.capability).localWifiRawValueHex) throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
               const key = deliveryKey(local.journalKey).replace(/delivery$/, 'handover');
               const saved = await options.persistence.load(key, slot.context);
               check(slot);
@@ -816,7 +645,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         await save(slot, successor, 'ready', { transport: slot.journal?.transport ? proof.channel : undefined,
           authorizationNonceSha256: plan.nonceSha256, recoveredFrom: parent });
         if (offGrant && proof.channel==='ble') {
-          await retirePartial(slot,parent);
+          await retirePartial(slot,parent,slot.input.recording.markersRequired === true);
           await indexCapture(slot,true);
         }
         slot.processing = proof.processing;
@@ -1040,19 +869,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     ...(slot.lease ? {negotiatePrefix: (flags:number) => transferOwner(slot,flags)} : {}),
     ...(slot.preaccept ? { localWifiDelivery: {
       now,
-      ...(slot.directSupported ? { async releaseDirect(value:JsValue,context:JsHostContext) {
-        check(slot,context);
-        const request=object(value);
-        if (slot.handover!=='active' || !slot.preaccept || !slot.entry ||
-            (!!slot.input.recording.markersRequired !== !!request.descriptor_sha256) ||
-            request.identity?.session_id!==slot.entry.sessionId || request.identity?.owner_revision!==slot.entry.ownerRevision ||
-            request.reader_released!==true || request.action!=='release') throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-        await directRecord(slot,value);
-        const status=await directStatus(slot,request,true);
-        check(slot,context);
-        if (status.state!=='device' && status.state!=='pending') throw failure('BOTA_UPLOAD_PENDING');
-        (slot.parent??slot).recovery?.onDirectTransfer?.(status.state);
-      }} : {}),
       ...(canUseMarked(slot) ? {
         async markedControlGrant(sessionId:string,digest:JsValue,context:JsHostContext) {
           check(slot,context);
@@ -1351,10 +1167,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       let response: string;
       let restoring = true;
       const dashboard = !!preparePlan(slot).path;
-      if (slot.recovery?.directReturnKey && (!dashboard || slot.key !== 'managed-encrypted-v2/'+slot.recovery.directReturnKey ||
-          slot.recovery.allowCreate !== false)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
       if (slot.recovery?.confirmationOnly) {
-        if (!dashboard || slot.recovery.allowCreate !== false || slot.recovery.batch || slot.recovery.directReturnKey ||
+        if (!dashboard || slot.recovery.allowCreate !== false || slot.recovery.batch ||
             !slot.entry?.sessionId || slot.journal?.transport !== 'local_wifi' || slot.journal.recoveryNonceBase64 ||
             !object(slot.input.capability).localWifiRawValueHex) throw failure('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED');
         response = await statusOf(slot, slot.entry);
@@ -1376,9 +1190,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           const native = object(local?.native ?? slot.input.checkpoint);
           slot.checkpointOwner = { sessionId: native.uploadSessionId, ownerRevision: native.ownerRevision };
         }
-        const direct = await restoreDirect(slot);
-        if (!direct && slot.recovery?.directReturnKey) throw failure('BOTA_UPLOAD_RECORDING_UNAVAILABLE');
-        response = direct ?? await prepareCapture(slot, preparePlan(slot));
+        response = await prepareCapture(slot, preparePlan(slot));
       } else if (slot.entry?.sessionId) {
         response = await restore(slot, await statusOf(slot, slot.entry));
       } else {
@@ -1426,9 +1238,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         slot.handover = 'active';
       } else if (dashboard && requestsLease(slot) && !slot.externalTarget && slot.uploadCiphertext && JSON.parse(response).lease_supported === true) {
         const capabilities = JSON.parse(response);
-        slot.directSupported=slot.input.recording.markersRequired
-          ? capabilities.marked_direct_v1===true && capabilities.marked_ble_recovery_v1===true && !!options.verifyWifiOff
-          : capabilities.direct_delivery_v1===true;
         if (Number.isSafeInteger(capabilities.batch_max_items) && capabilities.batch_max_items>=2 && capabilities.batch_max_items<=8) {
           slot.batchLimit=capabilities.batch_max_items;
         }
@@ -1488,7 +1297,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   const localIdentity = (input: Input) => object(options.core.codec('encryptedUploadV2LocalIdentity', {
     scope: namespace, serialNumber: input.scope.serialNumber, recording: input.recording,
   } as JsValue));
-  const deliver = async (slot: Slot, wake: boolean, abandon = false, retire?: () => Promise<boolean>): Promise<LocalWifiRecoveryResult> => {
+  const deliver = async (slot: Slot, wake: boolean, abandon = false): Promise<LocalWifiRecoveryResult> => {
     const { input, context } = slot;
     check(slot);
     if (!requestsLease(slot) || (input.recording.markersRequired && !canUseMarked(slot)) || !preparePlan(slot).path) {
@@ -1497,74 +1306,10 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const record = await options.persistence.load(slot.key, context);
     check(slot);
     const inspection = reduce(input, { type: 'Inspect', record, pendingPhase: null });
-    if (!abandon && inspection.record?.transport==='ble' && inspection.entry?.sessionId) {
-      const pending=await options.persistence.load(slot.key+'/direct',context);
-      check(slot);
-      if (pending) {
-        const row=object(pending);
-        if (row.namespace===namespace && inspection.record.localRecoveryParents?.some((source:Entry)=>canonical(source)===canonical(row.entry))) {
-          return input.recording.markersRequired ? 'return_marked_ble' : 'return_ble';
-        }
-      }
-    }
     if (!record || inspection.record?.transport !== 'local_wifi' || !inspection.entry?.sessionId) {
       return 'needs_reconciliation';
     }
     slot.entry = inspection.entry;
-    let returnEpoch: string | undefined;
-    let phoneDelivery: Record<string,any> | undefined;
-    let markedReturn: Record<string,any> | undefined;
-    if (!abandon) {
-      const saved = await options.persistence.load(slot.key+'/direct',context);
-      check(slot);
-      if (saved !== null) {
-        const row = object(saved);
-        if (row.namespace !== namespace || canonical(row.entry) !== canonical(slot.entry) ||
-            row.request?.identity?.session_id !== slot.entry!.sessionId ||
-            row.request.identity.owner_revision !== slot.entry!.ownerRevision) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-        const marked = input.recording.markersRequired === true;
-        const stored = await options.persistence.load(deliveryKey(localIdentity(input).journalKey),context);
-        check(slot);
-        const delivery = stored && object(object(stored).delivery);
-        if (!wake && delivery) {
-          const action = options.core.codec('localWifiTransfer', {op:'DeliveryAction',
-            delivery, expected:delivery.config, now_ms:String(now()), wake});
-          if (action === 'dormant') return 'dormant';
-        }
-        const status = await directStatus(slot,row.request);
-        // A phone that resumed with the original EOF still owes device confirmation.
-        if (marked && delivery && !missingMarkedEof(delivery.eof)) {
-          const acceptance = object(delivery.acceptance);
-          if (acceptance.delivery_id !== row.request.delivery_id ||
-              canonical(acceptance.identity) !== canonical(row.request.identity)) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
-          phoneDelivery = row;
-        }
-        if (status.state === 'published' && !phoneDelivery) {
-          if (retire && await retire()) {
-            check(slot);
-            await retirePartial(slot,slot.entry!,marked);
-            await indexCapture(slot,true);
-            await retireDirect(slot,row);
-          }
-          return 'direct_published';
-        }
-        if (status.state === 'needs_reconciliation') {
-          if (!status.can_resume_with_eof) return 'needs_reconciliation';
-          returnEpoch = status.writer_epoch;
-          if (status.can_reauthorize_ble === true) markedReturn = row.request;
-        }
-        if (status.state === 'returning' || status.state === 'phone') {
-          if (status.state === 'phone' && !inspection.record.recoveryNonceBase64) return 'needs_reconciliation';
-          if (input.recording.markersRequired) {
-            return status.state === 'phone' && inspection.record.recoveryRoute?.channel === 'ble'
-              ? 'return_marked_ble' : 'needs_reconciliation';
-          }
-          return inspection.record.recoveryNonceBase64 && inspection.record.recoveryRoute?.channel !== 'ble'
-            ? 'needs_device' : 'return_ble';
-        }
-        if (status.state === 'pending' || status.state === 'device') return 'await_device_return';
-      }
-    }
     const local = localIdentity(input);
     const stored = await options.persistence.load(deliveryKey(local.journalKey), context);
     check(slot);
@@ -1575,11 +1320,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       return result?.state ?? 'needs_reconciliation';
     }
     const row = object(stored);
-    if (returnEpoch && missingMarkedEof(object(row.delivery).eof)) {
-      if (!markedReturn || !options.verifyWifiOff) return 'needs_reconciliation';
-      checkMarkedReturn(stored,markedReturn);
-      return 'return_marked_ble';
-    }
     const config = object(object(row.delivery).config);
     const prepare = object(config.prepare);
     const hex = (value: JsValue) => Buffer.from(wireBytes(value)).toString('hex');
@@ -1689,9 +1429,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         const eof = Buffer.from(wireBytes(object(row.delivery).eof));
         if (eof.length!==128) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
         const reply = parse(await http(slot, route + '/resume-cloud', JSON.stringify(acceptance),
-          {deliveryEof:eof.toString('base64'),returnEpoch}));
-        return { status: reply.status, writer_epoch: reply.writer_epoch, expires_in_seconds: reply.expires_in_seconds,
-          deviceContributing:reply.device_contributing===true };
+          {deliveryEof:eof.toString('base64')}));
+        return { status: reply.status, writer_epoch: reply.writer_epoch, expires_in_seconds: reply.expires_in_seconds };
       },
       async append({ writerEpoch, offset, length, checkWriter }) {
         if (!file) throw failure('BOTA_UPLOAD_STATE');
@@ -1708,7 +1447,6 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
           { validateRenewal: checkWriter });
       },
     }, context, wake);
-    if (result === 'pending_confirmation' && phoneDelivery) await retireDirect(slot,phoneDelivery);
     return result;
   };
   const backend: JsEncryptedUploadV2Backend = {
@@ -1757,14 +1495,14 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
       if (await work !== 'stopped') throw failure('BOTA_UPLOAD_PENDING');
       return 'stopped' as const;
     },
-    async resumeOfflineDelivery(inputJSON, wake, retire) {
+    async resumeOfflineDelivery(inputJSON, wake) {
       if (!options.checkScope || typeof wake !== 'boolean' ||
           (options.preacceptLocalWifiManifest !== true && !options.fetch.supportsFileRange)) {
         throw failure('unsupported_capability');
       }
       const slot = reserve(inputJSON, true);
       const work = (options.preacceptLocalWifiManifest || canUseMarked(slot)
-        ? deliver(slot, wake, false, retire) : Promise.reject(failure('unsupported_capability'))).finally(() => release(slot));
+        ? deliver(slot, wake) : Promise.reject(failure('unsupported_capability'))).finally(() => release(slot));
       slot.work = work;
       return work;
     },

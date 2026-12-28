@@ -46,72 +46,18 @@ def examples():
     challenge = bytes(range(16, 32))
     probe = bytes([1, 1]) + grant + challenge
     assert len(probe) == 34
-    marked = {
-        "action": "accept_marked", "request_id": grant.hex(), "descriptor_sha256": digest(descriptor).hex(),
-        "off": True, "route": 2, "recording_uuid": "02020202-0202-0202-0202-020202020202",
-        "recording_generation": 3,
-    }
     return {
-        "verified_return": {
+        "off_lookup": {
             "uuid": "B07A000B-000A-1000-8000-00805F9B34FB",
-            "capability_hex": "0103",
+            "capability_hex": "0101",
             "off_request_hex": probe.hex(),
             "off_response_hex": (probe + bytes([0])).hex(),
             "reject_closing_hex": (probe + bytes([4])).hex(),
-            "release_device": {
-                "action": "release_device", "request_id": grant.hex(), "return_id": "09" * 16,
-                "session_id": "00000000-0000-4000-8000-000000000009",
-                "committed_bytes": "1048576", "writer_epoch": "1",
-            },
-            "restore": {"action": "restore"},
-            "accept_marked": marked,
-            "marked_recovery": {
-                "release_contributor": {"action": "release", "writer_epoch": "3"},
-                "dashboard_status": {
-                    "state": "needs_reconciliation", "request_id": grant.hex(),
-                    "recording_id": "rec_example", "profile": "encrypted_upload_v2",
-                    "session_id": "01010101-0101-0101-0101-010101010101", "owner_revision": 5,
-                    "can_resume_with_eof": True, "writer_epoch": "3",
-                },
-                "expired_grant_without_eof": {
-                    "dashboard_status": {
-                        "state": "needs_reconciliation", "request_id": grant.hex(), "recording_id": "rec_example",
-                        "profile": "encrypted_upload_v2", "session_id": "01010101-0101-0101-0101-010101010101",
-                        "owner_revision": 5, "writer_epoch": "3", "can_resume_with_eof": True,
-                        "can_reauthorize_ble": True, "descriptor_sha256": marked["descriptor_sha256"],
-                        "delivery_id": "31" * 16,
-                    },
-                    "dashboard_request": {
-                        "action": "reauthorize_marked_ble", "request_id": grant.hex(), "delivery_id": "31" * 16,
-                        "descriptor_sha256": marked["descriptor_sha256"], "writer_epoch": "3", "off": True,
-                        "auth_nonce_base64": base64.b64encode(bytes(range(32, 48))).decode("ascii"),
-                    },
-                    "dashboard_reply": {
-                        "state": "phone", "request_id": grant.hex(), "recording_id": "rec_example",
-                        "marked_ble_return": True, "writer_epoch": "3", "profile": "encrypted_upload_v2",
-                        "session_id": "32323232-3232-4232-8232-323232323232", "owner_revision": 6,
-                    },
-                },
-                "retry_device": {**marked, "previous_writer_epoch": "3"},
-                "retry_result": {
-                    "state": "device", "request_id": grant.hex(), "recording_id": "rec_example",
-                    "profile": "encrypted_upload_v2", "session_id": "01010101-0101-0101-0101-010101010101",
-                    "owner_revision": 5, "writer_epoch": "4", "committed_bytes": "1048576",
-                },
-            },
         },
         "prefix": {
             "uuid": "B07A000B-0009-1000-8000-00805F9B34FB",
             "disabled_hex": "0100", "ble_only_hex": "0101", "wifi_and_ble_hex": "0103",
             "invalid_hex": ["0102", "0104", "0203", "01"],
-        },
-        "release_device": {"action": "release_device", "request_id": "12" * 16,
-                           "session_id": "01010101-0101-4101-8101-010101010101", "return_id": "34" * 16},
-        "contribution": {
-            "ready": {"action": "ready", "route": 2, "off": True, "grant_id": "45" * 16, "owner_revision": 3,
-                      "manifest_sha256": "65" * 32, "ciphertext_sha256": "87" * 32},
-            "writing": {"state": "writing", "committed_bytes": "1048576", "writer_epoch": "3", "owner_revision": 3},
-            "release": {"action": "release", "writer_epoch": "3"},
         },
         "batch": {
             "uuid": "B07A000B-0008-1000-8000-00805F9B34FB",
@@ -144,4 +90,4 @@ if __name__ == "__main__":
         path = Path(__file__).with_name("local-wifi-extensions.json")
         if json.loads(path.read_text(encoding="utf-8")) != examples():
             raise SystemExit("Extension examples differ from the reference")
-        print("0009, 000A, direct return and contribution, B1 capability, writes and ACK, RADIO_STATUS, marked PREPARE, descriptor, index and three range responses passed.")
+        print("0009, 000A OFF lookup, B1 capability, writes and ACK, RADIO_STATUS, marked PREPARE, descriptor, index and three range responses passed.")

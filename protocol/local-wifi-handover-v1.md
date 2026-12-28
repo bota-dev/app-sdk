@@ -1,5 +1,10 @@
 # SoftAP handover over HTTPS
 
+A local file, FINISH or a submitted upload stays pending until the cloud confirms publication
+for that recording. Preserve the device source until signed confirmation completes. If a link
+change cannot reuse a checkpoint, retry the whole file from zero after resolving the previous
+owner and verifying fresh authorization. No offline retention period is guaranteed.
+
 **Protocol v1, revision 0.6 · 2026-12-24 · Integration contract**
 Revision 0.6 keeps the 0.5 grant and control formats and clocks. The read-only handover
 characteristic now reports revision 2 to distinguish older timing rules. Section 7 specifies
@@ -760,11 +765,9 @@ Use one retry budget across index, marker pages and audio for a single transfer.
 host allows at most two recoveries. Close the old reader first. Rejoin a lost network only
 within the original lease and validate STATUS and the pinned identity before resuming.
 Neither signature errors nor user cancellation authorize a rejoin. Keep the last verified
-page boundary independently of the audio offset. For a negotiated device takeover before
-FINISH, follow [marked direct writer recovery](local-wifi-transfer-extensions.md#recovery-of-a-marked-direct-writer).
-A marked device grant that expires without a complete mobile EOF has a separate
-[trusted BLE return](local-wifi-transfer-extensions.md#expired-marked-grant-before-eof).
-Do not use ordinary empty replacement or an inferred completion.
+page boundary independently of the audio offset. For a missing EOF use
+[scoped OFF and whole-file retry](local-wifi-transfer-extensions.md#expired-marked-grant-before-eof).
+The phone remains the only uploader for this delivery. Never drop the marker requirement.
 
 ### M5 · Router B and device cleanup
 

@@ -4,7 +4,6 @@ import { canonical } from './transferCheckpoint';
 
 /** A registered snapshot alone never authorizes a BLE disconnect. */
 export interface LocalWifiRegistration {
-  releaseDirect?(request: JsValue, context: JsHostContext): Promise<void>;
   handoverGrant?(sessionId: string, digest: JsValue, context: JsHostContext): Promise<string>;
   markedControlGrant?(sessionId:string, digest:JsValue, context:JsHostContext): Promise<string>;
   admissionRemainingMs?(): number;
@@ -97,14 +96,14 @@ export interface LocalWifiRecoveryOwner extends LocalWifiDeliveryOwner {
   inspect(length: string, context: JsHostContext): Promise<{ length: string; sha256: JsValue }>;
   status(acceptance: JsValue, context: JsHostContext): Promise<JsValue>;
   ensureMarkers?(acceptance:JsValue):Promise<void>;
-  resumeCloud(acceptance: JsValue, context: JsHostContext): Promise<WriterAck & { expires_in_seconds: number; deviceContributing?: boolean }>;
+  resumeCloud(acceptance: JsValue, context: JsHostContext): Promise<WriterAck & { expires_in_seconds: number }>;
   append(request: Writer & { sink: OpaqueHostHandle; offset: string; length: number }, context: JsHostContext): Promise<WriterAck>;
   submit(request: Writer & { evidence: JsValue; eof: JsValue }, context: JsHostContext): Promise<void>;
 }
 
 declare const performance: { now(): number };
 const recovering = new Set<string>();
-export type LocalWifiRecoveryResult = 'direct_published' | 'return_ble' | 'return_marked_ble' | 'await_device_return' | 'dormant' | 'needs_reconciliation' | 'needs_device' | 'await_publication' | 'pending_confirmation' | 'stopped' | 'pending_upload';
+export type LocalWifiRecoveryResult = 'dormant' | 'needs_reconciliation' | 'needs_device' | 'await_publication' | 'pending_confirmation' | 'stopped' | 'pending_upload';
 
 /** One attempt per wake. Keep the durable record until separate receipt/CONFIRM reconciliation. */
 export async function resumeLocalWifiDelivery(owner: LocalWifiRecoveryOwner,
@@ -155,10 +154,6 @@ export async function resumeLocalWifiDelivery(owner: LocalWifiRecoveryOwner,
     const lease = await step(() => owner.resumeCloud(acceptance, context));
     const current = await reconcile(lease.status);
     if (current !== 'verify_file') return current;
-    if (lease.deviceContributing) {
-      if (lease.expires_in_seconds !== 0 || !/^[1-9][0-9]*$/.test(lease.writer_epoch)) throw mismatch();
-      return 'pending_upload';
-    }
     const limits = { writer_epoch: lease.writer_epoch, expires_in_seconds: lease.expires_in_seconds };
     const plan = (status: JsValue, ack: JsValue = null) => {
       const part = fields(rpc('PlanDeliveryPart', { writer: limits, status, ack }));

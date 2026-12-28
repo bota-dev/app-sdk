@@ -95,7 +95,6 @@ interface Options {
   peripheralId: string;
   maximumWriteBytes: number;
   gatt<T>(context: JsHostContext, body: () => Promise<T>): Promise<T>;
-  radioAttempt?: { disabled: boolean };
   isLinkRetired?(): boolean;
   onHandoverDispatch?(context: JsHostContext): void;
   checkOwner(context: JsHostContext): void;
@@ -149,56 +148,6 @@ export class JsLocalWifiTransfer {
   private pair?: { id: number; started: number; duration: number; grantId: number[]; prepared: number[] };
   private handover: Handover | undefined;
   private dispatchStarted = false;
-  private nextRouteCheck = 0;
-  private direct?: JsValue;
-  private stopped = false;
-
-  // Sample only at verified durable boundaries. Never make BLE a liveness
-  // dependency for a committed download or trust a provisioning acknowledgement.
-  private async checkDirect(end:string, proof:JsValue, context:JsHostContext) {
-    if (this.options.radioAttempt?.disabled || !this.handover || !this.options.delivery?.releaseDirect ||
-        !this.pair || end === this.request.ciphertext_length || this.options.isLinkRetired?.() ||
-        performance.now() < this.nextRouteCheck || !this.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS) return;
-    this.nextRouteCheck = performance.now()+1500;
-    const endpoint=this.address('CHAR_LOCAL_WIFI_RADIO_STATUS');
-    const read = async () => {
-      try {
-        const value=await this.options.gatt(context,()=>this.options.ports.ble.read(endpoint,context));
-        return obj(this.rpc('RadioStatus',{bytes:Array.from(bytes(value))}));
-      } catch (error) {
-        if (this.options.radioAttempt) this.options.radioAttempt.disabled = true;
-        throw error;
-      }
-    };
-    const eligible=(s:Plan)=> s.transfer===4 && s.sta===2 && s.route===2 && s.constraint===0 &&
-      (number(s.available)&0x20)!==0 && s.sequence!==0xffffffff;
-    try {
-      if (this.markerHttps) {
-        const feature = this.address('CHAR_LOCAL_WIFI_RETURN');
-        const flags=await this.options.gatt(context,()=>this.options.ports.ble.read(feature,context));
-        // Direct handoff also needs scoped OFF lookup if the grant expires before EOF.
-        if (!this.descriptor || !(flags instanceof Uint8Array) || flags.length!==2 || flags[0]!==1 || flags[1]!==3) {
-          this.nextRouteCheck=Infinity;
-          return;
-        }
-      }
-      const before=await read();
-      if (!eligible(before)) return;
-      const after=await read();
-      if (!eligible(after) || after.sequence!==before.sequence) return;
-    } catch {
-      this.check(context);
-      this.nextRouteCheck=Infinity;
-      return;
-    }
-    this.check(context);
-    if (this.options.radioAttempt?.disabled || this.options.isLinkRetired?.()) return;
-    this.direct={...obj(obj(this.delivery).acceptance),action:'release',reader_released:true,
-      request_id:Buffer.from(this.pair.grantId).toString('hex'),prefix_bytes:end,
-      ...(this.markerHttps ? {descriptor_sha256:markerDigest(this.options.core,this.descriptor!,String(this.request.transport_session_id)).toString('hex')} : {}),
-      prefix_sha256:Buffer.from(bytes(proof)).toString('hex')};
-    throw new BotaJsHostError('BOTA_UPLOAD_PENDING',context.operation);
-  }
   private envelopeHash?: string;
   private staged?: { item: BatchMember; plan: Plan; resume: () => Promise<Plan>; result?: Result };
 
@@ -863,7 +812,7 @@ export class JsLocalWifiTransfer {
           },
           release:async (_,action,c)=>{
             if (action==='stop') current.handover?.cancel();
-            current.stopped = await current.handover?.release(c) === true;
+            await current.handover?.release(c);
           },
         },
         receive:async (_,reader,c)=>{
@@ -1094,7 +1043,6 @@ export class JsLocalWifiTransfer {
         // Report new durable bytes only. Final byte progress ends the switch
         // window, while FINISH and the device receipt still gate completion.
         this.options.onProgress?.(end, decimal(this.request.ciphertext_length));
-        await this.checkDirect(end,proof.sha256,context);
       } finally { value.fill(0); }
     }
   }
@@ -1135,7 +1083,7 @@ export class JsLocalWifiTransfer {
     if (this.pair) {
       const cleanup = { ...this.context!, signal: new AbortController().signal };
       try {
-        if (!failure && this.handover) this.stopped = await this.handover.release(cleanup) === true;
+        if (!failure && this.handover) await this.handover.release(cleanup);
       } catch (error) {
         // The original grant stays pending for authenticated history. Never infer OFF.
         if ((error as { code?: string })?.code === 'cleanup_incomplete') failure ??= error;
@@ -1194,11 +1142,6 @@ export class JsLocalWifiTransfer {
     // Cloud publication/receipt keeps its existing owner and storage listener,
     // but no longer needs the hotspot control key or its short expiry timer.
     if (this.transferred && !this.controlAttempted) this.retireControl();
-    if (this.direct && this.stopped && this.context && !this.context.signal.aborted) {
-      const release = this.direct;
-      this.direct = undefined;
-      await this.step(this.context,()=>this.options.delivery!.releaseDirect!(release,this.context!));
-    }
   }
   // Stop can race an earlier reply. ControlOpen already authenticated this frame.
   // Let Rust validate its session and command. Only CLOSE can acknowledge shutdown.

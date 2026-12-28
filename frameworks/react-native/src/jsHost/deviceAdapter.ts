@@ -1310,7 +1310,6 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
                   executor.handoverDispatched(owner);
                   lease.handoverDispatched = true;
                 },
-                radioAttempt: deviceControls.transferRadio(operationId),
                 isLinkRetired: () => retiredPhysicalGenerations.has(lease.physicalGeneration),
                 gatt: (owner, body) => executor.gatt(owner, body), onCleanupFailure: error => executor.markCleanupFailed(error) });
               v2Hosts.set(operationId, host);

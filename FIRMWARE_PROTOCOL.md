@@ -1846,21 +1846,13 @@ Existing profile 2 peers still require BLE. See the
 [integration checklist](docs/parity/local-wifi.md#https-handover-integration-checklist).
 The paired [B1 profile](protocol/local-wifi-transfer-extensions.md#b1-paired-firmware-interface)
 adds independent 0008 discovery and one lease for 2–8 preaccepted recordings.
-For 0006, ATT 0x81 and the two-party empty-writer transition, see the
-[paired direct contract](protocol/local-wifi-transfer-extensions.md#paired-direct-http-contract).
-Use the [return attempt rules](protocol/local-wifi-transfer-extensions.md#recovery-across-attempts)
-for a fresh time window. Read 0009 separately before proposing a retained
-Wi-Fi prefix over BLE. A device with matching grant identity and a verified
-STA route may [offer ciphertext contribution](protocol/local-wifi-transfer-extensions.md#device-contribution-after-finish)
-after FINISH and OFF. The Dashboard holder keeps the original EOF and all
-marker publication and confirmation duties. See the
-[verified return contract](protocol/local-wifi-transfer-extensions.md#verified-return-and-terminal-publication)
-for direct publication, nonempty returns, scoped OFF lookup on 000A and
-the negotiated marked transfer before FINISH. Use [marked writer recovery](protocol/local-wifi-transfer-extensions.md#recovery-of-a-marked-direct-writer)
-for explicit release, retry epochs and original EOF requirements. Before advertising both
-features, qualify [expired marked recovery](protocol/local-wifi-transfer-extensions.md#expired-marked-grant-before-eof)
-including persisted OFF lookup after reboot, fresh nonce and the replacement signed BLE owner. Local Wi-Fi 000A and
-storage STATUS_V2 000A belong to different services and cannot substitute for each other.
+See the [radio controls](protocol/local-wifi-transfer-extensions.md#sta-controls-during-transfer-and-switching-links)
+for 0006 and ATT 0x81. A new STA route leaves the phone in charge.
+For [recovery before EOF](protocol/local-wifi-transfer-extensions.md#expired-marked-grant-before-eof)
+qualify OFF on Local Wi-Fi 000A, a fresh nonce and a signed replacement.
+Without a mutually verified prefix, transfer the full recording from zero.
+Only cloud publication proves upload success. Device cleanup still needs
+the signed receipts and terminal storage STATUS_V2 on storage 000A.
 Both single-recording modes release the hotspot after one recording.
 A marker bundle and its audio share the same hotspot.
 

@@ -32,11 +32,11 @@ export type BotaUploadBackendAdapter = Partial<Omit<BackendSpec, 'getConstants'>
   downloadAcceptedBatch?: JsEncryptedUploadV2Backend['downloadAcceptedBatch'];
   listOfflineDeliveries?(scopeJSON: string, signal: AbortSignal): Promise<string[]>;
   abandonOfflineDelivery?(inputJSON: string): Promise<'stopped'>;
-  resumeOfflineDelivery?(inputJSON: string, wake: boolean, retire?: () => Promise<boolean>): Promise<import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult>;
+  resumeOfflineDelivery?(inputJSON: string, wake: boolean): Promise<import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult>;
   remainingRelayMs?(operationId: string): number | undefined;
   prepareWithRecovery?(inputJSON: string, pendingPhase?: EncryptedUploadV2PendingCreate['phase'],
     onState?: EncryptedUploadV2SyncTarget['onRecoveryState'],
-    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'confirmationOnly' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64' | 'onHandoverState' | 'onDirectTransfer' | 'batch' | 'directReturnKey' | 'onDirectReturned'>): Promise<string>;
+    recovery?: Pick<EncryptedUploadV2SyncTarget, 'allowCreate' | 'confirmationOnly' | 'priorAuthorizationNonceSha256' | 'priorRecoveryNonceBase64' | 'onHandoverState' | 'batch'>): Promise<string>;
   inspectManagedRecovery?(captureJSON: string, signal: AbortSignal): Promise<{ transport: 'ble' | 'local_wifi' } | undefined>;
 };
 

@@ -1,5 +1,10 @@
 # Recordings and uploads
 
+A local file, FINISH or a submitted upload stays pending until the cloud confirms publication
+for that recording. Preserve the device source until signed confirmation completes. If a link
+change cannot reuse a checkpoint, retry the whole file from zero after resolving the previous
+owner and verifying fresh authorization. No offline retention period is guaranteed.
+
 Read this before you change recording control, recording state, legacy transfer,
 upload recovery, markers, streaming status, local WiFi transfer, or recording
 edits. The v2 profile is in [Encrypted Upload v2](encrypted-upload-v2.md).

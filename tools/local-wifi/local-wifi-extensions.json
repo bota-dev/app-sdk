@@ -1,100 +1,10 @@
 {
-  "verified_return": {
+  "off_lookup": {
     "uuid": "B07A000B-000A-1000-8000-00805F9B34FB",
-    "capability_hex": "0103",
+    "capability_hex": "0101",
     "off_request_hex": "010108080808080808080808080808080808101112131415161718191a1b1c1d1e1f",
     "off_response_hex": "010108080808080808080808080808080808101112131415161718191a1b1c1d1e1f00",
-    "reject_closing_hex": "010108080808080808080808080808080808101112131415161718191a1b1c1d1e1f04",
-    "release_device": {
-      "action": "release_device",
-      "request_id": "08080808080808080808080808080808",
-      "return_id": "09090909090909090909090909090909",
-      "session_id": "00000000-0000-4000-8000-000000000009",
-      "committed_bytes": "1048576",
-      "writer_epoch": "1"
-    },
-    "restore": {
-      "action": "restore"
-    },
-    "accept_marked": {
-      "action": "accept_marked",
-      "request_id": "08080808080808080808080808080808",
-      "descriptor_sha256": "951ae804dcfa5f4b831a894e91fa312ac88390f46c2f55dae44fcd19b5fdd7cb",
-      "off": true,
-      "route": 2,
-      "recording_uuid": "02020202-0202-0202-0202-020202020202",
-      "recording_generation": 3
-    },
-    "marked_recovery": {
-      "release_contributor": {
-        "action": "release",
-        "writer_epoch": "3"
-      },
-      "dashboard_status": {
-        "state": "needs_reconciliation",
-        "request_id": "08080808080808080808080808080808",
-        "recording_id": "rec_example",
-        "profile": "encrypted_upload_v2",
-        "session_id": "01010101-0101-0101-0101-010101010101",
-        "owner_revision": 5,
-        "can_resume_with_eof": true,
-        "writer_epoch": "3"
-      },
-      "expired_grant_without_eof": {
-        "dashboard_status": {
-          "state": "needs_reconciliation",
-          "request_id": "08080808080808080808080808080808",
-          "recording_id": "rec_example",
-          "profile": "encrypted_upload_v2",
-          "session_id": "01010101-0101-0101-0101-010101010101",
-          "owner_revision": 5,
-          "writer_epoch": "3",
-          "can_resume_with_eof": true,
-          "can_reauthorize_ble": true,
-          "descriptor_sha256": "951ae804dcfa5f4b831a894e91fa312ac88390f46c2f55dae44fcd19b5fdd7cb",
-          "delivery_id": "31313131313131313131313131313131"
-        },
-        "dashboard_request": {
-          "action": "reauthorize_marked_ble",
-          "request_id": "08080808080808080808080808080808",
-          "delivery_id": "31313131313131313131313131313131",
-          "descriptor_sha256": "951ae804dcfa5f4b831a894e91fa312ac88390f46c2f55dae44fcd19b5fdd7cb",
-          "writer_epoch": "3",
-          "off": true,
-          "auth_nonce_base64": "ICEiIyQlJicoKSorLC0uLw=="
-        },
-        "dashboard_reply": {
-          "state": "phone",
-          "request_id": "08080808080808080808080808080808",
-          "recording_id": "rec_example",
-          "marked_ble_return": true,
-          "writer_epoch": "3",
-          "profile": "encrypted_upload_v2",
-          "session_id": "32323232-3232-4232-8232-323232323232",
-          "owner_revision": 6
-        }
-      },
-      "retry_device": {
-        "action": "accept_marked",
-        "request_id": "08080808080808080808080808080808",
-        "descriptor_sha256": "951ae804dcfa5f4b831a894e91fa312ac88390f46c2f55dae44fcd19b5fdd7cb",
-        "off": true,
-        "route": 2,
-        "recording_uuid": "02020202-0202-0202-0202-020202020202",
-        "recording_generation": 3,
-        "previous_writer_epoch": "3"
-      },
-      "retry_result": {
-        "state": "device",
-        "request_id": "08080808080808080808080808080808",
-        "recording_id": "rec_example",
-        "profile": "encrypted_upload_v2",
-        "session_id": "01010101-0101-0101-0101-010101010101",
-        "owner_revision": 5,
-        "writer_epoch": "4",
-        "committed_bytes": "1048576"
-      }
-    }
+    "reject_closing_hex": "010108080808080808080808080808080808101112131415161718191a1b1c1d1e1f04"
   },
   "prefix": {
     "uuid": "B07A000B-0009-1000-8000-00805F9B34FB",
@@ -107,33 +17,6 @@
       "0203",
       "01"
     ]
-  },
-  "release_device": {
-    "action": "release_device",
-    "request_id": "12121212121212121212121212121212",
-    "session_id": "01010101-0101-4101-8101-010101010101",
-    "return_id": "34343434343434343434343434343434"
-  },
-  "contribution": {
-    "ready": {
-      "action": "ready",
-      "route": 2,
-      "off": true,
-      "grant_id": "45454545454545454545454545454545",
-      "owner_revision": 3,
-      "manifest_sha256": "6565656565656565656565656565656565656565656565656565656565656565",
-      "ciphertext_sha256": "8787878787878787878787878787878787878787878787878787878787878787"
-    },
-    "writing": {
-      "state": "writing",
-      "committed_bytes": "1048576",
-      "writer_epoch": "3",
-      "owner_revision": 3
-    },
-    "release": {
-      "action": "release",
-      "writer_epoch": "3"
-    }
   },
   "batch": {
     "uuid": "B07A000B-0008-1000-8000-00805F9B34FB",

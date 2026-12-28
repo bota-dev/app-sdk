@@ -1668,89 +1668,23 @@ test('B1 managed sibling keeps the parent registration and owns a separate scope
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
 
-for(const channel of ['local_wifi','ble'])test('direct return verifies the successor nonce and recovers after a lost response via '+channel,async()=>{
-  const request_id='8'.repeat(32);
-  let state='pending', attempts=0;
-  const target=prepared({session_id:SUCCESSOR,owner_revision:4,channel,lease_supported:true,offline_delivery_v1:true},9);
-  const f=fixture((url,request)=>{
-    if (url.endsWith(preparePath)) return response(url,200,prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true,direct_delivery_v1:true}));
-    if (url.endsWith('/delivery/direct')){
-      if (request.method==='GET') return response(url,200,{state,request_id});
-      const body=JSON.parse(request.body);
-      assert.equal(body.request_id,request_id);
-      if(body.action==='release')return response(url,200,{state,request_id});
-      assert.equal(body.channel,channel);
-      assert.equal(body.auth_nonce_base64,Buffer.alloc(16,9).toString('base64'));
-      state='phone';
-      if (++attempts===1) throw new Error('lost return response');
-      return response(url,200,{state,request_id,profile:target.profile,session_id:SUCCESSOR,owner_revision:4});
-    }
-    assert.ok(url.endsWith(SUCCESSOR));
-    return response(url,200,target);
-  },{relayLease:true,localWifiHandover:true,checkScope(){}});
-  f.options.fetch.supportsFileRange=true;
-  f.options.files.open=async()=>assert.fail();
-  try {
-    f.nonceState.value='07'.repeat(16);
-    await f.backend.prepare(requestFor('source','local_wifi'));
-    const registration=f.materials.get('source').localWifiDelivery;
-    registration.onDispatch();registration.onActive();
-    await registration.releaseDirect({action:'release',request_id,reader_released:true,
-      identity:{session_id:SESSION,owner_revision:2}},f.context('source'));
-    await f.backend.cancel('source');
-    state='device';
-    await assert.rejects(f.backend.prepare(requestFor('owned',channel)),{code:'BOTA_UPLOAD_DIRECT_OWNER'});
-    assert.equal(await f.backend.resumeOfflineDelivery(requestFor('poll-device','local_wifi'),true),'await_device_return');
-    state='returning';
-    assert.equal(await f.backend.resumeOfflineDelivery(requestFor('poll-ready','local_wifi'),true),'return_ble');
-    f.nonceState.value='09'.repeat(16);
-    const recovered=JSON.parse(await f.backend.prepare(requestFor('return',channel)));
-    assert.equal(recovered.uploadSessionId,SUCCESSOR);
-    assert.equal(recovered.ownerRevision,4);
-    assert.equal(attempts,2);
-    assert.equal([...f.journal.keys()].some(k=>k.endsWith('/direct')),false);
-  } finally { await f.backend.dispose(); f.core.dispose(); }
-});
-
-test('a direct publication retires only the matching source after the host acknowledges it',async()=>{
-  const request_id='8'.repeat(32);
-  let state='pending',revision=1;
-  const f=fixture((url)=>{
-    if(url.endsWith(preparePath)) return response(url,200,prepared({channel:'local_wifi',lease_supported:true,
-      offline_delivery_v1:true,direct_delivery_v1:true}));
-    assert.ok(url.endsWith('/delivery/direct'));
-    return response(url,200,{state,request_id,profile:'encrypted_upload_v2',recording_id:'rec_1',
-      session_id:SUCCESSOR,owner_revision:3,source_session_id:SESSION,source_owner_revision:revision,
-      completion_receipt_sha256:hex(receipt)});
-  },{relayLease:true,localWifiHandover:true,checkScope(){}});
-  f.options.fetch.supportsFileRange=true;
-  f.options.files.open=async()=>assert.fail();
-  try {
-    f.nonceState.value='07'.repeat(16);
-    await f.backend.prepare(requestFor('source','local_wifi'));
-    const registration=f.materials.get('source').localWifiDelivery;
-    registration.onDispatch();registration.onActive();
-    await registration.releaseDirect({action:'release',request_id,reader_released:true,
-      identity:{session_id:SESSION,owner_revision:2}},f.context('source'));
-    await f.backend.cancel('source');
-    state='published';
-    const poll=(op,retire)=>f.backend.resumeOfflineDelivery(requestFor(op,'local_wifi'),true,retire);
-    await assert.rejects(poll('stale',assert.fail),{code:'BOTA_UPLOAD_IDENTITY_CONFLICT'});
-    revision=2;
-    assert.equal(await poll('paused',async()=>false),'direct_published');
-    assert.equal([...f.journal.keys()].some(k=>k.endsWith('/direct')),true);
-    assert.equal(await poll('retire',async()=>true),'direct_published');
-    assert.equal([...f.journal.keys()].some(k=>k.endsWith('/direct')),false);
-  } finally {await f.backend.dispose();f.core.dispose();}
-});
-
-for (const off of [false,true]) test('BLE recovery of a preaccepted Wi-Fi reader requires scoped OFF '+off,async()=>{
-  const prior=prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true});
+for (const marked of [false,true]) for (const off of [false,true]) test('BLE recovery of a preaccepted Wi-Fi reader requires scoped OFF '+off+' marked '+marked,async()=>{
+  const capture=(op,channel)=>{
+    const input=JSON.parse(requestFor(op,channel));
+    if (marked) input.recording.markersRequired=true;
+    return JSON.stringify(input);
+  };
+  const prior=prepared({channel:'local_wifi',lease_supported:true,...(marked?{markers_required:true,marked_offline_delivery_v1:true}:{offline_delivery_v1:true})});
   const child=prepared({channel:'ble',session_id:SUCCESSOR,owner_revision:3,lease_supported:true},9);
   const acceptance={identity:{session_id:SESSION,owner_revision:2,authorization_sha256:prior.authorization_sha256,
     manifest_sha256:hex(manifest)},state:'accepted',delivery_id:'a'.repeat(32)};
   let probes=0,requests=0;
   const f=fixture((url,req)=>{
+    if(url.includes('/markers/authorization?')) {
+      const marker=Buffer.alloc(280,3);
+      return response(url,200,{profile:'recording-markers/1',context_base64:Buffer.alloc(176,2).toString('base64'),
+        authorization_base64:marker.toString('base64'),authorization_sha256:hex(marker)});
+    }
     if(url.endsWith(preparePath)||url.endsWith(SESSION))return response(url,200,prior);
     if(url.endsWith('/delivery'))return response(url,200,{...acceptance,committed_bytes:'0'});
     if(url.endsWith('/recover')){
@@ -1771,7 +1705,7 @@ for (const off of [false,true]) test('BLE recovery of a preaccepted Wi-Fi reader
   f.options.fetch.supportsFileRange=true;
   f.options.files.open=async()=>assert.fail();
   try {
-    const input=requestFor('hotspot','local_wifi');
+    const input=capture('hotspot','local_wifi');
     f.nonceState.value='07'.repeat(16);
     await f.backend.prepare(input);
     await f.backend.cancel('hotspot');
@@ -1779,10 +1713,10 @@ for (const off of [false,true]) test('BLE recovery of a preaccepted Wi-Fi reader
     const {journalKey}=f.core.codec('encryptedUploadV2LocalIdentity',{scope:scope.scopeKey,serialNumber:scope.serialNumber,recording});
     const key='encrypted-upload-v2/'+journalKey+'/local-wifi/';
     const meta={namespace:scope.scopeKey,scope:scope.scopeKey,sinkId:f.sink.id};
-    f.journal.set(key+'delivery',{...meta,delivery:{acceptance}});
+    f.journal.set(key+'delivery',{...meta,delivery:{acceptance,...(marked?{eof:Array(127).fill(4),local_bytes:recording.ciphertextLength}:{})}});
     f.journal.set(key+'handover',{...meta,phase:'active',grantId:Array(16).fill(8)});
     f.nonceState.value='09'.repeat(16);
-    const resume=f.backend.prepare(requestFor('ble-resume','ble'));
+    const resume=f.backend.prepare(capture('ble-resume','ble'));
     if(!off)await assert.rejects(resume,{code:'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED'});
     else assert.equal(JSON.parse(await resume).uploadSessionId,SUCCESSOR);
     assert.equal(probes,1);
@@ -1925,148 +1859,4 @@ test('confirmation-only admission checks the scoped publication without a create
     assert.equal(f.calls.length,2);
     assert.ok(f.calls.every(c=>c.url.endsWith(SESSION) && c.request.method==='GET'));
   } finally { await f.backend.dispose(); f.core.dispose(); }
-});
-
-test('a released marked writer cannot cause a phone takeover without a matching identity and original EOF', async () => {
-  const request_id = '8'.repeat(32);
-  const original = prepared({ channel:'local_wifi', markers_required:true, lease_supported:true,
-    marked_offline_delivery_v1:true, marked_direct_v1:true,marked_ble_recovery_v1:true });
-  const marker = Buffer.alloc(280, 3);
-  const released = { state:'needs_reconciliation', request_id, profile:'encrypted_upload_v2',
-    recording_id:'rec_1', session_id:SESSION, owner_revision:2, can_resume_with_eof:true, writer_epoch:'3' };
-  const f = fixture((url, req) => {
-    if (url.endsWith(preparePath)) return response(url,200,original);
-    if (url.includes('/markers/authorization?')) return response(url,200,{ profile:'recording-markers/1',
-      context_base64:Buffer.alloc(176,2).toString('base64'), authorization_base64:marker.toString('base64'),
-      authorization_sha256:hex(marker) });
-    assert.ok(url.endsWith('/delivery/direct'));
-    return response(url,200,req.method === 'GET' ? released : { state:'pending', request_id });
-  }, { relayLease:true, localWifiHandover:true, checkScope() {}, verifyWifiOff:assert.fail });
-  const marked = id => {
-    const request = JSON.parse(requestFor(id,'local_wifi'));
-    request.recording.markersRequired = true;
-    return JSON.stringify(request);
-  };
-  f.options.fetch.supportsFileRange = true;
-  f.options.files.open = async () => assert.fail();
-  try {
-    f.nonceState.value = '07'.repeat(16);
-    delete original.marked_ble_recovery_v1;
-    await f.backend.prepare(marked('old-service'));
-    assert.equal(f.materials.get('old-service').localWifiDelivery.releaseDirect, undefined);
-    await f.backend.cancel('old-service');
-    original.marked_ble_recovery_v1 = true;
-    await f.backend.prepare(marked('source'));
-    const registration = f.materials.get('source').localWifiDelivery;
-    registration.onDispatch();
-    registration.onActive();
-    await registration.releaseDirect({action:'release', request_id, reader_released:true, descriptor_sha256:'1'.repeat(64),
-      identity:{ session_id:SESSION, owner_revision:2 }}, f.context('source'));
-    await f.backend.cancel('source');
-    const {scope,recording} = JSON.parse(marked('read'));
-    const {journalKey} = f.core.codec('encryptedUploadV2LocalIdentity',{scope:scope.scopeKey,serialNumber:scope.serialNumber,recording});
-    const key = 'encrypted-upload-v2/'+journalKey+'/local-wifi/delivery';
-    f.journal.set(key,{namespace:scope.scopeKey,scope:scope.scopeKey,sinkId:f.sink.id,delivery:{eof:null}});
-    f.calls.length = 0;
-    const poll = op => f.backend.resumeOfflineDelivery(marked(op),true,assert.fail);
-    released.owner_revision = 3;
-    await assert.rejects(poll('wrong-owner'),{code:'BOTA_UPLOAD_IDENTITY_CONFLICT'});
-    released.owner_revision = 2;
-    released.writer_epoch = '0';
-    await assert.rejects(poll('stale-epoch'),{code:'BOTA_UPLOAD_IDENTITY_CONFLICT'});
-    released.writer_epoch = '3';
-    assert.equal(await poll('no-eof'),'needs_reconciliation');
-    assert.equal(f.calls.length,3);
-    assert.ok(f.calls.every(c => c.url.endsWith('/delivery/direct') && c.request.method === 'GET'));
-    assert.ok(f.journal.has(key));
-  } finally { await f.backend.dispose(); f.core.dispose(); }
-});
-
-test('expired marked grant returns via a trusted OFF probe and replays one nonce-bound BLE successor after response loss', async () => {
-  const request_id='8'.repeat(32), descriptor_sha256='c'.repeat(64), delivery_id='a'.repeat(32);
-  const source=prepared({channel:'local_wifi',markers_required:true,lease_supported:true,
-    marked_offline_delivery_v1:true,marked_direct_v1:true,marked_ble_recovery_v1:true});
-  const target=prepared({channel:'ble',session_id:SUCCESSOR,owner_revision:3,lease_supported:true},9);
-  const marker=Buffer.alloc(280,3);
-  const acceptance={state:'accepted',delivery_id,identity:{session_id:SESSION,owner_revision:2,
-    authorization_sha256:source.authorization_sha256,manifest_sha256:hex(manifest)}};
-  const expired={state:'needs_reconciliation',request_id,descriptor_sha256,delivery_id,can_resume_with_eof:true,
-    can_reauthorize_ble:true,writer_epoch:'2',profile:source.profile,recording_id:'rec_1',session_id:SESSION,owner_revision:2};
-  const returned={state:'phone',request_id,writer_epoch:'2',marked_ble_return:true,profile:target.profile,
-    session_id:SUCCESSOR,owner_revision:3,recording_id:'rec_1'};
-  let status=expired, off=false, attempts=0, verified=0, lost=true, swapped=0;
-  const f=fixture((url,req)=>{
-    if (url.endsWith(preparePath)) return response(url,200,source);
-    if (url.includes('/markers/authorization?')) return response(url,200,{profile:'recording-markers/1',
-      context_base64:Buffer.alloc(176,2).toString('base64'),authorization_base64:marker.toString('base64'),authorization_sha256:hex(marker)});
-    if (url.endsWith('/delivery/direct')) {
-      if (req.method==='GET') return response(url,200,status);
-      const body=JSON.parse(req.body);
-      if (body.action==='release') return response(url,200,{state:'pending',request_id});
-      assert.ok(off);
-      assert.deepEqual(body,{action:'reauthorize_marked_ble',request_id,descriptor_sha256,delivery_id,off:true,
-        writer_epoch:'2',auth_nonce_base64:Buffer.alloc(16,9).toString('base64')});
-      attempts++;
-      status=returned;
-      if (lost) throw new Error('response lost');
-      return response(url,200,returned);
-    }
-    assert.ok(url.endsWith(SUCCESSOR),url);
-    return response(url,200,target);
-  },{relayLease:true,localWifiHandover:true,checkScope(){},
-    async verifyWifiOff(_,grant){
-      assert.equal(Buffer.from(grant).toString('hex'),request_id);
-      if (!off) throw new Error('unknown OFF');
-      verified++;
-    }});
-  f.options.fetch.supportsFileRange=true;
-  f.options.files.open=async()=>assert.fail();
-  const marked=(op,channel='local_wifi')=>{
-    const data=JSON.parse(requestFor(op,channel));
-    data.recording.markersRequired=true;
-    return JSON.stringify(data);
-  };
-  try {
-    f.nonceState.value='07'.repeat(16);
-    await f.backend.prepare(marked('source'));
-    const registration=f.materials.get('source').localWifiDelivery;
-    registration.onDispatch();registration.onActive();
-    await registration.releaseDirect({...acceptance,action:'release',request_id,reader_released:true,descriptor_sha256},f.context('source'));
-    await f.backend.cancel('source');
-    const {scope,recording}=JSON.parse(marked('old'));
-    const {journalKey}=f.core.codec('encryptedUploadV2LocalIdentity',{scope:scope.scopeKey,serialNumber:scope.serialNumber,recording});
-    const key='encrypted-upload-v2/'+journalKey+'/local-wifi/delivery';
-    const direct=[...f.journal.keys()].find(k=>k.endsWith('/direct'));
-    const directReturnKey=direct.split('/')[1];
-    const restore=op=>f.backend.prepareWithRecovery(marked(op,'ble'),undefined,undefined,
-      {allowCreate:false,directReturnKey,async onDirectReturned(){swapped++;}});
-    f.journal.set(key,{namespace:scope.scopeKey,scope:scope.scopeKey,sinkId:f.sink.id,delivery:{acceptance,eof:null}});
-    status={...expired,descriptor_sha256:'2'.repeat(64)};
-    await assert.rejects(restore('stale'),{code:'BOTA_UPLOAD_IDENTITY_CONFLICT'});
-    status=expired;
-    assert.equal(await f.backend.resumeOfflineDelivery(marked('poll'),true),'return_marked_ble');
-    f.journal.get(key).delivery.eof=Array(128).fill(0);
-    await assert.rejects(restore('full-unverified'),{code:'BOTA_UPLOAD_IDENTITY_CONFLICT'});
-    f.journal.get(key).delivery.eof=Array(127).fill(4);
-    assert.equal(await f.backend.resumeOfflineDelivery(marked('truncated'),true),'return_marked_ble');
-    await assert.rejects(restore('still-on'),{code:'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED'});
-    assert.equal(attempts,0);
-    off=true;
-    f.nonceState.value='09'.repeat(16);
-    await assert.rejects(restore('lost'));
-    assert.ok(attempts>0);
-    assert.equal(swapped,0);
-    assert.ok(f.journal.has(key) && f.journal.has(direct));
-    assert.equal(await f.backend.resumeOfflineDelivery(marked('resume'),true),'return_marked_ble');
-    lost=false;
-    f.nonceState.value='0a'.repeat(16);
-    const next=JSON.parse(await restore('reconnect'));
-    assert.equal(next.uploadSessionId,SUCCESSOR);
-    assert.equal(next.ownerRevision,3);
-    assert.equal(swapped,1);
-    assert.equal(verified,1);
-    assert.equal(f.journal.has(key)||f.journal.has(direct),false);
-    assert.equal(f.calls.filter(c=>c.url.endsWith(preparePath)).length,1);
-    assert.equal(f.calls.some(c=>c.url.endsWith('/resume-cloud')),false);
-  } finally {await f.backend.dispose();f.core.dispose();}
 });

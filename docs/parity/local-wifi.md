@@ -1,5 +1,10 @@
 # Local WiFi transport and recovery
 
+A local file, FINISH or a submitted upload stays pending until the cloud confirms publication
+for that recording. Preserve the device source until signed confirmation completes. If a link
+change cannot reuse a checkpoint, retry the whole file from zero after resolving the previous
+owner and verifying fresh authorization. No offline retention period is guaranteed.
+
 Local WiFi is an opt-in carrier for encrypted-v2 batch recordings.
 It reuses the current SDK task/provider, cloud recording, durable device owner
 and signed receipt/CONFIRM. Bluetooth remains the default. The manifest registers
