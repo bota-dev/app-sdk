@@ -342,8 +342,11 @@ If a sibling expires, retain its source and pending registration. Only a proven
 expiry permits a gap. A missing FINISH, unverified response or unknown outcome
 blocks selection. Preserve all other verified EOFs and return the leader's
 own evidence when available. After skipping an expired tail, CLOSE with the
-last finished grant. Report incomplete recordings separately and query each
-original cloud delivery. Never infer publication from the list or the local EOF.
+most recent still-valid grant with a verified, saved FINISH. This also applies
+when an already selected tail expires after GET and before dispatching FINISH.
+If no such grant remains, retain the originals and check OFF before retrying.
+An uncertain TAKEOVER or FINISH never permits closing on a previous grant.
+Report incomplete recordings separately and query each original cloud delivery. Never infer publication from the list or the local EOF.
 
 **Acceptance.** With no cellular data and BLE off after ACTIVE, transfer 9, 16 and
 17 recordings, including a marked recording across a page boundary. Require one

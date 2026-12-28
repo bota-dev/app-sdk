@@ -2349,21 +2349,32 @@ test('batch excludes marked tail before admission when missing '+missing, native
   } finally { await f.host.close(); }
 });
 
-for (const scenario of ['all','expired siblings','unknown FINISH']) test(
-  '000B stages 17 real receivers on one core, three B1 installs, one LINK_OPEN and one lease: '+scenario,native,async t=>{
+for (const {layout=[8,7,2],scenario='all',skipped=[],expires,shortened,secondPageEnd,unknown,mutation='finish'} of [
+  {layout:[7,2]}, {layout:[8,8]}, {layout:[8,7,2]}, {layout:Array(8).fill(8)},
+  {scenario:'expired siblings',skipped:[2,17]},
+  {scenario:'unknown FINISH',unknown:2},
+  {scenario:'unknown TAKEOVER at page boundary',unknown:9,mutation:'takeover'},
+  ...[1,9,17].map(expires=>({scenario:'expires after GET before FINISH at '+expires,expires})),
+  {scenario:'previous FINISH shortened its grant too',expires:17,shortened:16},
+  // A phone one second ahead reaches page two's cutoff at 1003s, before its individual 1004s grants.
+  {scenario:'CLOSE skips an expired page after the tail expires',expires:17,shortened:16,secondPageEnd:1004},
+  {scenario:'tail expires during unconfirmed FINISH',expires:17,unknown:17},
+]) test(
+  '000B stages '+layout.join('+')+' on one core, one LINK_OPEN and one lease: '+scenario,native,async t=>{
   const {downloadAcceptedBatch}=loadSource('localWifiBatch.ts');
   const sharedCore=core();
   t.after(()=>sharedCore.dispose?.());
-  const group=Array.from({length:17},(_,i)=>takeoverFixture({sharedCore,sequenceIndex:i+1}));
-  const first=group[0],last=group.at(-1),grants=[],pages=[],gets=[],posts=[];
-  const expired=new Set(scenario==='expired siblings'?[2,17]:[]);
-  const unknown=scenario==='unknown FINISH';
+  const group=Array.from({length:layout.reduce((a,b)=>a+b)},(_,i)=>takeoverFixture({sharedCore,sequenceIndex:i+1}));
+  const first=group[0],last=group.at(-1),grants=[],pages=[],actions=[];
   const ids=group.map((_,i)=>i+1),accepted=[],stored=[];
-  const eligible=ids.filter(id=>!expired.has(id));
-  if (expired.size) {
-    let clock=0;
+  const pageEndFor=id=>id>layout[0] && id<=layout[0]+layout[1] ? secondPageEnd : undefined;
+  const selected=ids.slice(0,unknown).filter(id=>!skipped.includes(id));
+  const completed=selected.filter(id=>id!==expires && id!==unknown);
+  let clock=0,gets=0;
+  if (skipped.length || expires) {
     t.mock.method(performance,'now',()=>clock);
-    first.options.onProgress=()=>{clock=1100000;};
+    if (skipped.length) first.options.onProgress=()=>{clock=1100000;};
+    if (expires===1) first.options.onProgress=()=>{clock=1002000;};
   }
   const key='encrypted-upload-v2/test/local-wifi/handover';
   let fragments=[],ack;
@@ -2371,13 +2382,18 @@ for (const scenario of ['all','expired siblings','unknown FINISH']) test(
     f.options.recordingId='rec_'+(index+1);
     if (index) {
       f.options.accepted=async()=>{accepted.push(index+1);};
-      f.options.stored=async()=>{assert.equal(f.pending().eof.length,128);stored.push(index+1);};
+      f.options.stored=async()=>{
+        assert.equal(f.pending().eof.length,128);
+        stored.push(index+1);
+        if (index+2===expires) clock=1002000;
+      };
     }
     const d=f.options.delivery,accept=d.accept,grant=d.handoverGrant;
     d.admissionRemainingMs=()=>250000;
     d.accept=async(...args)=>({...await accept(...args),delivery_id:(index+1).toString(16).padStart(32,'0')});
     d.handoverGrant=async(...args)=>JSON.stringify({...JSON.parse(await grant(...args)),
-      expires_in_seconds:expired.has(index+1)?1003:3900,grant_id:Buffer.alloc(16,128+index+1).toString('hex')});
+      expires_in_seconds:skipped.includes(index+1) || index+1===expires ? 1003 : pageEndFor(index+1) ?? 3900,
+      grant_id:Buffer.alloc(16,128+index+1).toString('hex')});
     if (index) f.options.isLinkRetired=()=>first.options.isLinkRetired();
     const ble=f.options.ports.ble, read=ble.read, write=ble.write;
     ble.read=(address,c)=>{
@@ -2387,7 +2403,7 @@ for (const scenario of ['all','expired siblings','unknown FINISH']) test(
     };
     ble.write=async(address,data,...args)=>{
       if (address.characteristicUuid!==f.metadata.CHAR_LOCAL_WIFI_SEQUENCE) return write(address,data,...args);
-      assert.equal(grants.length,3);
+      assert.equal(grants.length,layout.length);
       assert.equal(data.readUInt16BE(4),Buffer.concat(fragments).length);
       fragments.push(Buffer.from(data.subarray(6)));
       if (data[1]&2) {
@@ -2401,19 +2417,34 @@ for (const scenario of ['all','expired siblings','unknown FINISH']) test(
   }
   const join=last.options.ports.localWifi.join;
   last.options.ports.localWifi.join=async(...args)=>{
-    assert.deepEqual(pages,[8,7,2]);
+    assert.deepEqual(pages,layout);
     const lease=await join(...args);
-    return {...lease,open(plan,c){
-      assert.ok(plan.path.startsWith('/recordings/'+Buffer.alloc(4,eligible[gets.length]).toString('hex')+'-'));
-      gets.push(plan.path);
-      return lease.open(plan,c);
+    return {...lease,async open(plan,c){
+      const id=selected[gets++];
+      assert.ok(plan.path.startsWith('/recordings/'+Buffer.alloc(4,id).toString('hex')+'-'));
+      const reader=await lease.open(plan,c);
+      return {...reader,async close(){
+        await reader.close();
+        actions.push(['drained',id]);
+        // Bytes are durable, but no FINISH has been sent yet.
+        if (id===expires && !unknown) clock=1003000;
+      }};
     },async post(path,data,ms){
-      const old=last.saved.get(key);
-      posts.push([path.split('/').at(-1),data[16]-128]);
-      if (unknown && data[16]===130 && (path.endsWith('/finish') || path.endsWith('/status')))
+      const old=last.saved.get(key), op=path.split('/').at(-1), id=data[16]-128;
+      actions.push([op,id]);
+      if (id===unknown && (op===mutation || op==='status')) {
+        if (id===expires) clock=1003000;
         return {status:503,bytes:Buffer.alloc(0)};
-      last.saved.set(key,group[data[16]-129].saved.get(key));
-      try {return await lease.post(path,data,ms);}
+      }
+      last.saved.set(key,group[id-1].saved.get(key));
+      try {
+        const reply=await lease.post(path,data,ms);
+        if (pageEndFor(id) && (op==='takeover' || op==='finish'))
+          reply.bytes.writeUInt32LE(pageEndFor(id)-clock/1000,52);
+        if ((id===expires && op==='takeover') || (id===shortened && op==='finish'))
+          reply.bytes.writeUInt32LE(1003-clock/1000,52);
+        return reply;
+      }
       finally {last.saved.set(key,old);}
     }};
   };
@@ -2424,33 +2455,51 @@ for (const scenario of ['all','expired siblings','unknown FINISH']) test(
       const request=JSON.parse(body),n=request.items.length,wire=Buffer.alloc(261+n*192);
       wire.write('BOTAWFB1');wire.set([0,16,0,1,0,3,0,n],8);
       grants.push({wire,id:request.batch_id});
-      return JSON.stringify({...request,format:'bota-local-wifi-batch-v1',join_by:60,expires_at:3900,
+      return JSON.stringify({...request,format:'bota-local-wifi-batch-v1',join_by:60,
+        expires_at:grants.length===2 && secondPageEnd ? secondPageEnd : 3900,
         envelope_base64:wire.toString('base64')});
-    },()=>0);}
+    },()=>secondPageEnd ? 1000 : 0);}
   });
   try {
     const transfer=first.host.run(first.context,Array(32).fill(4));
     if (unknown) {
       await assert.rejects(transfer,{code:'local_wifi_outcome_unknown'});
-      assert.deepEqual(posts.slice(0,4),[['takeover',1],['finish',1],['takeover',2],['finish',2]]);
-      assert.ok(posts.some(([op,id])=>op==='status' && id===2));
-      assert.ok(posts.every(([,id])=>id<=2));
+    } else if (expires===1) {
+      // A sibling's durable EOF cannot stand in for the leader's own evidence.
+      await assert.rejects(transfer,{code:'local_wifi_interrupted'});
     } else {
       const result=await transfer;
       assert.equal(result.evidence.ciphertext_length,'330');
       assert.equal(result.manifest.length,580);
-      assert.deepEqual(posts,[...eligible.flatMap(id=>[['takeover',id],['finish',id]]),['close',eligible.at(-1)]]);
     }
   } finally {await first.host.close();}
   assert.deepEqual(accepted,ids.slice(1));
-  assert.deepEqual(stored,unknown?[]:eligible.slice(1));
-  assert.equal(gets.length,unknown?2:eligible.length);
+  assert.deepEqual(stored,completed.filter(id=>id!==1));
+  const expected=[];
+  for (const id of selected) {
+    expected.push(['takeover',id]);
+    if (id===unknown && mutation==='takeover') break;
+    expected.push(['drained',id]);
+    if (id!==expires || unknown) expected.push(['finish',id]);
+  }
+  assert.equal(gets,expected.filter(([op])=>op==='drained').length);
+  if (unknown) {
+    assert.deepEqual(actions.slice(0,expected.length),expected);
+    const queries=actions.slice(expected.length);
+    if (!expires) assert.ok(queries.length>0);
+    assert.ok(queries.every(([op,id])=>op==='status' && id===unknown));
+  } else {
+    const closeOn=secondPageEnd ? layout[0] : completed.findLast(id=>id!==shortened);
+    assert.deepEqual(actions,[...expected,['close',closeOn]]);
+  }
+  if (expires) assert.equal(group[expires-1].file().length,330);
   for (const name of ['write:16','join','commit','lease-close'])
     assert.equal(group.flatMap(f=>f.calls).filter(x=>x===name).length,1,name);
+  const pageIds=grants.flatMap((grant,i)=>Array(layout[i]).fill(grant.id));
   for (const [i,f] of group.entries()) {
-    if (expired.has(i+1) || (unknown && i>0)) assert.equal(f.pending().eof,null);
+    if (!completed.includes(i+1)) assert.equal(f.pending().eof,null);
     else assert.equal(f.pending().eof.length,128);
-    assert.equal(f.saved.get(key).batchId,grants[i<8?0:i<15?1:2].id);
+    assert.equal(f.saved.get(key).batchId,pageIds[i]);
   }
 });
 

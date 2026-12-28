@@ -38,7 +38,7 @@ type BatchResult<T> = Promise<T | PendingReply<T>>;
 
 
 interface BatchControl {
-  takeover(channel: ControlChannel, context: JsHostContext, batchDeadline: number): BatchResult<{ batchId: string; phase: 'active' }>;
+  takeover(channel: ControlChannel, context: JsHostContext, batchDeadline: number, deadlines: readonly number[]): BatchResult<{ batchId: string; phase: 'active' }>;
   select(channel: ControlChannel, item: BatchRecording, context: JsHostContext):
     BatchResult<ItemReply & { phase: 'selected' | 'expired' | 'revoked' }>;
   finish(channel: ControlChannel, item: BatchRecording, finish: Uint8Array, context: JsHostContext):
@@ -307,7 +307,7 @@ export async function downloadLocalWifiBatch(owner: BatchOwner, context: JsHostC
     if (!lease.commitHandover) throw failure('unsupported_capability');
     await owner.persist('pending', context);
     check();
-    const takeover = await resolve(control.takeover(lease, context, deadline));
+    const takeover = await resolve(control.takeover(lease, context, deadline, items.map(item => item.deadline)));
     if (takeover.batchId !== batchId || takeover.phase !== 'active') throw mismatch();
     uncertain = false;
     active = true;

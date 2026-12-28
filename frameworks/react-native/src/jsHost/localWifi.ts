@@ -779,15 +779,21 @@ export class JsLocalWifiTransfer {
       m.staged!.item.deadline, now() + (m.options.delivery!.admissionRemainingMs?.() ?? 0))));
     let admission = joinBy;
     let batchDeadline: number;
+    // The scheduler caps each grant by its signed page. Keep the same limits
+    // for TAKEOVER, skipped members, FINISH and cleanup retries.
+    let deadlines: readonly number[];
     let current = first;
     let lease: JsLocalWifiLease;
     const check = (ctx:JsHostContext) => { for (const m of members) m.check(ctx); };
-    const select = async (m: JsLocalWifiTransfer, ctx: JsHostContext) => {
+    const select = async (index: number, ctx: JsHostContext) => {
+      const m = members[index]!;
       const pair = m.pair!;
       const handover = m.handover = new Handover(pair.id,pair.grantId,pair.prepared,pair.started,pair.duration,lease,
-        (op,v)=>m.rpc(op,v),async()=>m.options.ports.randomBytes!(16),check,batchDeadline);
-      const cutoff = m === first ? admission : m.staged!.item.deadline;
+        (op,v)=>m.rpc(op,v),async()=>m.options.ports.randomBytes!(16),check,batchDeadline,deadlines[index]!);
+      const cutoff = m === first ? admission : deadlines[index]!;
       if (now() >= handover.readDeadline || (m === first && now() >= admission - 30000)) throw new BotaJsHostError('timeout',ctx.operation);
+      // If TAKEOVER has an unknown outcome, never close on the previous member.
+      current = m;
       await handover.takeover(ctx,cutoff,()=>{
         check(ctx);
         if (m !== first) return;
@@ -799,7 +805,6 @@ export class JsLocalWifiTransfer {
           member.options.delivery!.onDispatch?.();
         }
       });
-      current = m;
     };
     try {
       const outcome = await chain.download({
@@ -830,9 +835,10 @@ export class JsLocalWifiTransfer {
           for (const member of members) member.options.delivery!.onActive?.();
         },
         control:{
-          takeover:async (_,c,end)=>{
+          takeover:async (_,c,end,limits)=>{
             batchDeadline = end;
-            await select(first,c);
+            deadlines = limits;
+            await select(0,c);
             // Authenticated ACTIVE ends admission. Keep the user prompt behind
             // network commit and durable readback of every member below.
             if (this.expiry) clearTimeout(this.expiry);
@@ -843,11 +849,11 @@ export class JsLocalWifiTransfer {
             const index = items.findIndex(i=>i.id===item.id);
             if (index > 0) {
               const from=members.indexOf(current);
-              const missing=members.slice(from,index).filter(m=>!m.staged!.result);
               // The device independently enforces signed deadlines before accepting a gap.
-              if (from<0 || from>=index || missing.some(m=>now()<m.staged!.item.deadline))
+              if (from<0 || from>=index ||
+                  members.slice(from,index).some((m,i)=>!m.staged!.result && now()<deadlines[from+i]!))
                 throw new BotaJsHostError('local_wifi_interrupted',c.operation);
-              await select(members[index]!,c);
+              await select(index,c);
             }
             return {batchId,id:current.staged!.item.id,revision:current.staged!.item.revision,phase:'selected'};
           },
@@ -857,8 +863,21 @@ export class JsLocalWifiTransfer {
             return {batchId,id:item.id,revision:item.revision,phase:'finished',eof:Uint8Array.from(eof)};
           },
           release:async (_,action,c)=>{
-            if (action==='stop') current.handover?.cancel();
-            await current.handover?.release(c);
+            if (action === 'stop') {
+              current.handover?.cancel();
+              await current.handover?.release(c);
+              return;
+            }
+            // Only a completed schedule can skip an expired tail. A CLOSE
+            // requires a durable FINISH and a still-valid grant for that item.
+            for (let i = members.indexOf(current); i >= 0; --i) {
+              const { staged, handover } = members[i]!;
+              if (staged?.result && handover?.finished && handover.remainingMs > 0) {
+                await handover.release(c);
+                return;
+              }
+            }
+            throw new BotaJsHostError('local_wifi_interrupted', c.operation);
           },
         },
         receive:async (_,reader,c)=>{

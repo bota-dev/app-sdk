@@ -26,9 +26,9 @@ export class Handover {
     issued: number, duration: number, private readonly port: JsLocalWifiLease,
     private readonly rpc: (op: string, value: Fields) => JsValue,
     private readonly entropy: () => Promise<Uint8Array>, private readonly check: (c: JsHostContext) => void,
-    readonly batchDeadline?: number) {
+    readonly batchDeadline?: number, memberDeadline = Infinity) {
     if (!port.post || !port.commitHandover) throw failure('unsupported_capability');
-    this.deadline = Math.min(issued + duration * 1000, batchDeadline ?? Infinity);
+    this.deadline = Math.min(issued + duration * 1000, batchDeadline ?? Infinity, memberDeadline);
   }
   get dispatched() { return this.state !== 'initial'; }
   get finished() { return this.state === 'finished'; }

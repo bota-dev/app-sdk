@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Close an ordered Wi-Fi batch with the latest valid completed recording when the tail expires during a read. Keep uncertain FINISH results pending.
+
 - Keep marked Wi-Fi uploads recoverable after a pause. Allow permanent abandonment only for ordinary recordings and expose a local eligibility check for the current binding.
 
 - Keep one Local Wi-Fi hotspot across ordered authorization pages for more than eight recordings on paired 000B firmware and Dashboard. Expose `supportsLocalWifiSequence` separately from single-page support. Keep verified EOFs and the leader result when a sibling expires.
