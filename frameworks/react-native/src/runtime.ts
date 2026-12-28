@@ -82,7 +82,12 @@ export interface BotaReactNativeRuntime {
   createProtectedStreamingStatusBackend(configuration: ProtectedStreamingStatusBackendOptions): ProtectedStreamingStatusBackend;
 }
 
+export { startBlePreconnection } from './jsHost/preconnection';
+export type { BlePreconnection } from './jsHost/preconnection';
+
 export interface BotaReactNativeJsRuntimeOptions {
+  /** Supply only after confirming the original account, workspace and binding. */
+  preconnection?: JsDeviceAdapterOptions['preconnection'];
   bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
   /** Trial only. Require a paired firmware build with RADIO_STATUS. */
   transferRadioControls?: boolean;
@@ -152,6 +157,7 @@ export function createBotaReactNativeJsRuntime(
     if (scalarBackend) constructionCleanups.push(() => scalarBackend.dispose());
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
+      preconnection: options.preconnection,
       bleDiagnostics: options.bleDiagnostics,
       transferRadioControls: options.transferRadioControls === true,
       earlyReconnectProbe: options.earlyReconnectProbe,

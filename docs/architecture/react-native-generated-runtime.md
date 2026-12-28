@@ -79,6 +79,24 @@ Regeneration, provenance, and lockfile rules are in
 
 ## BLE port
 
+- The optional runtime export `startBlePreconnection` overlaps a single
+  foreground reconnect with host session validation. Use a previously
+  verified full serial and MAC, an opaque binding key including the binding
+  generation, and a permission check that does not prompt. On iOS the
+  optional session bridge checks CoreBluetooth authorization without
+  instantiating a central manager.
+- The private executor runs the generated Reconnect workflow through public
+  serial verification. It keeps the identity in memory and has no backend,
+  protected material, file access or public connection events. After checking
+  the account, workspace and binding, supply the handle and matching key to
+  the runtime with the same BLE port and storage namespace. Only its first
+  automatic foreground reconnect may claim that link. The authorized owner
+  saves the verified identity and performs normal secure adoption.
+- Call and await `cancel()` on rejection or retirement before replacing the
+  BLE manager. Abort, backgrounding, loss and a six-second deadline retire
+  unclaimed attempts. Cleanup failure blocks replacement. A consumed handle
+  cannot tear down the authorized link.
+
 - The BLE PLX
   [system-connection discovery correction](../parity/apple-connection-ownership.md#react-native-generated-runtime-system-retrieval)
   merges service-filtered system peripherals into scan candidates when the
@@ -98,8 +116,15 @@ Regeneration, provenance, and lockfile rules are in
   during reconnect after 3 seconds. It waits for both the read and cancellation
   to settle before disconnecting. A timeout never authorizes a link. Uncertain
   cleanup blocks reuse. The timeout does not limit pairing or firmware checks.
-- Use connected `requestMTUForDevice` observations for MTU. A scan-cache
-  `devices()` result can lack MTU after a successful negotiation.
+- On Android, a foreground system lookup hit for the saved peripheral lets
+  the selected connect omit its early MTU request. The hint belongs to one
+  scan and one connect. A radio retry, a known-device connect and iOS retain
+  normal platform behavior. This keeps duplicate MTU callbacks away from
+  the first serial read on an existing GATT connection.
+- Only matching Android connect and discovery observations on the same
+  live link can supply the initial MTU above the default. Otherwise use
+  connected `requestMTUForDevice` observations at the normal admission step.
+  Never infer packet capacity from a prior owner or the scan cache.
 - The port admits a nullable disconnect device, as `react-native-ble-plx` 3.5.1
   declares. Keep the strict real-library assignment free of casts.
 - First-party apps must pass the mandatory

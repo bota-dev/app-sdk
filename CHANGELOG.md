@@ -2,16 +2,25 @@
 
 ## Unreleased
 
-- On Android and iOS, the React Native SDK starts cancelling a stalled serial
-  number read after three seconds during reconnect. After a failed attempt to
-  reuse a Bluetooth connection, automatic reconnect scans for the device
-  before trying that connection again.
-
 - Preserve device settings during STA toggles and check receipt expiry and renewal in the shared Rust core. Use the same marked HTTPS capability checks for individual recordings and mixed batches.
 
 - Add capability-gated React Native SoftAP batch transfers, marked HTTPS delivery, radio controls during transfer, and recovery after a direct writer expires. Retry device confirmation separately and let the original owner abandon eligible pending deliveries.
 
 ## 2.0.0-beta.28 (candidate)
+
+- React Native apps can start one foreground Bluetooth connection from a
+  previously verified binding while checking the account and workspace.
+  The connection stays private until the app confirms the same binding and
+  the SDK completes its usual security checks.
+
+- React Native on Android avoids requesting MTU before reading the serial
+  number when automatic reconnect finds the bound device already connected
+  by the system. The SDK still checks the current link capacity.
+
+- On Android and iOS, the React Native SDK starts cancelling a stalled serial
+  number read after three seconds during reconnect. After a failed attempt to
+  reuse a Bluetooth connection, automatic reconnect scans for the device
+  before trying that connection again.
 
 - Fix first pairing and pairing after factory reset on devices that reject the
   reserved API endpoint write. Send only encrypted credential fragments and
