@@ -15,6 +15,7 @@ export type BotaRuntimeSpec = Omit<Spec, 'updateFirmware'> & RecordingActivityAd
   updateFirmware(device: NativeConnectedDevice, image: NativeFirmwareImage & { sha256?: string; restartRequested?: boolean; grantBlob?: string | (() => Promise<string>) }): Promise<void>;
   signFactoryChallenge(device: NativeConnectedDevice, request: FactoryProofRequest): Promise<string>;
   writeDeviceCertificateWithReceipt(device: NativeConnectedDevice, certPem: string, privkeyPem: string): Promise<void>;
+  readFactoryResetEvidence?: (device: NativeConnectedDevice) => Promise<string | null>;
   deliverCloudCommandEnvelope: (device: Parameters<Spec['readAuthNonce']>[0], delivery: CloudCommandEnvelope) => Promise<void>;
   configureSecureWiFi: Spec['configureWiFi'];
   readSavedWiFiCapabilities(device: NativeConnectedDevice): Promise<import('./models/Device').SavedWiFiCapabilities>;
