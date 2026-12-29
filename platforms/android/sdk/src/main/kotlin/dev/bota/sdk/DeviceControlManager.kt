@@ -17,16 +17,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 public enum class DeviceApiEnvironment { Development, Gamma, Production }
 
@@ -142,10 +147,27 @@ public class DeviceControlManager internal constructor() {
         grantBlob: String,
     ): RecordingControlResult = requestRecordingControl(RecordingControlCommand.Start, device, grantBlob)
 
+    /**
+     * Reads a fresh nonce, asks [fetchGrant] for the matching grant and starts the recording. The device stays
+     * reserved throughout, so no other operation can use up the nonce. [fetchGrant] receives the nonce as 32 hex
+     * characters and has 15 seconds. It must not call the SDK for this device. Its answer is discarded after a
+     * timeout, a cancellation or a disconnect. Retry with a new call.
+     */
+    public suspend fun requestStartRecording(
+        device: ConnectedDevice,
+        fetchGrant: suspend (nonce: String) -> String,
+    ): RecordingControlResult = requestRecordingControl(RecordingControlCommand.Start, device, fetchGrant)
+
     public suspend fun requestStopRecording(
         device: ConnectedDevice,
         grantBlob: String,
     ): RecordingControlResult = requestRecordingControl(RecordingControlCommand.Stop, device, grantBlob)
+
+    /** Stops the recording. See [requestStartRecording] for the rules of [fetchGrant]. */
+    public suspend fun requestStopRecording(
+        device: ConnectedDevice,
+        fetchGrant: suspend (nonce: String) -> String,
+    ): RecordingControlResult = requestRecordingControl(RecordingControlCommand.Stop, device, fetchGrant)
 
     public suspend fun readRecordingState(device: ConnectedDevice): RecordingState =
         performOperation(device, BotaOperation.ReadStatus) { configured ->
@@ -233,7 +255,57 @@ public class DeviceControlManager internal constructor() {
         grantBlob: String,
     ): RecordingControlResult {
         val grant = grantData(grantBlob)
-        return performOperation(device, BotaOperation.Encode, recordingControl = command == RecordingControlCommand.Stop) { configured ->
+        return authorizedRecordingControl(command, device) { grant }
+    }
+
+    private suspend fun requestRecordingControl(
+        command: RecordingControlCommand,
+        device: ConnectedDevice,
+        fetchGrant: suspend (nonce: String) -> String,
+    ): RecordingControlResult = authorizedRecordingControl(command, device) { configured ->
+        val generation = configured.connection.generation(device)
+        val nonce = configured.directRead(
+            device.id,
+            BotaBluetoothUUIDs.AuthService,
+            BotaBluetoothUUIDs.AuthNonce,
+        )
+        if (nonce.size != 16 || nonce.all { it == 0.toByte() }) {
+            throw recordingControlFailure(BotaErrorCode.UnexpectedEvent, "the device returned no usable auth nonce")
+        }
+        val grantBlob = awaitGrant(configured, generation) { fetchGrant(nonce.hexString()) }
+        currentCoroutineContext().ensureActive()
+        if (!configured.connection.ownsGeneration(generation)) throw replacedConnection()
+        grantData(grantBlob)
+    }
+
+    /** Stops waiting on time even when [fetch] ignores its cancellation. */
+    private suspend fun awaitGrant(
+        configured: DeviceRuntime,
+        generation: UUID,
+        fetch: suspend () -> String,
+    ): String {
+        val detached = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
+        val replaced = detached.launch { configured.connection.awaitReplacement(generation) }
+        val request = detached.async { fetch() }
+        return try {
+            withTimeoutOrNull(grantRequestTimeoutMilliseconds) {
+                select {
+                    replaced.onJoin { throw replacedConnection() }
+                    request.onAwait { it }
+                }
+            } ?: throw recordingControlFailure(BotaErrorCode.Timeout, "the recording grant request timed out")
+        } finally {
+            detached.cancel()
+        }
+    }
+
+    private suspend fun authorizedRecordingControl(
+        command: RecordingControlCommand,
+        device: ConnectedDevice,
+        authorize: suspend (DeviceRuntime) -> ByteArray,
+    ): RecordingControlResult =
+        performOperation(device, BotaOperation.Encode, recordingControl = command == RecordingControlCommand.Stop) { configured ->
+            val grant = authorize(configured)
             configured.directWrite(
                 device.id,
                 BotaBluetoothUUIDs.ControlService,
@@ -252,7 +324,6 @@ public class DeviceControlManager internal constructor() {
                 awaitRecordingControlResult(notifications, configured, command)
             }
         }
-    }
 
     private suspend fun write(
         data: ByteArray,
@@ -410,4 +481,18 @@ private fun invalidControl(detail: String): BotaSDKError.Core = BotaSDKError.Cor
     detail = detail,
 )
 
+private fun recordingControlFailure(code: BotaErrorCode, detail: String): BotaSDKError.Core = BotaSDKError.Core(
+    code = code,
+    operation = BotaOperation.Encode,
+    retryable = true,
+    protocolStatus = null,
+    detail = detail,
+)
+
+private fun replacedConnection(): BotaSDKError.Core = recordingControlFailure(
+    BotaErrorCode.NotConnected,
+    "the device connection ended during the recording grant request",
+)
+
 private const val recordingControlTimeoutMilliseconds: Long = 30_000
+private const val grantRequestTimeoutMilliseconds: Long = 15_000

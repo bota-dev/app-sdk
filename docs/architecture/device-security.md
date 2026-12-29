@@ -104,6 +104,14 @@ direct delivery. The released recording-scope Grant plus start/stop opcodes is
 compatibility behavior, not proof of command-bound device receipt or completion;
 see the private Remote Device Control design.
 
+A manual start or stop needs one owner from the nonce read to the opcode,
+including the host's grant request. React Native queues this per connection;
+Swift and Kotlin hold the operation lease when the host passes a grant function.
+Other operations fail as busy meanwhile. A late answer is never written: the
+wait ends after 15 seconds, on cancellation and when the connection is replaced,
+even if the host ignores cancellation. Calls with a ready grant are compatibility
+behavior and do not protect the nonce. Flutter has only those.
+
 ## Nearby Find
 
 - Rust owns Find control/grant/status encoding, bounded inputs and exact receipt

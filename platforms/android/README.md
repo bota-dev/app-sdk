@@ -119,6 +119,12 @@ facade-wide operation owner with discovery and connection workflows.
 before shared-core start/stop opcodes, preserves the two 50 ms stop-command
 pacing gaps, and exposes shared-decoder recording-state reads and `Flow`
 updates. Temporary and long-lived subscriptions are released exactly once.
+Prefer the overloads that take a grant function: they keep the device reserved
+from the nonce read to the command.
+
+```kotlin
+client.controls.requestStartRecording(device) { nonce -> backend.recordingGrant(nonce) }
+```
 
 ## Recording, OTA, and logs
 

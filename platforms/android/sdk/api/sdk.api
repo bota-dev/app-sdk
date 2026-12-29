@@ -1018,7 +1018,9 @@ public final class dev/bota/sdk/DeviceControlManager {
 	public final fun readRecordingState (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun recordingStateUpdates (Ldev/bota/sdk/model/ConnectedDevice;)Lkotlinx/coroutines/flow/Flow;
 	public final fun requestStartRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestStartRecording (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestStopRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestStopRecording (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setApiEndpoint (Ldev/bota/sdk/DeviceApiEnvironment;Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun syncTime (JLjava/lang/Integer;Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun syncTime$default (Ldev/bota/sdk/DeviceControlManager;JLjava/lang/Integer;Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
