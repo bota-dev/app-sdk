@@ -1059,6 +1059,8 @@ test('real generated connection workflow verifies physical serial and builds nat
   assert.equal(f.saved.get('connection/C8SU2XXWHI').candidate.peripheral_id, 'selected');
   const presence = await f.adapter.nextClientPresence('selected');
   assert.equal(presence.platform, 'ios');
+  // The Bota API rejects a client session that is not a dashed UUID.
+  assert.equal(presence.sessionId, '01020304-0506-4708-890a-0b0c0d0e0f10');
   assert.equal(await f.adapter.nextClientPresence('other'), null);
   await f.adapter.disconnect();
   assert.equal(await f.adapter.nextClientPresence('selected'), null);
