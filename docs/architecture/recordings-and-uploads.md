@@ -11,10 +11,13 @@ edits. The v2 profile is in [Encrypted Upload v2](encrypted-upload-v2.md).
   for the requested activity or an explicit result. See
   [the review](../parity/recording-control-notifications.md).
 - Device state `0x08` means paused. The recording snapshot can also carry media
-  duration. The generated React Native runtime reads phase, UUID, and duration
+  duration. All four mobile source adapters read phase, UUID and duration
   together on the
   [23-byte atomic profile](../../FIRMWARE_PROTOCOL.md#atomic-recording-snapshot-23-bytes-unreleased).
-  On 18- and 22-byte devices it matches the session across fresh reads.
+  On 18- and 22-byte devices they match the session across fresh reads.
+  The native grant callbacks verify the requested transition by reading the
+  activity again after the receipt. An opposite-state success cannot acknowledge
+  a start or stop command. Keep pause and resume on the original UUID.
 - Firmware must keep the active flag set during pause and send six-byte command
   results before activity notifications. See the
   [contract](../../FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased).
@@ -85,10 +88,21 @@ is partial. See the [public recovery contract](../parity/upload-recovery.md).
 
 Local WiFi is an optional carrier inside the existing encrypted-v2 workflow.
 Rust owns control crypto, receive/checkpoint transitions and verified successor
-recovery. The JS host sequences durable writes and cloud receipt reconciliation;
-standalone Apple/Android ports own hotspot and pinned TLS IO. Cancellation joins
-cleanup before releasing the owner, and each recording closes its AP before
-cloud publication. See [the adapter design](../parity/local-wifi.md).
+recovery. The mobile hosts sequence durable writes and cloud receipt reconciliation.
+Android and iOS own hotspot and pinned TLS IO. Cancellation joins cleanup
+before releasing the owner. An offline transfer releases the phone network
+and reconciles device shutdown independently of publication. See [the adapter design](../parity/local-wifi.md).
+
+The [native receiver](../parity/native-transfer-abi.md) supports ordinary
+and marked recordings with BLE control. Marked transfers require the
+authorization context, durable seal and pages, paired receipts and terminal
+readback. A separate managed handover permits BLE release after ACTIVE for
+an ordinary recording. Resume upload from the original account and device
+binding without a BLE connection. Reconnect to confirm the original receipt.
+Flutter forwards the selected transport to the native manager.
+Keep the control envelope, temporary credentials and scoped file journal on
+the native host. A verified download is still subject to staging and receipt
+confirmation. See [supported scenarios](../parity/mobile-scenarios.md).
 
 Follow the [integration guide](../parity/local-wifi.md) and Bota's private App
 Local WiFi protocol contract.

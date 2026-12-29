@@ -1,6 +1,19 @@
-import { createBotaReactNativeRuntime, createNativeLocalWifiPort, type BotaDeviceAdapter,
+import { createBotaReactNativeRuntime, createNativeLocalWifiPort, createWiFiSetupSession,
+  type WiFiSetupOptions, type BotaDeviceAdapter,
   type NativeLocalWifiTransport } from '@bota.dev/react-native-app-sdk-runtime';
 import type { Spec as LocalWifiSpec } from '../lib/typescript/specs/NativeBotaLocalWifiTransport.js';
+
+// Compile against the standalone entry, which has no native package index.
+async function verifyWiFiSetup(options: WiFiSetupOptions) {
+  const session = createWiFiSetupSession(options);
+  const [network] = (await session.scan()).networks;
+  const joined: boolean = (await session.connectSaved(network.ssid)).success;
+  const saved = (await session.listSaved()).list;
+  const ssid: string | undefined = (await session.status()).ssid;
+  // @ts-expect-error A scan result never exposes credentials or an untyped record.
+  void network.password;
+  return { joined, saved, ssid };
+}
 
 const adapter: BotaDeviceAdapter = {
   configure: async () => {},

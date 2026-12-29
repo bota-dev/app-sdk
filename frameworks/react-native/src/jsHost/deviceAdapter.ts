@@ -104,7 +104,7 @@ interface QueuedControl {
 
 const controls = [
   'signFactoryChallenge', 'writeDeviceCertificateWithReceipt',
-  'applyCountryConfiguration', 'deliverCloudCommandEnvelope', 'readFactoryResetEvidence',
+  'applyCountryConfiguration', 'deliverCloudCommandEnvelope',
   'readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration',
   'readStatus', 'isProvisioned', 'readPublicKey', 'readAuthNonce', 'setApiEndpoint',
   'deliverCertificate', 'deliverBackendPublicKey', 'writeGrant', 'syncTime',
@@ -478,7 +478,10 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           capabilities: { bleSync: true, wifiUpload, lteUpload: identity.deviceType === 'bota_pin_4g', remoteRecord: true } };
         const random = await ports.randomBytes(16);
         if (!(random instanceof Uint8Array) || random.length !== 16) throw new BotaJsHostError('invalid_entropy', operation);
-        const session = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+        // The API accepts only a dashed UUID here, so format the random bytes as version 4.
+        const session = Array.from(random, (byte, index) =>
+          (index === 6 ? byte & 0x0f | 0x40 : index === 8 ? byte & 0x3f | 0x80 : byte).toString(16).padStart(2, '0'))
+          .join('').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
         if (ports.ble.observeDisconnect) disconnectObserver = await ports.ble.observeDisconnect(device.id, error => {
           if (connection?.generation !== generation) return;
           if (closingLink?.generation === generation) {

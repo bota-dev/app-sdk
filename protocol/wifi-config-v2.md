@@ -4,7 +4,9 @@ Contract: `wifi-config-v2-2026-11-02`. This is a coordinated source change;
 package publication, firmware image qualification and phone/radio acceptance
 are separate release gates. Legacy plaintext credential encoding is disabled
 on all shared-core adapters. The React Native JavaScript runtime implements
-this profile; older/native-only adapters reject it before credential writes.
+this profile. The [native and Flutter source examples](../docs/secure-wifi.md)
+use the same set and disconnect protocol. Published beta.28 native adapters
+and the legacy string-grant APIs reject before credential writes.
 
 ## Token-delivery-independent binding (v3)
 

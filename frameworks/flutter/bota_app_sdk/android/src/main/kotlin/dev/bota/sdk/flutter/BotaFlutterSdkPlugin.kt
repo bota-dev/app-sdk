@@ -10,6 +10,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 public class BotaFlutterSdkPlugin : FlutterPlugin {
+    /** Restore the private delivery journal for the currently signed-in account. */
+    public var deliveryAuthorizer: BotaFlutterDeliveryAuthorizer?
+        get() = adapter?.deliveryAuthorizer
+        set(value) { checkNotNull(adapter).deliveryAuthorizer = value }
+
+    /** Set on this engine's plugin. Clear on sign-out and cancel pending transfers first. */
+    public var uploadAuthorizer: BotaFlutterUploadAuthorizer?
+        get() = adapter?.uploadAuthorizer
+        set(value) { checkNotNull(adapter).uploadAuthorizer = value }
+
     private var adapter: BotaAndroidAdapter? = null
     private var speech: BotaAndroidSpeechAdapter? = null
     private var recordingSpeech: BotaAndroidRecordingSpeechAdapter? = null

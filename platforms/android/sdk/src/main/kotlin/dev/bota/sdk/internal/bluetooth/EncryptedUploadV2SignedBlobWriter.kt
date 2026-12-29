@@ -30,8 +30,16 @@ internal class EncryptedUploadV2SignedBlobWriter(
         value: ByteArray,
         maximumBlobBytes: UShort,
         resultTimeoutMilliseconds: Long = ResultTimeoutMilliseconds,
+        isCurrent: () -> Boolean = { true },
+        sameConnection: () -> Boolean = isCurrent,
     ) = mutex.withLock {
         if (cleanupUncertainOwner != null) ownershipUnknown()
+        fun requireCurrent() {
+            if (!isCurrent()) throw EncryptedUploadV2HostException(
+                12u, true, message = "connection changed during signed-document delivery",
+            )
+        }
+        requireCurrent()
         val owner = ConfirmedBluetoothDisconnect(peripheralId, driver.connectionGeneration(peripheralId))
         require(writeId != 0u && value.isNotEmpty() && value.size <= maximumBlobBytes.toInt()) {
             "signed document is outside negotiated bounds"
@@ -42,6 +50,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
         var primary: Throwable? = null
         try {
             coroutineScope {
+                requireCurrent()
                 val notifications = driver.subscribe(
                     peripheralId,
                     BotaBluetoothUUIDs.StorageService,
@@ -78,6 +87,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
                         result.completeExceptionally(error)
                     }
                 }
+                requireCurrent()
                 write(
                     peripheralId,
                     mapper.createEncryptedUploadV2SignedBlobBegin(
@@ -88,6 +98,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
                 began = true
                 var offset = 0
                 while (offset < value.size) {
+                    requireCurrent()
                     val chunk = largestChunk(kind, writeId, offset, value, maximumFrameBytes)
                     write(
                         peripheralId,
@@ -98,7 +109,9 @@ internal class EncryptedUploadV2SignedBlobWriter(
                     )
                     offset += chunk
                 }
+                requireCurrent()
                 write(peripheralId, mapper.createEncryptedUploadV2SignedBlobCommit(kind, writeId), maximumFrameBytes)
+                requireCurrent()
                 val reply = try {
                     withTimeout(resultTimeoutMilliseconds) { result.await() }
                 } catch (_: TimeoutCancellationException) {
@@ -106,6 +119,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
                         15u, true, message = "timed out waiting for the matching signed-document result",
                     )
                 }
+                requireCurrent()
                 if (reply.result != 0.toUShort()) {
                     throw EncryptedUploadV2HostException(
                         17u, false, reply.result,
@@ -119,7 +133,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
         }
         val cleanupFailure = cleanup(peripheralId, if (primary != null && began) {
             mapper.createEncryptedUploadV2SignedBlobAbort(kind, writeId)
-        } else null, maximumFrameBytes)
+        } else null, maximumFrameBytes, sameConnection)
         if (cleanupFailure != null) cleanupUncertainOwner = owner
         if (primary != null) {
             cleanupFailure?.let(primary!!::addSuppressed)
@@ -136,10 +150,11 @@ internal class EncryptedUploadV2SignedBlobWriter(
         peripheralId: String,
         abort: ByteArray?,
         maximumFrameBytes: Int,
+        isCurrent: () -> Boolean,
     ): Throwable? {
         var failure: Throwable? = null
         withContext(NonCancellable + Dispatchers.IO) {
-            if (abort != null) {
+            if (abort != null && isCurrent()) {
                 try {
                     withTimeout(cleanupTimeoutMilliseconds) { write(peripheralId, abort, maximumFrameBytes) }
                 } catch (error: Throwable) {
@@ -148,7 +163,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
             }
             try {
                 withTimeout(cleanupTimeoutMilliseconds) {
-                        driver.unsubscribe(
+                        if (isCurrent()) driver.unsubscribe(
                             peripheralId,
                             BotaBluetoothUUIDs.StorageService,
                             BotaBluetoothUUIDs.TransferSignedBlobV2,

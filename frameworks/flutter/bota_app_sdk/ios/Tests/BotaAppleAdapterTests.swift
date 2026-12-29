@@ -115,6 +115,34 @@ final class BotaAppleAdapterTests: XCTestCase {
     try await adapter.cancelRecordingOperation(operationId: id(23))
     try await adapter.cancelOtaOperation(operationId: id(24))
     try await adapter.stopLogs(operationId: id(25))
+    let provisioned = try await adapter.isProvisioned(operationId: id(37), device: deviceReference())
+    XCTAssertTrue(provisioned)
+    let country = try await adapter.applyCountryConfiguration(
+      operationId: id(33), device: deviceReference(),
+      delivery: BotaCountryConfigurationDeliveryMessage(
+        protocolVersion: 1, bindingGeneration: 7, countryAlpha2: "GB",
+        countryRevision: "9007199254740993", expectedFirmwareVersion: "1.2.0",
+        document: BotaCountryConfigurationDocumentMessage(
+          format: "bota-country-config-v1", encoding: "base64url", data: "document"
+        )
+      )
+    )
+    XCTAssertEqual(country.result, 0)
+    XCTAssertEqual(country.countryRevision, "9007199254740993")
+    let version = try await adapter.readWifiProvisioningVersion(operationId: id(34), device: deviceReference())
+    XCTAssertEqual(version, 3)
+    let nonce = try await adapter.readAuthNonce(operationId: id(35), device: deviceReference())
+    let secure = try await adapter.configureSecureWifi(
+      operationId: id(36), device: deviceReference(),
+      credentials: BotaWifiCredentialsMessage(ssid: "Bota", password: ""),
+      grant: BotaWifiConfigGrantMessage(
+        format: "bota-wifi-config-v3", grantBlob: "envelope", keyBase64: "ephemeral",
+        requestId: "18446744073709551615", authNonce: try XCTUnwrap(nonce), action: "set",
+        serialNumber: "BP-001", bindingGeneration: 7, expiresAt: "2030-01-01T00:00:00Z"
+      ),
+      useSaved: true
+    )
+    XCTAssertEqual(secure.name, "success")
     _ = try await adapter.configureWifi(
       operationId: id(26),
       device: deviceReference(),
@@ -134,6 +162,84 @@ final class BotaAppleAdapterTests: XCTestCase {
       device: deviceReference()
     )
     try await adapter.cancelWifiOperation(operationId: id(30))
+    try await adapter.openWifiSetup(
+      operationId: id(40), device: deviceReference(), serialNumber: "BP-001",
+      deviceId: "dev_verified", bindingGeneration: 7)
+    try await adapter.wifiSetupOnBound(operationId: id(41), sessionId: id(40), confirmationJson: "confirmation")
+    try await adapter.wifiSetupOnReconnect(operationId: id(42), sessionId: id(40))
+    try await adapter.wifiSetupHandleHeartbeat(operationId: id(43), sessionId: id(40), responseJson: "heartbeat")
+    _ = try await adapter.wifiSetupScan(operationId: id(44), sessionId: id(40))
+    _ = try await adapter.wifiSetupConnect(
+      operationId: id(45), sessionId: id(40), credentials: .init(ssid: "office", password: "private"))
+    _ = try await adapter.wifiSetupConnectSaved(operationId: id(46), sessionId: id(40), ssid: "office")
+    _ = try await adapter.wifiSetupDisconnect(operationId: id(47), sessionId: id(40))
+    _ = try await adapter.wifiSetupStatus(operationId: id(48), sessionId: id(40))
+    let caps = try await adapter.wifiSetupSavedCapabilities(operationId: id(60), sessionId: id(40))
+    XCTAssertTrue(caps.forget)
+    let list = try await adapter.wifiSetupListSaved(operationId: id(61), sessionId: id(40))
+    _ = try await adapter.wifiSetupForget(operationId: id(62), sessionId: id(40), snapshotId: list.snapshotId, reference: 3, ssid: "office")
+    let pairing = try await adapter.readPairingState(operationId: id(63), device: deviceReference())
+    XCTAssertEqual(pairing.name, "paired")
+    let activity = try await adapter.readRecordingActivity(operationId: id(64), device: deviceReference())
+    XCTAssertEqual(activity?.state, "paused")
+    let started = try await adapter.requestRecordingControl(operationId: id(79), device: deviceReference(), action: "start", recordingUuid: nil)
+    XCTAssertTrue(started.success)
+    let stopped = try await adapter.requestRecordingControl(operationId: id(65), device: deviceReference(), action: "stop", recordingUuid: "recording")
+    XCTAssertTrue(stopped.success)
+    let removed = try await adapter.deprovisionAuthorized(operationId: id(66), device: deviceReference())
+    XCTAssertTrue(removed.success)
+    let diagnostics = try await adapter.readDiagnosticEvents(operationId: id(67), device: deviceReference())
+    XCTAssertEqual(diagnostics.schemaVersion, 1)
+    try await adapter.acknowledgeDiagnosticEvents(operationId: id(68), device: deviceReference(), acceptedEventIds: ["accepted"])
+    let entries = try await adapter.listEncryptedUploadV2Recordings(operationId: id(69), device: deviceReference())
+    let entry = try XCTUnwrap(entries.first)
+    adapter.uploadAuthorizer = { _ in .init(provider: { _ in throw CancellationError() }) }
+    for (offset, mode) in ["ble", "localWifi"].enumerated() {
+      try await adapter.syncEncryptedRecordingV2(
+        operationId: id(70 + offset), device: deviceReference(), recording: entry,
+        deviceId: "dev_example", bindingGeneration: 7, uploadOperationId: UUID().uuidString, transport: mode)
+    }
+    try await adapter.closeWifiSetup(operationId: id(49), sessionId: id(40))
+    let key = BotaDeliveryKeyMessage(deviceId: "dev_test", serialNumber: "BP-001",
+      bindingGeneration: 7, operationId: UUID().uuidString)
+    let stored = EncryptedUploadV2Recording(uuid: "capture", generation: 1, ciphertextLength: 120,
+                                           ciphertextSHA256: Data(repeating: 0, count: 32))
+    adapter.deliveryAuthorizer = { scope in
+      XCTAssertEqual(scope.operationID.uuidString, key.operationId)
+      return .init(handover: .init(scope: "fixture", isCurrent: { true },
+                                  grant: { _ in throw CancellationError() },
+                                  request: { _,_,_,_,_ in throw CancellationError() }),
+                   recording: scope.selection ?? stored, provider: { _ in throw CancellationError() })
+    }
+    var marked = entry
+    marked.markersRequired = true
+    do {
+      _ = try await adapter.startLocalWifiHandover(operationId: id(72), device: deviceReference(),
+                                                   recording: marked, delivery: key)
+      XCTFail("marked handover must fail before authorization")
+    } catch let error as PigeonError {
+      XCTAssertEqual(error.code, "invalid_request")
+    }
+    let pending = try await adapter.startLocalWifiHandover(operationId: id(73), device: deviceReference(),
+                                                         recording: entry, delivery: key)
+    XCTAssertEqual(pending.name, "pending_upload")
+    try await eventually { flutter.handoverEvents.count == 2 }
+    XCTAssertEqual(flutter.handoverEvents, [false, true])
+    try await adapter.disconnect(operationId: id(74))
+    let dormant = try await adapter.resumeLocalWifiDelivery(operationId: id(75), delivery: key, wake: false)
+    XCTAssertEqual(dormant.name, "dormant")
+    let ready = try await adapter.resumeLocalWifiDelivery(operationId: id(76), delivery: key, wake: true)
+    XCTAssertEqual(ready.name, "pending_confirmation")
+    _ = try await adapter.reconnect(operationId: id(77), serialNumber: "BP-001", hint: reconnectHint())
+    let confirmed = try await adapter.confirmLocalWifiDelivery(operationId: id(78), device: deviceReference(),
+                                                             delivery: key)
+    XCTAssertEqual(confirmed.name, "confirmed")
+    do {
+      _ = try await adapter.wifiSetupStatus(operationId: id(50), sessionId: id(40))
+      XCTFail("a retired session must not return a status")
+    } catch let error as PigeonError {
+      XCTAssertEqual(error.code, "operation_not_owned")
+    }
     try await adapter.destroy(operationId: id(31))
 
     let invocations = await native.invocations
@@ -145,8 +251,9 @@ final class BotaAppleAdapterTests: XCTestCase {
         "provision", "readConnectionSettings", "writeConnectionSettings", "deprovision",
         "factoryReset", "resumePendingFactoryReset", "resumeUnjournaledFactoryReset",
         "listRecordings", "takeTransferMetadata", "confirmRecording", "configureWifi",
+        "isProvisioned", "applyCountryConfiguration", "readWifiProvisioningVersion", "readAuthNonce", "configureSecureWifi",
         "disconnectWifi", "readWifiStatus", "scanWifi",
-        "destroy",
+        "bleV2", "localV2", "destroy",
       ])
     )
     XCTAssertEqual(invocations.filter { $0 == "cancelDeviceOperation" }.count, 1)
@@ -202,7 +309,8 @@ final class BotaAppleAdapterTests: XCTestCase {
           version: "1.2.3",
           sizeBytes: 512,
           crc32: 123
-        )
+        ),
+        sha256: String(repeating: "a", count: 64)
       ),
       BotaLogSubscriptionMessage(device: deviceReference()),
       BotaWifiStatusSubscriptionMessage(device: deviceReference()),
@@ -216,7 +324,7 @@ final class BotaAppleAdapterTests: XCTestCase {
     }
 
     XCTAssertEqual(Set(flutter.events.map(\.subscriptionId)).count, requests.count)
-    XCTAssertEqual(flutter.callbackKinds, ["firmware"])
+    XCTAssertEqual(flutter.callbackKinds, ["firmware", "updateFirmware"])
     let invocations = await native.invocations
     XCTAssertTrue(
       Set([
@@ -1165,7 +1273,70 @@ final class BotaAppleAdapterTests: XCTestCase {
   }
 }
 
+private struct AdapterWifiSetup: NativeWifiSetup {
+  let post: @Sendable (String, Data) async throws -> Data
+  let isCurrent: @Sendable () -> Bool
+  let applied = CountryConfigurationResult(bindingGeneration: 7, countryAlpha2: "GB", countryRevision: "4")
+  func onBound(_ confirmation: Data) async throws -> CountryConfigurationResult {
+    XCTAssertEqual(confirmation, Data("confirmation".utf8))
+    return applied
+  }
+  func onReconnect() async throws -> CountryConfigurationResult {
+    XCTAssertTrue(isCurrent())
+    let response = try await post("/api/devices/dev_verified/country-sync", Data("{}".utf8))
+    XCTAssertEqual(response, Data("{}".utf8))
+    return applied
+  }
+  func handleHeartbeat(_ response: Data) async throws -> CountryConfigurationResult? {
+    XCTAssertEqual(response, Data("heartbeat".utf8))
+    return nil
+  }
+  func scan() async throws -> DeviceWiFiScanResult { .init(networks: [], currentSSID: nil) }
+  func connect(ssid: String, password: String) async throws -> WiFiConfigResult {
+    XCTAssertEqual(ssid, "office")
+    XCTAssertEqual(password, "private")
+    return .success
+  }
+  func connectSaved(ssid: String) async throws -> WiFiConfigResult {
+    XCTAssertEqual(ssid, "office")
+    return .success
+  }
+  func disconnect() async throws -> WiFiConfigResult { .success }
+  func status() async throws -> WiFiStatusInfo { .init(status: .connected, signalStrength: 80, ssid: "office") }
+  func savedCapabilities() async throws -> SavedWiFiCapabilities { .init(list: true, forget: true, maxForgetSsidBytes: 32) }
+  func listSaved() async throws -> SavedWiFiList { .init(snapshotID: "snapshot", networks: []) }
+  func forget(snapshotID: String, reference: Int, ssid: String) async throws -> WiFiConfigResult {
+    XCTAssertEqual(snapshotID, "snapshot")
+    XCTAssertEqual(reference, 3)
+    XCTAssertEqual(ssid, "office")
+    return .success
+  }
+  func close() { XCTAssertTrue(!isCurrent()) }
+}
+
 private final class AdapterTestFlutterApi: BotaFlutterApiProtocol, @unchecked Sendable {
+  func requestCommandGrant(
+    request: BotaCommandGrantRequestMessage,
+    completion: @escaping (Result<BotaCommandGrantReplyMessage, PigeonError>) -> Void
+  ) {
+    if request.action == "updateFirmware" {
+      XCTAssertEqual(request.sha256, String(repeating: "a", count: 64))
+      XCTAssertEqual(request.nonce, nil)
+      lock.withLock { storedCallbackKinds.append(request.action) }
+    } else {
+      XCTAssertEqual(request.nonce, "nonce")
+    }
+    completion(.success(.init(requestId: request.requestId, grantBlob: "fixture")))
+  }
+  func postWifiRequest(
+    request: BotaWifiPostRequestMessage,
+    completion: @escaping (Result<BotaWifiPostResponseMessage, PigeonError>) -> Void
+  ) {
+    XCTAssertEqual(request.sessionId, String(format: "%032x", 40))
+    XCTAssertEqual(request.operationId, String(format: "%032x", 42))
+    XCTAssertEqual(request.path, "/api/devices/dev_verified/country-sync")
+    completion(.success(.init(requestId: request.requestId, responseJson: "{}")))
+  }
   enum ResponseMode: Equatable {
     case valid
     case wrongID
@@ -1215,6 +1386,12 @@ private final class AdapterTestFlutterApi: BotaFlutterApiProtocol, @unchecked Se
 
   func onEvent(event: BotaEventMessage) async throws {
     lock.withLock { storedEvents.append(event) }
+  }
+
+  private var states: [Bool] = []
+  var handoverEvents: [Bool] { lock.withLock { states } }
+  func onHandoverState(operationId: String, active: Bool) async throws {
+    lock.withLock { states.append(active) }
   }
 
   func requestMaterial(
@@ -1581,6 +1758,99 @@ private actor AdapterTestClient: BotaAppleClientProtocol {
   func cancelRecordingOperation() async throws { invocations.append("cancelRecordingOperation") }
   func cancelOtaOperation() async throws { invocations.append("cancelOtaOperation") }
   func stopLogs() async throws { invocations.append("stopLogs") }
+  func openWifiSetup(
+    _ device: ConnectedDevice, deviceID: String, generation: Int64,
+    post: @escaping @Sendable (String, Data) async throws -> Data,
+    isCurrent: @escaping @Sendable () -> Bool
+  ) async throws -> any NativeWifiSetup {
+    XCTAssertEqual(deviceID, "dev_verified")
+    XCTAssertEqual(generation, 7)
+    return AdapterWifiSetup(post: post, isCurrent: isCurrent)
+  }
+  func isProvisioned(_ device: ConnectedDevice) async throws -> Bool {
+    invocations.append("isProvisioned")
+    return true
+  }
+
+  func readPairingState(_ device: ConnectedDevice) async throws -> PairingState {
+    .paired
+  }
+  func readRecordingActivity(_ device: ConnectedDevice) async throws -> RecordingActivity? {
+    .init(state: "paused", recordingUUID: "recording", mediaDurationMs: 2, pauseSupported: true)
+  }
+  func control(_ device: ConnectedDevice, action: String, uuid: String?, grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult {
+    XCTAssertEqual(uuid, action == "start" ? nil : "recording")
+    let value = try await grant("nonce")
+    XCTAssertEqual(value, "fixture")
+    return .init(success: true)
+  }
+  func deprovisionAuthorized(_ device: ConnectedDevice, grant: @escaping DeviceGrantProvider) async throws -> DeprovisionResult {
+    let value = try await grant("nonce")
+    XCTAssertEqual(value, "fixture")
+    return .init(success: true)
+  }
+  func diagnostics(_ device: ConnectedDevice) async throws -> DeviceDiagnosticsBatch {
+    .init(schemaVersion: 1, events: [])
+  }
+  func acknowledgeDiagnostics(_ device: ConnectedDevice, ids: [String]) async throws {
+    XCTAssertEqual(ids, ["accepted"])
+  }
+  func catalog(_ device: ConnectedDevice) async throws -> [EncryptedUploadV2Recording] {
+    [.init(uuid: "capture", generation: 1, ciphertextLength: 120, ciphertextSHA256: Data(repeating: 0, count: 32))]
+  }
+  func syncV2(_ device: ConnectedDevice, scope: BotaFlutterUploadScope, authority: BotaFlutterUploadAuthorization) async throws {
+    invocations.append(scope.localWifi ? "localV2" : "bleV2")
+  }
+  func delivery(_ device: ConnectedDevice?, scope: BotaFlutterDeliveryScope,
+                authority: BotaFlutterDeliveryAuthorization, handover: LocalWiFiHandover, wake: Bool) async throws -> String {
+    XCTAssertTrue(handover.isCurrent())
+    XCTAssertTrue(!authority.recording.markersRequired)
+    switch scope.action {
+    case .start:
+      handover.onState("pending")
+      handover.onState("active")
+      return "pending_upload"
+    case .resume:
+      XCTAssertTrue(device == nil)
+      return wake ? "pending_confirmation" : "dormant"
+    case .confirm: return "confirmed"
+    }
+  }
+  func authorizedFirmware(_ device: ConnectedDevice, image: FirmwareImage, digest: String, grant: @escaping @Sendable () async throws -> String) async throws -> AsyncThrowingStream<FirmwareUpdateProgress, Error> {
+    let value = try await grant()
+    XCTAssertEqual(value, "fixture")
+    return try await firmwareStream(device, image: image)
+  }
+  func readAuthNonce(_ device: ConnectedDevice) async throws -> String? {
+    invocations.append("readAuthNonce")
+    return String(repeating: "01", count: 16)
+  }
+  func readWifiProvisioningVersion(_ device: ConnectedDevice) async throws -> Int {
+    invocations.append("readWifiProvisioningVersion")
+    return 3
+  }
+  func applyCountryConfiguration(
+    _ device: ConnectedDevice, delivery: CountryConfigurationDelivery
+  ) async throws -> CountryConfigurationResult {
+    invocations.append("applyCountryConfiguration")
+    XCTAssertEqual(delivery.document.data, "document")
+    XCTAssertEqual(delivery.bindingGeneration, 7)
+    return CountryConfigurationResult(
+      bindingGeneration: delivery.bindingGeneration, countryAlpha2: delivery.countryAlpha2,
+      countryRevision: delivery.countryRevision
+    )
+  }
+  func configureSecureWifi(
+    _ device: ConnectedDevice, ssid: String, password: String, grant: WiFiConfigGrant, useSaved: Bool
+  ) async throws -> WiFiConfigResult {
+    invocations.append("configureSecureWifi")
+    XCTAssertTrue(useSaved)
+    XCTAssertEqual(ssid, "Bota")
+    XCTAssertEqual(password, "")
+    XCTAssertEqual(grant.requestId, "18446744073709551615")
+    XCTAssertEqual(grant.authNonce, String(repeating: "01", count: 16))
+    return .success
+  }
   func configureWifi(
     _ device: ConnectedDevice,
     ssid: String,

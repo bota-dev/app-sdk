@@ -184,6 +184,7 @@ struct CoreCommand: Equatable, Sendable {
 
     static func transferEncryptedRecording(
         _ request: EncryptedUploadV2CommandRequest,
+        localWiFi: Bool = false,
         cancellationID: UUID = UUID()
     ) -> Self {
         Self(
@@ -260,7 +261,7 @@ struct CoreCommand: Equatable, Sendable {
                     id: EncryptedUploadV2Abi.fieldCiphertextSHA256,
                     value: request.ciphertextSHA256
                 ),
-            ]
+            ] + (localWiFi ? [.bool(id: 246, value: true)] : [])
         )
     }
 

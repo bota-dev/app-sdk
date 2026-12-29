@@ -1,8 +1,13 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.DeviceRuntime
+import dev.bota.sdk.internal.SecureWiFiSession
+import dev.bota.sdk.internal.facadePublicError
 import dev.bota.sdk.internal.bluetooth.BotaBluetoothUUIDs
 import dev.bota.sdk.model.ConnectedDevice
+import dev.bota.sdk.model.CountryConfigurationDelivery
+import dev.bota.sdk.model.CountryConfigurationResult
+import dev.bota.sdk.model.WiFiConfigGrant
 import dev.bota.sdk.model.DeviceWiFiScanResult
 import dev.bota.sdk.model.WiFiConfigResult
 import dev.bota.sdk.model.WiFiScanUpdate
@@ -41,6 +46,7 @@ public class WiFiManager internal constructor() {
     private data class StatusObserver(
         val runtime: DeviceRuntime,
         val deviceId: String,
+        val generation: UUID,
         val channel: SendChannel<WiFiStatusInfo>,
         val task: Job,
     )
@@ -50,6 +56,10 @@ public class WiFiManager internal constructor() {
     private var callbackScope: CoroutineScope? = null
     private var activeOperation: ActiveOperation? = null
     private val statusObservers = mutableMapOf<UUID, StatusObserver>()
+    private val statusReaders = mutableSetOf<UUID>()
+    private var writingCredentials = false
+    private var blockedStatus: UUID? = null
+    private var setup: WiFiSetupSession? = null
 
     internal fun attach(runtime: DeviceRuntime) {
         synchronized(lock) {
@@ -59,7 +69,12 @@ public class WiFiManager internal constructor() {
     }
 
     internal suspend fun detach() {
-        val operation = synchronized(lock) { activeOperation }
+        val operation = synchronized(lock) {
+            runtime = null
+            setup?.close()
+            setup = null
+            activeOperation
+        }
         operation?.task?.cancelAndJoin()
         operation?.runtime?.operations?.end(operation.id)
         synchronized(lock) { if (activeOperation?.id == operation?.id) activeOperation = null }
@@ -67,7 +82,83 @@ public class WiFiManager internal constructor() {
         synchronized(lock) {
             callbackScope?.cancel()
             callbackScope = null
-            runtime = null
+            blockedStatus = null
+        }
+    }
+
+    /**
+     * Capture the verified BLE connection and the binding returned by your authenticated backend.
+     * [post] receives a relative path and JSON body and returns the response JSON. Disable logging,
+     * response caching, redirects and retries. Return JSON error bodies for revoked or stale bindings.
+     * [isCurrent] must stay true only for the same signed-in user and binding. Opening a new session
+     * invalidates the old one. Close it on logout or disconnect.
+     */
+    public fun setupSession(
+        device: ConnectedDevice,
+        deviceId: String,
+        bindingGeneration: Long,
+        post: suspend (path: String, json: String) -> String,
+        isCurrent: () -> Boolean,
+    ): WiFiSetupSession = synchronized(lock) {
+        val configured = runtime ?: unavailable()
+        val next = WiFiSetupSession(this, configured, device, deviceId, bindingGeneration, post, isCurrent)
+        setup?.close()
+        setup = next
+        next
+    }
+
+    internal fun release(session: WiFiSetupSession) {
+        synchronized(lock) { if (setup === session) setup = null }
+    }
+
+    /** Apply the signed project country on a protected link. A rejected write keeps the pairing intact. */
+    public suspend fun applyCountryConfiguration(
+        device: ConnectedDevice,
+        delivery: CountryConfigurationDelivery,
+    ): CountryConfigurationResult = performOperation(device, BotaOperation.Provision) {
+        SecureWiFiSession(it, device).apply(delivery)
+    }
+
+    /** Read the device's secure Wi-Fi capability before asking your backend for a fresh grant. */
+    public suspend fun readProvisioningVersion(device: ConnectedDevice): Int =
+        performOperation(device, BotaOperation.Provision) { SecureWiFiSession(it, device).version() }
+
+    /**
+     * Configure a network with a fresh set grant. For a saved SSID pass an empty password and useSaved.
+     * A disconnect grant requires empty strings and useSaved=false. Stop statusUpdates before calling.
+     * Success acknowledges the request. Read status separately to check connectivity.
+     */
+    public suspend fun configureSecure(
+        device: ConnectedDevice,
+        ssid: String,
+        password: String,
+        grant: WiFiConfigGrant,
+        useSaved: Boolean = false,
+    ): WiFiConfigResult = performOperation(device, BotaOperation.Provision) { configured ->
+        withCredentialChannel(configured, device) {
+            if (grant.action != "set" && grant.action != "disconnect") throw BotaSDKError.Core(
+                BotaErrorCode.InvalidInput, BotaOperation.Provision, false, null, "Unexpected Wi-Fi action",
+            )
+            synchronized(lock) { setup?.invalidateSnapshot() }
+            SecureWiFiSession(configured, device, blockStatus = ::blockStatus).configure(ssid, password, grant, useSaved).result
+        }
+    }
+
+    internal fun blockStatus(generation: UUID) {
+        synchronized(lock) { blockedStatus = generation }
+    }
+
+    internal suspend fun <T> withCredentialChannel(
+        configured: DeviceRuntime, device: ConnectedDevice, action: suspend () -> T,
+    ): T {
+        synchronized(lock) {
+            if (statusReaders.isNotEmpty() || blockedStatus == configured.connection.generation(device)) statusBusy()
+            writingCredentials = true
+        }
+        try {
+            return action()
+        } finally {
+            synchronized(lock) { writingCredentials = false }
         }
     }
 
@@ -123,19 +214,23 @@ public class WiFiManager internal constructor() {
 
     public fun statusUpdates(device: ConnectedDevice): Flow<WiFiStatusInfo> {
         val configured = configuredRuntime()
-        configured.connection.require(device)
+        val generation = configured.connection.generation(device)
         configured.authorize(BotaOperation.ReadStatus)
         val cleanupScope = synchronized(lock) { callbackScope } ?: unavailable()
         return callbackFlow {
-            val source = configured.directSubscribe(
-                device.id,
-                BotaBluetoothUUIDs.WifiService,
-                BotaBluetoothUUIDs.WifiStatus,
-            )
             val id = UUID.randomUUID()
             val collector = launch(start = CoroutineStart.LAZY) {
                 try {
-                    source.collect { send(configured.parseWiFiStatusInfo(it)) }
+                    configured.connection.require(device, generation)
+                    val source = configured.directSubscribe(
+                        device.id,
+                        BotaBluetoothUUIDs.WifiService,
+                        BotaBluetoothUUIDs.WifiStatus,
+                    )
+                    source.collect {
+                        configured.connection.require(device, generation)
+                        send(configured.parseWiFiStatusInfo(it))
+                    }
                     close()
                 } catch (error: CancellationException) {
                     close()
@@ -149,7 +244,10 @@ public class WiFiManager internal constructor() {
                 }
             }
             synchronized(lock) {
-                statusObservers[id] = StatusObserver(configured, device.id, channel, collector)
+                if (runtime !== configured) unavailable()
+                if (writingCredentials || blockedStatus == generation) statusBusy()
+                statusReaders.add(id)
+                statusObservers[id] = StatusObserver(configured, device.id, generation, channel, collector)
             }
             collector.start()
             awaitClose {
@@ -161,17 +259,24 @@ public class WiFiManager internal constructor() {
 
     public suspend fun scanNetworks(device: ConnectedDevice): DeviceWiFiScanResult =
         performOperation(device, BotaOperation.ReadStatus) { configured ->
-            val command = configured.createWiFiScanCommand()
-            withSubscription(configured, device.id, BotaBluetoothUUIDs.WifiScan) { notifications ->
-                configured.directWrite(
-                    device.id,
-                    BotaBluetoothUUIDs.WifiService,
-                    BotaBluetoothUUIDs.WifiScan,
-                    command,
-                )
-                awaitScanResult(notifications, configured)
-            }
+            scan(configured, device)
         }
+
+    internal suspend fun scan(
+        configured: DeviceRuntime, device: ConnectedDevice, link: SecureWiFiSession? = null,
+    ): DeviceWiFiScanResult {
+        val command = configured.createWiFiScanCommand()
+        return withSubscription(configured, device.id, BotaBluetoothUUIDs.WifiScan, link) { notifications ->
+            link?.checkConnection()
+            configured.directWrite(
+                device.id,
+                BotaBluetoothUUIDs.WifiService,
+                BotaBluetoothUUIDs.WifiScan,
+                command,
+            )
+            awaitScanResult(notifications, configured)
+        }
+    }
 
     public suspend fun cancelCurrentOperation() {
         val operation = synchronized(lock) { activeOperation } ?: return
@@ -180,25 +285,37 @@ public class WiFiManager internal constructor() {
         synchronized(lock) { if (activeOperation?.id == operation.id) activeOperation = null }
     }
 
-    private suspend fun <T> performOperation(
+    internal suspend fun <T> performOperation(
         device: ConnectedDevice,
         operation: BotaOperation,
         body: suspend (DeviceRuntime) -> T,
     ): T {
         val configured = configuredRuntime()
-        configured.connection.require(device)
+        val generation = configured.connection.generation(device)
         configured.authorize(operation)
         val id = UUID.randomUUID()
-        configured.operations.begin(id, operation)
-        return kotlinx.coroutines.coroutineScope {
-            val task = async(start = CoroutineStart.LAZY) { body(configured) }
-            synchronized(lock) { activeOperation = ActiveOperation(id, task, configured) }
+        return kotlinx.coroutines.supervisorScope {
+            val task = synchronized(lock) {
+                if (runtime !== configured) unavailable()
+                configured.operations.begin(id, operation)
+                async(start = CoroutineStart.LAZY) {
+                    if (!configured.connection.ownsGeneration(generation)) throw BotaSDKError.Core(
+                        BotaErrorCode.NotConnected, operation, false, null, "Wi-Fi connection was replaced",
+                    )
+                    body(configured)
+                }.also {
+                    activeOperation = ActiveOperation(id, it, configured)
+                }
+            }
             task.start()
             try {
                 task.await()
             } catch (error: CancellationException) {
                 throw cancelled(operation)
+            } catch (error: dev.bota.sdk.internal.host.EncryptedUploadV2HostException) {
+                throw error.facadePublicError(operation)
             } finally {
+                withContext(NonCancellable) { task.cancelAndJoin() }
                 synchronized(lock) { if (activeOperation?.id == id) activeOperation = null }
                 configured.operations.end(id)
             }
@@ -209,6 +326,7 @@ public class WiFiManager internal constructor() {
         configured: DeviceRuntime,
         deviceId: String,
         characteristic: UUID,
+        link: SecureWiFiSession? = null,
         body: suspend (Flow<ByteArray>) -> T,
     ): T {
         val source = configured.directSubscribe(deviceId, BotaBluetoothUUIDs.WifiService, characteristic)
@@ -216,7 +334,7 @@ public class WiFiManager internal constructor() {
             body(source)
         } finally {
             withContext(NonCancellable) {
-                runCatching {
+                if (link == null || link.sameConnection()) runCatching {
                     configured.directUnsubscribe(deviceId, BotaBluetoothUUIDs.WifiService, characteristic)
                 }
             }
@@ -256,22 +374,28 @@ public class WiFiManager internal constructor() {
 
     private suspend fun stopStatusObserver(id: UUID, cancelTask: Boolean, closeChannel: Boolean) {
         val observer = synchronized(lock) { statusObservers.remove(id) } ?: return
-        if (cancelTask) observer.task.cancel()
+        if (cancelTask) observer.task.cancelAndJoin()
         if (closeChannel) observer.channel.close()
-        runCatching {
-            observer.runtime.directUnsubscribe(
-                observer.deviceId,
-                BotaBluetoothUUIDs.WifiService,
-                BotaBluetoothUUIDs.WifiStatus,
-            )
+        if (observer.runtime.connection.ownsGeneration(observer.generation)) {
+            try {
+                observer.runtime.directUnsubscribe(
+                    observer.deviceId,
+                    BotaBluetoothUUIDs.WifiService,
+                    BotaBluetoothUUIDs.WifiStatus,
+                )
+            } catch (_: Exception) {
+                synchronized(lock) { blockedStatus = observer.generation }
+            }
         }
+        synchronized(lock) { statusReaders.remove(id) }
     }
 
     private suspend fun stopAllStatusObservers() {
         val observers = synchronized(lock) { statusObservers.values.toList().also { statusObservers.clear() } }
         observers.forEach {
-            it.task.cancel()
+            it.task.cancelAndJoin()
             it.channel.close()
+            if (!it.runtime.connection.ownsGeneration(it.generation)) return@forEach
             runCatching {
                 it.runtime.directUnsubscribe(
                     it.deviceId,
@@ -280,11 +404,16 @@ public class WiFiManager internal constructor() {
                 )
             }
         }
+        synchronized(lock) { statusReaders.clear() }
     }
 
     private fun configuredRuntime(): DeviceRuntime = synchronized(lock) { runtime } ?: unavailable()
 
     private companion object {
+        fun statusBusy(): Nothing = throw BotaSDKError.Core(
+            BotaErrorCode.OperationInProgress, BotaOperation.Provision, false, null, "Wi-Fi status channel in use",
+        )
+
         fun timeout(label: String): BotaSDKError.Core = BotaSDKError.Core(
             BotaErrorCode.Timeout,
             BotaOperation.Provision,

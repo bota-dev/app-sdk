@@ -156,6 +156,9 @@ public struct EncryptedUploadV2ProviderContext: Equatable, Sendable {
     public let recording: EncryptedUploadV2Recording
     public let capability: EncryptedUploadV2CapabilitySnapshot
     public let checkpoint: EncryptedUploadV2Checkpoint?
+    public internal(set) var localWiFiCapabilities: Data?
+    public internal(set) var localWiFiMarkerCapability: Data?
+    public internal(set) var localWiFiHandoverCapability: Data?
     public let readAuthNonce: @Sendable () async throws -> Data
 
     public init(
@@ -174,7 +177,9 @@ public struct EncryptedUploadV2ProviderContext: Equatable, Sendable {
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.recording == rhs.recording && lhs.capability == rhs.capability && lhs.checkpoint == rhs.checkpoint
+        lhs.recording == rhs.recording && lhs.capability == rhs.capability && lhs.checkpoint == rhs.checkpoint && lhs.localWiFiCapabilities == rhs.localWiFiCapabilities
+            && lhs.localWiFiMarkerCapability == rhs.localWiFiMarkerCapability
+            && lhs.localWiFiHandoverCapability == rhs.localWiFiHandoverCapability
     }
 }
 
@@ -202,6 +207,7 @@ public struct EncryptedUploadV2Material: @unchecked Sendable {
     public typealias StagingReconciler = @Sendable (Data, EncryptedUploadV2TransferEvidence) async throws -> Bool
     public typealias CiphertextUploadDecision = @Sendable (EncryptedUploadV2TransferEvidence) async throws -> Bool
 
+    var localWiFi: LocalWiFiTransfer?
     public let materialID: String
     public let recordingID: String
     public let uploadSessionID: UUID
@@ -268,6 +274,7 @@ public struct EncryptedUploadV2Material: @unchecked Sendable {
             reconcileStaging: reconcileStaging,
             submitMarkers: submitMarkers
         )
+        provider.localWiFi = localWiFi
         provider.onResumeAuthorizationExpired = onResumeAuthorizationExpired
         return provider
     }

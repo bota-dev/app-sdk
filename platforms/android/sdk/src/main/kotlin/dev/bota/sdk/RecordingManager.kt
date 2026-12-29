@@ -1,6 +1,13 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.StreamingOperationState
+import dev.bota.sdk.internal.AuthorizedLink
+import dev.bota.sdk.internal.host.LocalWiFiRoute
+import dev.bota.sdk.internal.host.LocalWiFiDelivery
+import dev.bota.sdk.internal.host.EncryptedUploadV2TransferHost
+import dev.bota.sdk.internal.core.toNetworkBytes
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
 import dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers
 import dev.bota.sdk.internal.cancelled
 import dev.bota.sdk.internal.core.CoreCommand
@@ -292,13 +299,68 @@ public class RecordingManager internal constructor() {
         recording: EncryptedUploadV2Recording,
         operationId: UUID,
         provider: EncryptedUploadV2ProfileProvider,
+    ): Unit = syncV2(device, recording, operationId, provider, null, null)
+
+    /**
+     * Transfer one encrypted-v2 source over the device hotspot. Marked recordings need the marker
+     * capability, upload bundle and marker callback. Keep BLE and the foreground
+     * activity alive. The provider must select local_wifi and the current binding on the authorized
+     * proxy. Pass controlGrant the JSON response for the exact session, without logging its contents.
+     */
+    public suspend fun syncLocalWiFiRecordingV2(
+        device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationId: UUID,
+        bindingGeneration: Long, controlGrant: suspend (String) -> String, provider: EncryptedUploadV2ProfileProvider,
+    ): Unit = syncV2(device, recording, operationId, provider, bindingGeneration, controlGrant)
+
+    /** Preaccept an ordinary recording online and download it after a verified HTTPS takeover.
+     * Returns pending_upload only after durable local evidence. This never confirms deletion. */
+    public suspend fun syncLocalWiFiHandoverV2(
+        device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationId: UUID,
+        bindingGeneration: Long, handover: LocalWiFiHandover, provider: EncryptedUploadV2ProfileProvider,
+    ): String {
+        syncV2(device, recording, operationId, provider, bindingGeneration, handover.grant, handover)
+        return "pending_upload"
+    }
+
+    /** One authenticated cloud reconciliation attempt. No device or hotspot is required.
+     * Pass wake only for an explicit resume. pending_confirmation requires a separate trusted link. */
+    public suspend fun resumeLocalWiFiDelivery(handover: LocalWiFiHandover, wake: Boolean): String {
+        val runtime = state.configuredRuntime()
+        val id = UUID.randomUUID()
+        state.begin(runtime, id, BotaOperation.TransferRecording, task = currentCoroutineContext()[kotlinx.coroutines.Job],
+            nativeTask = true)
+        try {
+            return withContext(Dispatchers.IO) {
+                val port = runtime.localWiFi ?: throw BotaSDKError.Core(BotaErrorCode.UnsupportedCapability,
+                    BotaOperation.TransferRecording, false, null, "Offline delivery unavailable")
+                LocalWiFiDelivery(handover, checkNotNull(runtime.wifiCodec), port.secrets, port.root).resume(wake)
+            }
+        } catch (failure: Throwable) { throw failure.facadePublicError(BotaOperation.TransferRecording) }
+        finally { withContext(NonCancellable) { state.finish(id) } }
+    }
+
+    /** Reconcile the original capture after publication, validate BLE history and deliver its receipt.
+     * Supply the original accepted material and fresh context and receipt callbacks. */
+    public suspend fun confirmLocalWiFiDelivery(
+        device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationId: UUID,
+        bindingGeneration: Long, handover: LocalWiFiHandover, provider: EncryptedUploadV2ProfileProvider,
+    ): String {
+        syncV2(device, recording, operationId, provider, bindingGeneration, handover.grant, handover, true)
+        return "confirmed"
+    }
+
+    private suspend fun syncV2(
+        device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationId: UUID,
+        provider: EncryptedUploadV2ProfileProvider, binding: Long?, controlGrant: (suspend (String) -> String)?,
+        handover: LocalWiFiHandover? = null, confirm: Boolean = false,
     ) {
         val runtime = state.configuredRuntime()
         val cancellationId = operationId
         state.begin(
             runtime, cancellationId, BotaOperation.TransferRecording,
             task = currentCoroutineContext()[kotlinx.coroutines.Job]!!,
-            settleBeforeTaskCancellation = true,
+            settleBeforeTaskCancellation = handover == null,
+            nativeTask = handover != null,
         )
         var material: EncryptedUploadV2Material? = null
         var registered = false
@@ -307,11 +369,24 @@ public class RecordingManager internal constructor() {
             currentCoroutineContext().ensureActive()
             runtime.authorize(BotaOperation.TransferRecording)
             runtime.connection.require(device)
+            val local = if (binding == null || controlGrant == null) null else {
+                val port = runtime.localWiFi
+                if ((recording.markersRequired && handover != null) || port == null || binding !in 1..9_007_199_254_740_991L) {
+                    throw BotaSDKError.Core(BotaErrorCode.UnsupportedCapability, BotaOperation.TransferRecording,
+                        false, null, "Local Wi-Fi requires a compatible transfer profile")
+                }
+                val link = AuthorizedLink(runtime, device, BotaOperation.TransferRecording)
+                LocalWiFiRoute.admit(link, binding, controlGrant, port, recording.markersRequired, handover, confirm)
+            }
             val capability = runtime.readEncryptedUploadV2Capabilities(device.id)
             runtime.validateEncryptedUploadV2Admission(capability.rawValue, false)
             currentCoroutineContext().ensureActive()
             val checkpoint = runtime.encryptedUploadV2Checkpoint(
                 device.serialNumber, normalizedRecordingUuid(recording.uuid), recording.generation,
+            )
+            if (local != null && checkpoint != null) throw BotaSDKError.Core(
+                BotaErrorCode.OperationInProgress, BotaOperation.TransferRecording, false, null,
+                "Resolve the Bluetooth checkpoint before changing transports",
             )
             val maximumFrameBytes = minOf(runtime.encryptedUploadV2MaximumWriteLength(device.id), 512)
             val maximumMissing = minOf(
@@ -367,9 +442,10 @@ public class RecordingManager internal constructor() {
                 material.authorization.let { if (it.size == 864) it.copyOf(408) else it }, capability.capabilities,
             )
             val replacement = dev.bota.sdk.internal.host.validateEncryptedUploadV2Material(
-                material, recording, checkpoint, authorization, capability.capabilities.flags,
+                material, recording, checkpoint, authorization, capability.capabilities.flags, local != null,
             )
             runtime.validateEncryptedUploadV2Admission(capability.rawValue, authorization.flags and 8u != 0u)
+            if (local != null) local.validateMaterial(material)
             val resumableCheckpoint = checkpoint.takeUnless { replacement }
             val transportSessionId: ULong
             val sinkId: String
@@ -414,10 +490,27 @@ public class RecordingManager internal constructor() {
                         values.durableCheckpointIntervalBlocks, values.maximumMissingSequences,
                     ),
                     windowPackets, dataPayloadBytes, recording.ciphertextLength, recording.ciphertextSha256,
+                    localWiFi = local != null,
                 ),
                 cancellationId,
             )
-            runtime.registerEncryptedUploadV2Material(material.materialId, material)
+            if (handover != null) {
+                val context = EncryptedUploadV2TransferHost.Context(
+                    device.serialNumber, normalizedRecordingUuid(recording.uuid), recording.generation,
+                    material.uploadSessionId, material.uploadSessionId.toNetworkBytes(), material.ownerRevision,
+                    transportSessionId, material.materialId, sinkId, windowPackets, dataPayloadBytes,
+                    values.durableCheckpointIntervalBlocks, maximumMissing.toUShort(), recording.ciphertextLength,
+                    recording.ciphertextSha256, MessageDigest.getInstance("SHA-256").digest(material.authorization),
+                )
+                withContext(Dispatchers.IO) { checkNotNull(local).offline(context, material, operationId, confirm) }
+                state.finish(operationId)
+                return
+            }
+            if (local == null) runtime.registerEncryptedUploadV2Material(material.materialId, material)
+            else {
+                local.link.requireSecurity()
+                runtime.registerLocalWiFi(material.materialId, material, local)
+            }
             registered = true
             currentCoroutineContext().ensureActive()
             runtime.engine.run(command, runtime.capabilities).collect { notification ->
@@ -463,7 +556,7 @@ public class RecordingManager internal constructor() {
                                 if (error is CancellationException) EncryptedUploadV2TerminalOutcome.Cancelled
                                 else EncryptedUploadV2TerminalOutcome.Failed,
                             )
-                        } else {
+                        } else if (handover == null) {
                             selected?.cancelOnce()
                         }
                     })
@@ -473,7 +566,7 @@ public class RecordingManager internal constructor() {
                 if (failure.isUploadOwnershipUnknown()) throw failure
                 if (failure !== primary) primary.addSuppressed(failure)
             }
-            if (error is CancellationException && exactSettlement) return
+            if (error is CancellationException && exactSettlement && handover == null) return
             throw primary
         }
         withContext(NonCancellable) {
@@ -673,7 +766,7 @@ public class RecordingManager internal constructor() {
     public suspend fun cancelCurrentOperation(): Unit = state.cancelCurrentOperation()
 }
 
-private fun randomTransportSessionId(): ULong {
+internal fun randomTransportSessionId(): ULong {
     var value = 0uL
     val random = SecureRandom()
     while (value == 0uL) value = random.nextLong().toULong()

@@ -74,12 +74,6 @@ physical acceptance. See [BLE link security](../parity/ble-link-security.md).
 
 ## Factory reset
 
-- On enrolled devices use the [signed lifecycle relay](../../protocol/manifest/ble-reset-v1.md)
-  only with compatible firmware. The App carries opaque evidence and sealed
-  replies. A transfer result cannot authorize a wipe or confirm completion.
-
-### Legacy factory reset
-
 - Only a 179-byte dedicated envelope with the exact requested generation may
   start reset. Reject 171-byte deprovision grants, without fallback.
 - Core writes `0x06` followed by the u32BE generation. Receipt recovery sends no
@@ -109,6 +103,14 @@ remote-control contract uses one durable, exact `command_id` across App/BLE and
 direct delivery. The released recording-scope Grant plus start/stop opcodes is
 compatibility behavior, not proof of command-bound device receipt or completion;
 see the private Remote Device Control design.
+
+A manual start or stop needs one owner from the nonce read to the opcode,
+including the host's grant request. React Native queues this per connection;
+Swift and Kotlin hold the operation lease when the host passes a grant function.
+Other operations fail as busy meanwhile. A late answer is never written: the
+wait ends after 15 seconds, on cancellation and when the connection is replaced,
+even if the host ignores cancellation. Calls with a ready grant are compatibility
+behavior and do not protect the nonce. Flutter has only those.
 
 ## Nearby Find
 

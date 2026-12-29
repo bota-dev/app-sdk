@@ -50,5 +50,6 @@ enum BotaBluetoothUUIDs {
         wifiService,
         diagnosticsService,
         credentialService,
+        ProtocolIdentifiers.SERVICE_BOTA_LOCAL_WIFI,
     ]
 }

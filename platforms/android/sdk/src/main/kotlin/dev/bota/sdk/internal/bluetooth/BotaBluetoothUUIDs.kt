@@ -14,6 +14,7 @@ internal object BotaBluetoothUUIDs {
     val DeviceStatus: UUID = uuid(ProtocolIdentifiers.CHAR_DEVICE_STATUS)
     val RecordingControl: UUID = uuid(ProtocolIdentifiers.CHAR_RECORDING_CONTROL)
     val RecordingStatus: UUID = uuid(ProtocolIdentifiers.CHAR_RECORDING_STATUS)
+    val RecordingCapabilities: UUID = uuid(ProtocolIdentifiers.CHAR_RECORDING_CAPABILITIES)
     val TimeSync: UUID = uuid(ProtocolIdentifiers.CHAR_TIME_SYNC)
     val DeviceCommand: UUID = uuid(ProtocolIdentifiers.CHAR_DEVICE_COMMAND)
     val ProvisioningService: UUID = uuid(ProtocolIdentifiers.SERVICE_BOTA_PROVISIONING)
@@ -33,6 +34,7 @@ internal object BotaBluetoothUUIDs {
     val AuthService: UUID = uuid(ProtocolIdentifiers.SERVICE_BOTA_AUTH)
     val DevicePublicKey: UUID = uuid(ProtocolIdentifiers.CHAR_PK_D)
     val AuthNonce: UUID = uuid(ProtocolIdentifiers.CHAR_AUTH_NONCE)
+    val LinkSecurity: UUID = uuid(ProtocolIdentifiers.CHAR_LINK_SECURITY)
     val BackendPublicKey: UUID = uuid(ProtocolIdentifiers.CHAR_BACKEND_PUBKEY)
     val DeviceCertificate: UUID = uuid(ProtocolIdentifiers.CHAR_DEVICE_CERT)
     val WifiService: UUID = uuid(ProtocolIdentifiers.SERVICE_BOTA_WIFI_CONFIG)
@@ -40,6 +42,12 @@ internal object BotaBluetoothUUIDs {
     val WifiCredential: UUID = uuid(ProtocolIdentifiers.CHAR_WIFI_CREDENTIAL)
     val WifiStatus: UUID = uuid(ProtocolIdentifiers.CHAR_WIFI_STATUS)
     val WifiScan: UUID = uuid(ProtocolIdentifiers.CHAR_WIFI_SCAN)
+    val LocalWiFiService: UUID = uuid(ProtocolIdentifiers.SERVICE_BOTA_LOCAL_WIFI)
+    val LocalWiFiCapabilities: UUID = uuid(ProtocolIdentifiers.CHAR_LOCAL_WIFI_CAPABILITIES)
+    val LocalWiFiControl: UUID = uuid(ProtocolIdentifiers.CHAR_LOCAL_WIFI_CONTROL)
+    val LocalWiFiEvent: UUID = uuid(ProtocolIdentifiers.CHAR_LOCAL_WIFI_EVENT)
+    val LocalWiFiMarkers: UUID = uuid(ProtocolIdentifiers.CHAR_LOCAL_WIFI_MARKERS)
+    val LocalWiFiHandover: UUID = uuid(ProtocolIdentifiers.CHAR_LOCAL_WIFI_HANDOVER)
     val DiagnosticsService: UUID = uuid(ProtocolIdentifiers.SERVICE_BOTA_DIAGNOSTICS)
 
     val BotaServices: Set<UUID> = setOf(

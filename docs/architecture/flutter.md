@@ -6,6 +6,13 @@ them changes the package inventory.
 
 ## Dart facade
 
+The Dart manager forwards setup operations through Pigeon. Backend callbacks
+belong to the captured native operation and session. Closing a session cancels
+pending work and prevents a late reply from authorizing a new connection.
+Low-level calls still accept typed deliveries and one-shot grants.
+The Android and Apple managers own the exchange. See [secure Wi-Fi
+setup](../secure-wifi.md).
+
 - The public Flutter package is `frameworks/flutter/bota_app_sdk`. One
   `BotaDeviceClient` and `PigeonBotaPlatform` belong to each Flutter engine.
   Dart exposes immutable device, settings, recording, WiFi, OTA, security, and
@@ -28,21 +35,45 @@ them changes the package inventory.
   never a public branching surface.
 - The application supplies provisioning material, factory-reset grants, durable
   reset-result persistence, and firmware sources through one-shot callbacks.
-  WiFi and deprovision grants remain exact command inputs. These values may
-  cross their request-bound method but never appear in event streams,
+  Managed Wi-Fi, recording and remove-only commands use callbacks scoped
+  to the current operation. The native SDK reads the nonce before requesting
+  the grant. BLE OTA invokes the grant provider after native UFW digest
+  verification. Match the active subscription ID, serial and exact digest
+  and reject repeat or cancelled requests. These values may cross their
+  request-bound method but never appear in event streams,
   checkpoints, or logs. Batch recording transfer returns a native file path and
   retains the device copy until application upload succeeds and the exact
   confirmation is sent. Native live-audio streaming and Flutter Web, macOS,
   Windows, and Linux targets are not supported.
+- Pairing and recording activity are live reads. Keep saved network
+  capabilities, snapshot identity and reference together, and acknowledge
+  only persisted diagnostic IDs. Every call uses the active native client.
+- For encrypted v2 transfers Dart passes a selected catalog entry, verified
+  binding, operation UUID and explicit transport. The native adapter checks
+  the selection against a fresh catalog and passes a `BotaFlutterUploadScope`
+  to the engine's installed upload authorizer. The profile provider and
+  local Wi-Fi control grant remain native alongside staging, ciphertext,
+  receipts and confirmation. The host cancels and drains work before
+  removing its authorizer. Never route v2 through batch transfer.
+- Marked transfers keep BLE. Native material owns marker submission and
+  evidence. Reject marked offline handover before requesting a grant.
+- Ordinary offline handover uses an engine-scoped delivery authorizer.
+  Resolve the verified operation UUID, serial, device ID and generation
+  against a protected native journal. Only start requires a fresh catalog
+  selection. Resume works without BLE and confirmation restores the
+  original entry even when hidden from the current catalog. The SDK owns
+  BLE release and publication. Forward only operation-scoped pending and
+  active notifications and allowlisted public outcomes through Pigeon.
+  A pending upload cannot authorize source deletion.
 
 ## Conformance
 
 - Keep Flutter workflow conformance data-driven from all canonical
   `protocol/workflows/*.json` suites. The fake host may translate a fixture's
   already-decided outcome into typed Dart values, but must not implement a
-  second reducer. The current gate discovers all 33 canonical traces, replays
-  the 29 Flutter-supported traces, and explicitly classifies the four Encrypted
-  Upload v2 traces as unsupported.
+  second reducer. The current gate replays all 33 canonical traces, including
+  four encrypted v2 outcomes. Keep the protocol profile at `contract_only`
+  until runtime and firmware qualification have independent evidence.
 - The fake emits only each fixture's already-decided typed outcome; Rust remains
   the sole workflow reducer.
 

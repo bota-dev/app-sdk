@@ -657,10 +657,12 @@ class BotaFirmwareUpdateSubscriptionMessage
   BotaFirmwareUpdateSubscriptionMessage({
     required this.device,
     required this.image,
+    this.sha256,
   });
 
   BotaDeviceReferenceMessage device;
   BotaFirmwareImageMessage image;
+  String? sha256;
 }
 
 class BotaLogSubscriptionMessage extends BotaSubscriptionRequestMessage {
@@ -777,8 +779,359 @@ class BotaClientContextMessage {
   String sdkVersion;
 }
 
+class BotaCountryConfigurationDocumentMessage {
+  BotaCountryConfigurationDocumentMessage({
+    required this.format,
+    required this.encoding,
+    required this.data,
+  });
+
+  String format;
+  String encoding;
+  String data;
+}
+
+class BotaCountryConfigurationDeliveryMessage {
+  BotaCountryConfigurationDeliveryMessage({
+    required this.protocolVersion,
+    required this.bindingGeneration,
+    required this.countryAlpha2,
+    required this.countryRevision,
+    required this.expectedFirmwareVersion,
+    required this.document,
+  });
+
+  int protocolVersion;
+  int bindingGeneration;
+  String countryAlpha2;
+  String countryRevision;
+  String expectedFirmwareVersion;
+  BotaCountryConfigurationDocumentMessage document;
+}
+
+class BotaCountryConfigurationResultMessage {
+  BotaCountryConfigurationResultMessage({
+    required this.result,
+    required this.bindingGeneration,
+    required this.countryAlpha2,
+    required this.countryRevision,
+  });
+
+  int result;
+  int bindingGeneration;
+  String countryAlpha2;
+  String countryRevision;
+}
+
+class BotaWifiConfigGrantMessage {
+  BotaWifiConfigGrantMessage({
+    required this.format,
+    required this.grantBlob,
+    required this.keyBase64,
+    required this.requestId,
+    required this.authNonce,
+    required this.action,
+    required this.serialNumber,
+    required this.bindingGeneration,
+    required this.expiresAt,
+  });
+
+  String format;
+  String grantBlob;
+  String keyBase64;
+  String requestId;
+  String authNonce;
+  String action;
+  String serialNumber;
+  int bindingGeneration;
+  String expiresAt;
+}
+
+class BotaRecordingActivityMessage {
+  BotaRecordingActivityMessage({
+    required this.state,
+    this.recordingUuid,
+    this.mediaDurationMs,
+    required this.pauseSupported,
+  });
+  String state;
+  String? recordingUuid;
+  int? mediaDurationMs;
+  bool pauseSupported;
+}
+
+class BotaRecordingControlResultMessage {
+  BotaRecordingControlResultMessage({required this.success, this.error});
+  bool success;
+  String? error;
+}
+
+class BotaSavedWifiCapabilitiesMessage {
+  BotaSavedWifiCapabilitiesMessage({
+    required this.list,
+    required this.forget,
+    required this.maxForgetSsidBytes,
+  });
+  bool list;
+  bool forget;
+  int maxForgetSsidBytes;
+}
+
+class BotaSavedWifiNetworkMessage {
+  BotaSavedWifiNetworkMessage({
+    required this.reference,
+    required this.source,
+    required this.isCurrent,
+    required this.canForget,
+    required this.ssid,
+  });
+  int reference;
+  String source;
+  bool isCurrent;
+  bool canForget;
+  String ssid;
+}
+
+class BotaSavedWifiListMessage {
+  BotaSavedWifiListMessage({required this.snapshotId, required this.networks});
+  String snapshotId;
+  List<BotaSavedWifiNetworkMessage> networks;
+}
+
+class BotaEncryptedUploadV2RecordingMessage {
+  BotaEncryptedUploadV2RecordingMessage({
+    required this.uuid,
+    required this.generation,
+    required this.ciphertextLength,
+    required this.ciphertextSha256,
+    required this.startedAtMs,
+    required this.durationMs,
+    required this.plaintextLength,
+    required this.storageFormat,
+    required this.markersRequired,
+  });
+  String uuid;
+  int generation;
+  int ciphertextLength;
+  String ciphertextSha256;
+  int startedAtMs;
+  int durationMs;
+  int plaintextLength;
+  int storageFormat;
+  bool markersRequired;
+}
+
+class BotaDeviceDiagnosticFaultMessage {
+  BotaDeviceDiagnosticFaultMessage({
+    required this.cpuId,
+    required this.cpuEmu,
+    required this.coreEmu,
+    required this.hsbEmu,
+    required this.audioEmu,
+    required this.wirelessEmu,
+  });
+  int cpuId;
+  String cpuEmu;
+  String coreEmu;
+  String hsbEmu;
+  String audioEmu;
+  String wirelessEmu;
+}
+
+class BotaDeviceDiagnosticExecutionMessage {
+  BotaDeviceDiagnosticExecutionMessage({
+    this.task,
+    this.reti,
+    this.rets,
+    required this.pcTrace,
+  });
+  String? task;
+  String? reti;
+  String? rets;
+  List<String> pcTrace;
+}
+
+class BotaDeviceDiagnosticRuntimeMessage {
+  BotaDeviceDiagnosticRuntimeMessage({
+    this.heapFreeBytes,
+    this.taskStackRemainingBytes,
+  });
+  int? heapFreeBytes;
+  int? taskStackRemainingBytes;
+}
+
+class BotaDeviceDiagnosticBreadcrumbMessage {
+  BotaDeviceDiagnosticBreadcrumbMessage({
+    required this.deltaMs,
+    required this.code,
+    required this.arg0,
+  });
+  int deltaMs;
+  String code;
+  int arg0;
+}
+
+class BotaDeviceDiagnosticReportMessage {
+  BotaDeviceDiagnosticReportMessage({
+    required this.fault,
+    required this.execution,
+    this.runtime,
+    this.breadcrumbs,
+  });
+  BotaDeviceDiagnosticFaultMessage fault;
+  BotaDeviceDiagnosticExecutionMessage execution;
+  BotaDeviceDiagnosticRuntimeMessage? runtime;
+  List<BotaDeviceDiagnosticBreadcrumbMessage>? breadcrumbs;
+}
+
+class BotaDeviceDiagnosticEventMessage {
+  BotaDeviceDiagnosticEventMessage({
+    required this.eventId,
+    required this.eventType,
+    required this.reasonCode,
+    required this.uptimeMs,
+    required this.signature,
+    required this.firmwareBuildId,
+    required this.subsystem,
+    required this.stateBeforeEvent,
+    this.report,
+  });
+  String eventId;
+  String eventType;
+  String reasonCode;
+  int uptimeMs;
+  String signature;
+  String firmwareBuildId;
+  String subsystem;
+  String stateBeforeEvent;
+  BotaDeviceDiagnosticReportMessage? report;
+}
+
+class BotaDeviceDiagnosticsBatchMessage {
+  BotaDeviceDiagnosticsBatchMessage({
+    required this.schemaVersion,
+    required this.events,
+  });
+  int schemaVersion;
+  List<BotaDeviceDiagnosticEventMessage> events;
+}
+
+class BotaCommandGrantRequestMessage {
+  BotaCommandGrantRequestMessage({
+    required this.operationId,
+    required this.requestId,
+    required this.serialNumber,
+    required this.action,
+    this.recordingUuid,
+    this.nonce,
+    this.sha256,
+  });
+  String operationId;
+  String requestId;
+  String serialNumber;
+  String action;
+  String? recordingUuid;
+  String? nonce;
+  String? sha256;
+}
+
+class BotaCommandGrantReplyMessage {
+  BotaCommandGrantReplyMessage({
+    required this.requestId,
+    required this.grantBlob,
+  });
+  String requestId;
+  String grantBlob;
+}
+
 @HostApi()
 abstract class BotaHostApi {
+  @async
+  BotaPairingStateMessage readPairingState(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  );
+  @async
+  BotaRecordingActivityMessage? readRecordingActivity(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  );
+  @async
+  BotaRecordingControlResultMessage requestRecordingControl(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    String action,
+    String? recordingUuid,
+  );
+  @async
+  BotaDeprovisionResultMessage deprovisionAuthorized(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  );
+  @async
+  BotaDeviceDiagnosticsBatchMessage readDiagnosticEvents(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  );
+  @async
+  void acknowledgeDiagnosticEvents(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    List<String> acceptedEventIds,
+  );
+  @async
+  BotaSavedWifiCapabilitiesMessage wifiSetupSavedCapabilities(
+    String operationId,
+    String sessionId,
+  );
+  @async
+  BotaSavedWifiListMessage wifiSetupListSaved(
+    String operationId,
+    String sessionId,
+  );
+  @async
+  BotaWifiConfigResultMessage wifiSetupForget(
+    String operationId,
+    String sessionId,
+    String snapshotId,
+    int reference,
+    String ssid,
+  );
+  @async
+  List<BotaEncryptedUploadV2RecordingMessage> listEncryptedUploadV2Recordings(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  );
+  @async
+  BotaDeliveryStatusMessage startLocalWifiHandover(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaEncryptedUploadV2RecordingMessage recording,
+    BotaDeliveryKeyMessage delivery,
+  );
+  @async
+  BotaDeliveryStatusMessage resumeLocalWifiDelivery(
+    String operationId,
+    BotaDeliveryKeyMessage delivery,
+    bool wake,
+  );
+  @async
+  BotaDeliveryStatusMessage confirmLocalWifiDelivery(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaDeliveryKeyMessage delivery,
+  );
+  @async
+  void syncEncryptedRecordingV2(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaEncryptedUploadV2RecordingMessage recording,
+    String deviceId,
+    int bindingGeneration,
+    String uploadOperationId,
+    String transport,
+  );
+
   @async
   void configure(String operationId, BotaConfigurationMessage configuration);
 
@@ -912,6 +1265,81 @@ abstract class BotaHostApi {
   @async
   void stopLogs(String operationId);
 
+  // The opening operation ID becomes this engine's session ID.
+  @async
+  void openWifiSetup(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    String serialNumber,
+    String deviceId,
+    int bindingGeneration,
+  );
+  @async
+  void wifiSetupOnBound(
+    String operationId,
+    String sessionId,
+    String confirmationJson,
+  );
+  @async
+  void wifiSetupOnReconnect(String operationId, String sessionId);
+  @async
+  void wifiSetupHandleHeartbeat(
+    String operationId,
+    String sessionId,
+    String responseJson,
+  );
+  @async
+  BotaWifiScanResultMessage wifiSetupScan(String operationId, String sessionId);
+  @async
+  BotaWifiConfigResultMessage wifiSetupConnect(
+    String operationId,
+    String sessionId,
+    BotaWifiCredentialsMessage credentials,
+  );
+  @async
+  BotaWifiConfigResultMessage wifiSetupConnectSaved(
+    String operationId,
+    String sessionId,
+    String ssid,
+  );
+  @async
+  BotaWifiConfigResultMessage wifiSetupDisconnect(
+    String operationId,
+    String sessionId,
+  );
+  @async
+  BotaWifiStatusMessage wifiSetupStatus(String operationId, String sessionId);
+  @async
+  void closeWifiSetup(String operationId, String sessionId);
+
+  @async
+  String? readAuthNonce(String operationId, BotaDeviceReferenceMessage device);
+
+  @async
+  bool isProvisioned(String operationId, BotaDeviceReferenceMessage device);
+
+  @async
+  BotaCountryConfigurationResultMessage applyCountryConfiguration(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaCountryConfigurationDeliveryMessage delivery,
+  );
+
+  @async
+  int readWifiProvisioningVersion(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  );
+
+  @async
+  BotaWifiConfigResultMessage configureSecureWifi(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaWifiCredentialsMessage credentials,
+    BotaWifiConfigGrantMessage grant,
+    bool useSaved,
+  );
+
   @async
   BotaWifiConfigResultMessage configureWifi(
     String operationId,
@@ -953,7 +1381,19 @@ abstract class BotaHostApi {
 
 @FlutterApi()
 abstract class BotaFlutterApi {
+  void onHandoverState(String operationId, bool active);
+
+  @asyncCallback
+  BotaCommandGrantReplyMessage requestCommandGrant(
+    BotaCommandGrantRequestMessage request,
+  );
+
   void onEvent(BotaEventMessage event);
+
+  @asyncCallback
+  BotaWifiPostResponseMessage postWifiRequest(
+    BotaWifiPostRequestMessage request,
+  );
 
   @asyncCallback
   BotaMaterialResponseMessage requestMaterial(
@@ -967,6 +1407,30 @@ abstract class BotaFlutterApi {
   BotaFactoryResetResultAcknowledgementMessage persistFactoryResetResult(
     BotaFactoryResetResultRequestMessage request,
   );
+}
+
+class BotaWifiPostRequestMessage {
+  BotaWifiPostRequestMessage({
+    required this.requestId,
+    required this.sessionId,
+    required this.operationId,
+    required this.path,
+    required this.bodyJson,
+  });
+  String requestId;
+  String sessionId;
+  String operationId;
+  String path;
+  String bodyJson;
+}
+
+class BotaWifiPostResponseMessage {
+  BotaWifiPostResponseMessage({
+    required this.requestId,
+    required this.responseJson,
+  });
+  String requestId;
+  String responseJson;
 }
 
 // Native speech sessions own media, credentials and Rust policy. These channels
@@ -1237,4 +1701,23 @@ abstract class BotaRecordingSpeechHostApi {
 abstract class BotaRecordingSpeechFlutterApi {
   @asyncCallback
   void onEvent(BotaRecordingSpeechEventMessage event);
+}
+
+// Append wire types after existing classes to preserve legacy codec tags.
+class BotaDeliveryKeyMessage {
+  BotaDeliveryKeyMessage({
+    required this.deviceId,
+    required this.serialNumber,
+    required this.bindingGeneration,
+    required this.operationId,
+  });
+  String deviceId;
+  String serialNumber;
+  int bindingGeneration;
+  String operationId;
+}
+
+class BotaDeliveryStatusMessage {
+  BotaDeliveryStatusMessage({required this.name});
+  String name;
 }

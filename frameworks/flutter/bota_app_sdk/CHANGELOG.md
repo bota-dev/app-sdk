@@ -17,6 +17,23 @@
 
 ## Unreleased
 
+- Support marked v2 local Wi-Fi transfers with BLE retained. Ordinary
+  managed recordings can opt into authenticated offline handover with
+  automatic BLE release, durable recovery and separate receipt confirmation.
+  Marked offline handover is rejected before dispatch.
+
+- Expose live pairing, nonce and recording activity reads, authorized
+  recording commands and deprovision, structured diagnostic reads and
+  acknowledgements, saved Wi-Fi list and forget, and authorized BLE OTA.
+- Add the v2 recording catalog and native receipt-confirmed upload over BLE
+  or local Wi-Fi. The host provides a per-engine native upload authorizer.
+  The source conformance suite routes all 33 canonical traces.
+
+- Add `wifi.setupSession` with automatic project country delivery, result
+  reporting and secure Wi-Fi v2/v3 grants through a request-bound app backend.
+  The console forwards complete pairing and heartbeat responses and supports
+  scanning, joining, saved passwords, status and authorized disconnect.
+
 - Expose a device-reported firmware update as `BotaDeviceState.ota` with
   matching native SDKs. Use the firmware workflow to track progress and
   completion. Unknown device states still retain their numeric value.

@@ -1,5 +1,10 @@
 # React Native generated JavaScript runtime and OTA boundary
 
+The [Wi-Fi setup session](../architecture/react-native-generated-runtime.md#wi-fi-setup-sessions)
+uses explicit device model types. Its standalone TypeScript consumer checks
+that the declarations resolve without the native package index and that scan
+results reject access to a password field. This covers the source build only.
+
 The [Online factory proof](../../FIRMWARE_PROTOCOL.md#online-factory-proof-and-certificate-storage-unreleased)
 uses the public manager's exact connection object, the control queue and
 a fresh security admission before challenge or certificate writes. Tests

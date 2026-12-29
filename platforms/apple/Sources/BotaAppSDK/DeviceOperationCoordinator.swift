@@ -4,8 +4,17 @@ actor DeviceOperationCoordinator {
     private var owner: UUID?
     private var control: UUID?
     private var live = false
+    private var quarantined: (DeviceConnectionRegistry, UUID)?
 
-    func begin(_ id: UUID, operation: BotaOperation, allowRecordingControl: Bool = false, recordingControl: Bool = false) throws {
+    func quarantine(_ connection: DeviceConnectionRegistry, generation: UUID) {
+        quarantined = (connection, generation)
+    }
+
+    func begin(_ id: UUID, operation: BotaOperation, allowRecordingControl: Bool = false, recordingControl: Bool = false) async throws {
+        if let (connection, generation) = quarantined, await connection.ownsGeneration(generation) {
+            throw BotaSDKError(code: .uploadOwnershipUnknown, operation: operation, retryable: false,
+                               detail: "Transfer cleanup incomplete. Disconnect Bluetooth before retrying.")
+        }
         if owner != nil, live, recordingControl, control == nil { control = id; return }
         guard owner == nil, control == nil else {
             throw BotaSDKError(

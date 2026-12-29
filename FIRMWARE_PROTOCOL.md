@@ -809,14 +809,6 @@ for release and verification boundaries.
 
 ## Authenticated Factory Reset
 
-For lifecycle-enrolled devices, see the proposed
-[phone relay contract](protocol/manifest/ble-reset-v1.md). The JS runtime
-offers `devices.readFactoryResetEvidence(device)` for opaque evidence and
-`relayCloudCommand` for the sealed response. Require companion firmware
-before enabling this path. Never fall back from signed lifecycle admission.
-
-### Legacy reset grant
-
 Remove-only deprovision (`05`) is not destructive-reset authorization.
 Use the current nonce, exact backend reset command and binding generation to
 obtain the dedicated 179-byte reset envelope. It contains a generation u32BE
@@ -1785,7 +1777,7 @@ This is an unreleased source contract. See the
 [cross-repository checklist and evidence](docs/parity/ble-advertising-name.md)
 for generated-runtime, firmware and physical qualification status.
 
-## Project country synchronization (unreleased source)
+## Project country synchronization
 
 The [external firmware design](docs/firmware/regulatory-country-integration.md)
 replaces the earlier integration direction with versioned Project country settings,
@@ -1796,8 +1788,10 @@ new BLE service, country nonce, device-signed ACK or permanent country lock.
 
 Read the [country-config v1 wire contract](protocol/country-config-v1.md) and
 [shared vector](protocol/vectors/country-config-v1.json). Rust validates the fixed
-264-byte package; the generated-JS control facade sends kind 8 through existing
-transport and requires ATT MTU >=67 plus an exact firmware-version match.
+264-byte package. The generated-JS control facade in beta.28 and the
+[unreleased mobile setup sessions](docs/secure-wifi.md) send kind 8
+through the existing transport and require ATT MTU >=67 plus an exact
+firmware-version match.
 The old B07A000C facade rejects before I/O; its UUIDs remain reserved and old
 BOTAREG1/BOTARAK1 bytes are not reinterpreted. Publication, paired backend/App
 adoption and external BES qualification remain separate.

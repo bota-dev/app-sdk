@@ -26,20 +26,7 @@ void main() {
       supportedScenarios.map((_WorkflowScenario value) => value.name).toSet(),
       _expectedTypedTraces.keys.toSet(),
     );
-    final List<_WorkflowScenario> unsupportedScenarios = canonicalScenarios
-        .where(
-          (_WorkflowScenario scenario) =>
-              !_expectedTypedTraces.containsKey(scenario.name),
-        )
-        .toList();
-    expect(
-      unsupportedScenarios.map((_WorkflowScenario value) => value.name).toSet(),
-      _unsupportedCanonicalTraces,
-    );
-    expect(
-      unsupportedScenarios.map((_WorkflowScenario value) => value.command),
-      everyElement('transfer_encrypted_recording'),
-    );
+    expect(supportedScenarios, hasLength(canonicalScenarios.length));
   });
 
   for (final _WorkflowScenario scenario in supportedScenarios) {
@@ -75,6 +62,26 @@ Future<void> _runFutureScenario(
   List<String> sequence,
 ) async {
   final Future<Object?> operation = switch (scenario.command) {
+    'transfer_encrypted_recording' =>
+      client.recordings
+          .syncEncryptedRecordingV2(
+            testConnectedDevice,
+            BotaEncryptedUploadV2Recording(
+              uuid: 'recording',
+              generation: 1,
+              ciphertextLength: 100,
+              ciphertextSha256: 'a' * 64,
+              startedAtMs: 20,
+              durationMs: 10,
+              plaintextLength: 20,
+              storageFormat: 3,
+              markersRequired: false,
+            ),
+            operationId: '00000000-0000-4000-8000-000000000001',
+            deviceId: 'dev_test',
+            bindingGeneration: 2,
+          )
+          .then<Object?>((_) => null),
     'connect' => client.devices.connect(testDiscoveredDevice),
     'reconnect' => client.devices.reconnect('BP0001'),
     'provision' =>
@@ -193,14 +200,22 @@ const Set<String> _streamCommands = <String>{
   'read_device_logs',
 };
 
-const Set<String> _unsupportedCanonicalTraces = <String>{
-  'encrypted-upload-v2-success',
-  'encrypted-upload-v2-mixed-profile-rejection',
-  'encrypted-upload-v2-cancellation-retains-recording',
-  'encrypted-upload-v2-checkpoint-resume',
-};
-
 final Map<String, List<String>> _expectedTypedTraces = <String, List<String>>{
+  'encrypted-upload-v2-success': [
+    'operation:syncEncryptedRecordingV2',
+    'complete:void',
+  ],
+  'encrypted-upload-v2-mixed-profile-rejection': [
+    'operation:syncEncryptedRecordingV2',
+    'error:protocolRejected:transferRecording',
+  ],
+  'encrypted-upload-v2-cancellation-retains-recording': [
+    'operation:syncEncryptedRecordingV2',
+    'error:cancelled:transferRecording',
+  ],
+  'encrypted-upload-v2-checkpoint-resume': [
+    'operation:syncEncryptedRecordingV2',
+  ],
   'connection-manual-success': <String>[
     'operation:connect',
     'event:BotaConnectedDevice',
@@ -362,6 +377,16 @@ final class _WorkflowHostApi extends BotaHostApi {
     BotaReconnectHintMessage hint,
   ) => _respond('reconnect', connectedDeviceMessage());
 
+  @override
+  Future<void> syncEncryptedRecordingV2(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaEncryptedUploadV2RecordingMessage recording,
+    String deviceId,
+    int bindingGeneration,
+    String uploadOperationId,
+    String transport,
+  ) => _respond<void>('syncEncryptedRecordingV2', null);
   @override
   Future<void> provision(
     String operationId,
@@ -628,7 +653,8 @@ final class _WorkflowScenario {
     'reconnect' => 'reconnect',
     'provision' => 'provision',
     'factory_reset' || 'resume_factory_reset' => 'factoryReset',
-    'transfer_recording' => 'transferRecording',
+    'transfer_recording' ||
+    'transfer_encrypted_recording' => 'transferRecording',
     'upload_recording' => 'upload',
     'update_firmware' => 'updateFirmware',
     'read_device_logs' => 'readDeviceLogs',

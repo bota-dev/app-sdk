@@ -64,7 +64,7 @@ abstract final class BridgeMapper {
     macAddress: device.macAddress,
     pairingState: device.pairingState == null
         ? null
-        : _pairingState(device.pairingState!),
+        : pairingState(device.pairingState!),
     rssi: device.rssi,
     discoveredAt: DateTime.fromMillisecondsSinceEpoch(
       device.discoveredAtMillis,
@@ -472,7 +472,7 @@ abstract final class BridgeMapper {
         _ => BotaDeviceType.unknown(_rawValue(value.name, value.rawValue)),
       };
 
-  static BotaPairingState _pairingState(BotaPairingStateMessage value) =>
+  static BotaPairingState pairingState(BotaPairingStateMessage value) =>
       switch (value.name) {
         'unpaired' => BotaPairingState.unpaired,
         'pairing' => BotaPairingState.pairing,

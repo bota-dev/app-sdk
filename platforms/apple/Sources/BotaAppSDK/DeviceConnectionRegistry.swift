@@ -3,9 +3,35 @@ import Foundation
 actor DeviceConnectionRegistry {
     private(set) var current: ConnectedDevice?
     private var connectionGeneration = UUID()
+    private var replacementWaiters: [UUID: AsyncStream<Never>.Continuation] = [:]
 
-    func set(_ device: ConnectedDevice) { connectionGeneration = UUID(); current = device }
-    func clear() { connectionGeneration = UUID(); current = nil }
+    func set(_ device: ConnectedDevice) { replace(with: device) }
+    func clear() { replace(with: nil) }
+
+    /// Ends when the connection of this generation is gone.
+    func replacement(of generation: UUID) -> AsyncStream<Never> {
+        let pair = AsyncStream<Never>.makeStream()
+        guard ownsGeneration(generation) else {
+            pair.continuation.finish()
+            return pair.stream
+        }
+        let id = UUID()
+        replacementWaiters[id] = pair.continuation
+        pair.continuation.onTermination = { @Sendable _ in
+            Task { await self.removeReplacementWaiter(id) }
+        }
+        return pair.stream
+    }
+
+    private func replace(with device: ConnectedDevice?) {
+        connectionGeneration = UUID()
+        current = device
+        let waiters = replacementWaiters.values
+        replacementWaiters.removeAll()
+        waiters.forEach { $0.finish() }
+    }
+
+    private func removeReplacementWaiter(_ id: UUID) { replacementWaiters[id] = nil }
 
     func generation(for device: ConnectedDevice) throws -> UUID {
         try require(device)

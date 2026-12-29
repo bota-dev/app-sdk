@@ -1,6 +1,8 @@
 # Project country synchronization review
 
-Status: unreleased source. Authority: [country-config v1](../../protocol/country-config-v1.md).
+The [mobile setup review](native-country-wifi.md) covers automatic delivery in the four mobile SDKs.
+
+Authority: [country-config v1](../../protocol/country-config-v1.md).
 The external firmware owner is the BES team. No firmware, deployment or registry
 publication is performed by this SDK change.
 

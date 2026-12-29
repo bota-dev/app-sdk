@@ -1,14 +1,22 @@
 # Bota App SDK
 
+The [mobile integration checklist](docs/parity/mobile-scenarios.md) covers
+verified binding, [automatic country delivery for Wi-Fi](docs/secure-wifi.md),
+saved networks, recording control, encrypted transfer and firmware updates.
+For [Wi-Fi recording transfer](docs/parity/local-wifi.md), keep BLE for
+marked recordings. Qualified ordinary recordings can use offline handover
+and resume cloud delivery before reconnecting to confirm cleanup.
+The new APIs require the matching local SDK builds until publication.
+
 The unreleased [recording Start results](FIRMWARE_PROTOCOL.md#recording-start-rejections-unreleased)
 distinguish `low_battery` from `storage_full` when firmware supplies a reason.
 The six-byte result code is independent of the device state.
 
 The unpublished [recording activity update](FIRMWARE_PROTOCOL.md#recording-activity-and-pause-unreleased)
 assigns paused to device state `0x08` and extends the existing recording snapshot
-with optional media duration. The [React Native generated runtime](frameworks/react-native/README.md#optional-recording-activity)
-reads phase, UUID and duration together on the [23-byte atomic profile](FIRMWARE_PROTOCOL.md#atomic-recording-snapshot-23-bytes-unreleased).
-On 18- and 22-byte devices it matches the session across fresh reads. Keep the active flag set during pause
+with optional media duration. The [React Native runtime](frameworks/react-native/README.md#optional-recording-activity)
+and the Kotlin, Swift and Dart previews read phase, UUID and duration together on the [23-byte atomic profile](FIRMWARE_PROTOCOL.md#atomic-recording-snapshot-23-bytes-unreleased).
+On 18- and 22-byte devices each SDK matches the session across fresh reads. Keep the active flag set during pause
 and send six-byte command results before activity notifications. Firmware
 support, native binary rebuilds and physical acceptance remain pending.
 
@@ -248,6 +256,11 @@ See the [React Native guide](frameworks/react-native/README.md) for the native
 upload API and lifecycle details, or choose another platform above.
 
 ## Integrating your backend
+
+For Wi-Fi, follow [project country delivery and secure setup](docs/secure-wifi.md).
+The upcoming React Native, Kotlin, Swift and Dart setup sessions handle
+signed country delivery and one-shot grants. The guide covers existing
+pairings, direct entry, open networks, saved credentials and status checks.
 
 Your backend authenticates users and authorizes device operations. The App SDK
 handles device communication, file transfer, and local recovery. A typical

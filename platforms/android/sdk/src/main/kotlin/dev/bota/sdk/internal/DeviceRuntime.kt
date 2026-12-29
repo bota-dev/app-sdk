@@ -22,6 +22,8 @@ import dev.bota.sdk.internal.host.ApplicationMaterialHost
 import dev.bota.sdk.internal.host.AtomicFileJournalStore
 import dev.bota.sdk.internal.host.AtomicFilePersistenceHost
 import dev.bota.sdk.internal.host.FileFirmwareBlobHost
+import dev.bota.sdk.internal.host.LocalWiFiPlatform
+import dev.bota.sdk.internal.host.LocalWiFiRoute
 import dev.bota.sdk.internal.host.FileRecordingSinkHost
 import dev.bota.sdk.internal.host.HostEffectExecutor
 import dev.bota.sdk.internal.host.EncryptedUploadV2CheckpointStore
@@ -108,6 +110,10 @@ internal class DeviceRuntime(
     val createRecordingControlCommand: (dev.bota.sdk.RecordingControlCommand) -> ByteArray = {
         error("recording-control encoder unavailable")
     },
+    val wifiCodec: CoreModelMapper? = null,
+    val sendBoundDocument: suspend (String, UByte, ByteArray, () -> Boolean, () -> Boolean) -> Unit = { _, _, _, _, _ ->
+        error("signed country transport unavailable")
+    },
     val parseWiFiConfigResult: (ByteArray) -> WiFiConfigResult = {
         error("WiFi config-result decoder unavailable")
     },
@@ -165,8 +171,12 @@ internal class DeviceRuntime(
         StreamingFinalizeHandler,
     ) -> Unit = { _, _, _, _, _ -> error("streaming sink unavailable") },
     val unregisterStreamingSink: suspend (String) -> Unit = {},
-    val registerFirmwareDownload: (ULong, Request) -> Path = { _, _ -> error("firmware download unavailable") },
+    val registerFirmwareDownload: (ULong, Request, dev.bota.sdk.internal.host.FirmwareAdmission?) -> Path =
+        { _, _, _ -> error("firmware download unavailable") },
     val unregisterFirmwareDownload: (ULong) -> Unit = {},
+    val localWiFi: LocalWiFiPlatform? = null,
+    val registerLocalWiFi: suspend (String, EncryptedUploadV2Material, LocalWiFiRoute) -> Unit =
+        { _, _, _ -> error("local Wi-Fi host unavailable") },
     val readEncryptedUploadV2Capabilities: suspend (String) -> EncryptedUploadV2CapabilitySnapshot = {
         error("encrypted upload v2 capability reader unavailable")
     },
@@ -409,6 +419,14 @@ internal class DeviceRuntime(
                     parseRecordingState = mapper::parseRecordingState,
                     parseRecordingControlResult = mapper::parseRecordingControlResult,
                     createRecordingControlCommand = mapper::createRecordingControlCommand,
+                    wifiCodec = mapper,
+                    sendBoundDocument = { peripheral, kind, bytes, isCurrent, sameConnection ->
+                        disconnectResetMutex.withLock {
+                            val id = writeIds.updateAndGet { if (it == Int.MAX_VALUE) 1 else it + 1 }.toUInt()
+                            encryptedSignedWriter.send(peripheral, kind, id, bytes, bytes.size.toUShort(),
+                                isCurrent = isCurrent, sameConnection = sameConnection)
+                        }
+                    },
                     parseWiFiConfigResult = mapper::parseWiFiConfigResult,
                     parseWiFiStatusInfo = mapper::parseWiFiStatusInfo,
                     parseWiFiScanResult = mapper::parseWiFiScanResult,
@@ -456,10 +474,10 @@ internal class DeviceRuntime(
                     unregisterRecordingSink = recordingSink::unregister,
                     registerStreamingSink = recordingSink::registerStreaming,
                     unregisterStreamingSink = recordingSink::unregisterStreaming,
-                    registerFirmwareDownload = { downloadId, request ->
+                    registerFirmwareDownload = { downloadId, request, admission ->
                         val path = File(root, "firmware/$downloadId.firmware").toPath()
                         path.parent?.let(Files::createDirectories)
-                        network.registerDownload(downloadId, request, path)
+                        network.registerDownload(downloadId, request, path, admission)
                         try {
                             firmwareBlob.registerPath(downloadId, path)
                         } catch (error: Throwable) {
@@ -480,7 +498,12 @@ internal class DeviceRuntime(
                     connectionGeneration = driver::connectionGeneration,
                     encryptedUploadV2Checkpoint = encryptedHost::checkpoint,
                     encryptedUploadV2MaximumWriteLength = driver::maximumWriteLength,
-                    registerEncryptedUploadV2Material = encryptedMaterial::register,
+                    registerEncryptedUploadV2Material = { id, value -> encryptedMaterial.register(id, value) },
+                    localWiFi = LocalWiFiPlatform(context,
+                        AtomicFileJournalStore(File(root, "encrypted-upload-v2/local-checkpoints")), encryptedControl,
+                        secureStorage.localDeliveryJournal(), File(root, "encrypted-upload-v2/files").toPath(),
+                        refreshEncryptedContext),
+                    registerLocalWiFi = { id, value, route -> encryptedMaterial.register(id, value, route) },
                     terminateEncryptedUploadV2Material = encryptedMaterial::terminate,
                 )
             } catch (failure: Throwable) {

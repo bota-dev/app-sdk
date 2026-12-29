@@ -6,6 +6,7 @@ import dev.bota.sdk.internal.core.CoreEffectKind
 import dev.bota.sdk.internal.core.CoreField
 import dev.bota.sdk.internal.core.HostEventKind
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicReference
@@ -22,6 +23,10 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 
+internal class FirmwareAdmission(
+    val size: Long, val digest: ByteArray, val crc32: UInt, val authorize: suspend () -> Unit,
+)
+
 internal class OkHttpNetworkHost(
     private val client: OkHttpClient = OkHttpClient(),
     private val registry: FileResourceRegistry = FileResourceRegistry(),
@@ -30,7 +35,9 @@ internal class OkHttpNetworkHost(
         val request: Request
         val resourceId: String
 
-        data class Download(override val request: Request, override val resourceId: String) : Registration
+        class Download(
+            override val request: Request, override val resourceId: String, val admission: FirmwareAdmission? = null,
+        ) : Registration
         data class Upload(override val request: Request, override val resourceId: String) : Registration
     }
 
@@ -39,11 +46,11 @@ internal class OkHttpNetworkHost(
     private val activeCalls = mutableSetOf<Call>()
     private var closed = false
 
-    fun registerDownload(id: ULong, request: Request, destination: Path) {
+    fun registerDownload(id: ULong, request: Request, destination: Path, admission: FirmwareAdmission? = null) {
         val resourceId = resourceId(id)
         replaceRegistration(id) {
             registry.registerPath(resourceId, destination)
-            Registration.Download(request, resourceId)
+            Registration.Download(request, resourceId, admission)
         }
     }
 
@@ -103,7 +110,10 @@ internal class OkHttpNetworkHost(
         val job = launch(Dispatchers.IO) {
             try {
                 send(downloadProgress(id, 0u, null))
-                val networkCall = client.newCall(registration.request).also {
+                val admission = registration.admission
+                val downloadClient = if (admission == null) client else client.newBuilder()
+                    .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).cache(null).build()
+                val networkCall = downloadClient.newCall(registration.request).also {
                     track(it)
                     call.set(it)
                 }
@@ -111,16 +121,25 @@ internal class OkHttpNetworkHost(
                     validate(response.code)
                     val body = response.body ?: throw NativeHostException(502, "download response has no body")
                     val total = body.contentLength().takeIf { it >= 0 }?.toULong()
+                    if (admission != null && (response.code != 200 || response.request.url != registration.request.url ||
+                            total != null && total != admission.size.toULong())) {
+                        throw NativeHostException(422, "firmware response mismatch")
+                    }
+                    val sha256 = admission?.let { MessageDigest.getInstance("SHA-256") }
                     val crc32 = CRC32()
+                    var completed = 0uL
                     registry.resource(registration.resourceId).openWrite().use { channel ->
                         channel.truncate(0)
                         channel.position(0)
                         body.byteStream().use { input ->
                             val bytes = ByteArray(64 * 1024)
-                            var completed = 0uL
                             while (true) {
                                 val count = input.read(bytes)
                                 if (count < 0) break
+                                if (admission != null && completed + count.toULong() > admission.size.toULong()) {
+                                    throw NativeHostException(422, "oversized firmware image")
+                                }
+                                sha256?.update(bytes, 0, count)
                                 crc32.update(bytes, 0, count)
                                 val buffer = ByteBuffer.wrap(bytes, 0, count)
                                 while (buffer.hasRemaining()) channel.write(buffer)
@@ -129,6 +148,12 @@ internal class OkHttpNetworkHost(
                             }
                         }
                         channel.force(true)
+                    }
+                    if (admission != null) {
+                        if (completed != admission.size.toULong() || admission.crc32 != crc32.value.toUInt() ||
+                            !MessageDigest.isEqual(admission.digest, checkNotNull(sha256).digest())
+                        ) throw NativeHostException(422, "firmware integrity check failed")
+                        admission.authorize()
                     }
                     send(
                         CoreHostEventPayload(

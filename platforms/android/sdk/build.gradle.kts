@@ -195,7 +195,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
-    testImplementation(libs.json) // Replay the canonical client-presence JSON fixture on the JVM.
+    testImplementation(libs.json) // Replay the canonical client-presence and Wi-Fi JSON fixtures on the JVM.
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockwebserver)
 
@@ -236,6 +236,15 @@ tasks.withType<Test>().configureEach {
     // A JNI library cannot attach to both within the same JVM process.
     forkEvery = 1
     inputs.dir(hostJniDirectory)
+    val protocol = rootProject.projectDir.parentFile.parentFile.resolve("protocol")
+    inputs.files(
+        protocol.resolve("vectors/country-config-v1.json"),
+        protocol.resolve("vectors/encrypted-upload-v2.json"),
+        protocol.resolve("wifi-config-v2.vector.json"),
+        protocol.resolve("wifi-config-v3.vector.json"),
+        protocol.resolve("wifi-saved.vector.json"),
+        protocol.resolve("local-wifi-control-v1.vector.json"),
+    )
     systemProperty("java.library.path", hostJniDirectory.get().asFile.absolutePath)
     systemProperty("bota.test.sdkVersion", project.version.toString())
 }

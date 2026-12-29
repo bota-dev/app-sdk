@@ -8,6 +8,18 @@ import Foundation
 
 @MainActor
 public final class BotaFlutterSdkPlugin: NSObject, @preconcurrency FlutterPlugin {
+  /// Restore the private delivery journal for the currently signed-in account.
+  public var deliveryAuthorizer: BotaFlutterDeliveryAuthorizer? {
+    get { adapter.deliveryAuthorizer }
+    set { adapter.deliveryAuthorizer = newValue }
+  }
+
+  /// Set on the engine's published plugin instance. Cancel transfers before sign-out.
+  public var uploadAuthorizer: BotaFlutterUploadAuthorizer? {
+    get { adapter.uploadAuthorizer }
+    set { adapter.uploadAuthorizer = newValue }
+  }
+
   private let messenger: FlutterBinaryMessenger
   private let adapter: BotaAppleAdapter
   private let speech: BotaAppleSpeechAdapter
