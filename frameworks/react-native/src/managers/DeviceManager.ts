@@ -560,6 +560,14 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     return this.client.controls.readRegulatoryCapabilities(device);
   }
 
+  /** Read the optional signed-reset mailbox. Never treat the returned bytes as wipe confirmation. */
+  async readFactoryResetEvidence(device: ConnectedDevice): Promise<string | null> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    const evidence = await this.client.controls.readFactoryResetEvidence?.(device);
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    return evidence ?? null;
+  }
+
   /** Acquire and deliver an opaque cloud grant under the same nonce owner as manual recording. */
   async relayCloudCommand(
     device: ConnectedDevice,
