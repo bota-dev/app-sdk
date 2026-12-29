@@ -16,6 +16,7 @@ import { BotaJsHostExecutor, BotaJsHostError } from './executor';
 import { BleMonitor, type BleDiagnostics, type QueueTicket } from './bleDiagnostics';
 import { JsDeviceControls } from './deviceControls';
 import { checkLocalWifiMarkers } from './localWifiMarkers';
+import { relayResetStream, type ResetClaim } from './resetHttps';
 import { readUploadCapabilities } from './capabilityReader';
 import type { JsControlConnection, ResolveBoundDeviceModel } from './deviceControls';
 import { JsFileEffects } from './fileEffects';
@@ -1017,6 +1018,48 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       return core.codec('decodeDeprovisionResult', { bytes: Array.from(result) }) as unknown as
         Awaited<ReturnType<NonNullable<BotaDeviceAdapter['deprovision']>>>;
     });
+  };
+  let resetSid = 0;
+  const resetHttps = async (requested: NativeConnectedDevice, claim?: ResetClaim | null) => {
+    const device = captured(requested);
+    const generation = connection!.generation;
+    const check = () => {
+      captured(device);
+      if (generation !== connection?.generation) throw new BotaJsHostError('identity_mismatch', 'FactoryReset');
+      ports.checkScope?.();
+    };
+    return direct('ResetHttps', async context => {
+      const endpoint = address(device, 'SERVICE_BOTA_RESET_HTTPS', 'CHAR_RESET_HTTPS');
+      const gatt = <T>(work: () => Promise<T>) => executor.gatt(context, work);
+      check();
+      if (ports.ble.hasService && !await gatt(() => ports.ble.hasService!(device.id, endpoint.serviceUuid, context))) {
+        if (claim === undefined) return null;
+        throw new BotaJsHostError('reset_transport_unavailable', context.operation);
+      }
+      if (!ports.openResetSocket) throw new BotaJsHostError('reset_transport_unavailable', context.operation);
+      if (!ports.ble.ensureSecure) throw new BotaJsHostError('secure_link_required', context.operation);
+      await gatt(() => ports.ble.ensureSecure!(device.id, context));
+      const identity = await deviceControls.execute('readIdentity', [device], context) as { serialNumber: string };
+      check();
+      if (identity.serialNumber !== device.serialNumber) throw new BotaJsHostError('identity_mismatch', context.operation);
+      const value = await gatt(() => ports.ble.read(endpoint, context));
+      if (!(value instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
+      const cap = Array.from(value);
+      const state = core.codec('resetHttps', { op: 'state', cap }) as number;
+      check();
+      if (claim !== undefined) {
+        const mtu = ports.ble.getMtu ? await gatt(() => ports.ble.getMtu!(device.id, context)) : device.mtu;
+        resetSid = resetSid === 0xffffffff ? 1 : resetSid + 1;
+        await relayResetStream(core, ports, context, endpoint, gatt, check, cap, resetSid, mtu, claim,
+          error => executor.markCleanupFailed(error));
+      }
+      return state;
+    });
+  };
+  adapter.readResetHttpsState = device => resetHttps(device);
+  adapter.relayResetHttps = async (device, claim) => {
+    if (claim === undefined) throw new BotaJsHostError('invalid_reset_mode', 'FactoryReset');
+    await resetHttps(device, claim && { ...claim });
   };
   adapter.factoryReset = async (device, commandId, bindingGeneration, applicationPersistence) => {
     const operationId = `factory-reset/${++registration}`;

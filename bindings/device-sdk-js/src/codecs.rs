@@ -17,6 +17,7 @@ const MAX_LOG_PENDING_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct CodecState {
+    reset_stream: Option<ResetHttps>,
     active_diagnostics: crate::active_diagnostics::Codec,
     wifi_provisioning: crate::wifi_provisioning::WifiProvisioningCodecs,
     local_wifi: crate::local_wifi::LocalWifiCodecs,
@@ -309,6 +310,9 @@ impl CodecState {
                     LogAction::Ignore
                 }
             });
+        }
+        if name == "resetHttps" {
+            return crate::reset_https::execute(&mut self.reset_stream, value);
         }
         if name == "prepareCloudCommandEnvelope" {
             #[derive(Deserialize)]
@@ -1400,6 +1404,8 @@ fn metadata() -> Value {
         CHAR_TRANSFER_CONTROL,
         CHAR_TRANSFER_STATUS,
         CHAR_STORAGE_TRANSFER_CAPABILITIES_V2,
+        SERVICE_BOTA_RESET_HTTPS,
+        CHAR_RESET_HTTPS,
         SERVICE_BOTA_UPLOAD_EXTENSIONS,
         CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT,
         CHAR_TRANSFER_SIGNED_BLOB_V2,

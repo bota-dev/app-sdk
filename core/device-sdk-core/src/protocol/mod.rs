@@ -24,6 +24,8 @@ mod recording_activity;
 mod recording_control;
 mod recording_markers;
 mod recordings;
+mod reset_https;
+pub use reset_https::*;
 mod settings;
 mod status;
 mod transfer;

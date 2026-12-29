@@ -203,6 +203,8 @@ export interface JsLifecyclePort {
   backgroundExecution: boolean;
 }
 export interface BotaJsHostPorts {
+  /** Connect only to the configured Bota HTTPS API host on TCP 443. */
+  readonly openResetSocket?: (context: JsHostContext) => Promise<import('./resetHttps').ResetSocket>;
   readonly apiVersion: 1;
   readonly platform: string;
   /** Permanently abort this captured scope on logout or account/project/binding change. */

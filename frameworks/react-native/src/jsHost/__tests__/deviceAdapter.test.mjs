@@ -45,6 +45,116 @@ function fixture(options = {}) {
   options.preparePorts?.(ports);
   return { core, calls, saved, values, metadata, ports, adapter: createJsDeviceAdapter(core, ports, options.adapterOptions) };
 }
+test('reset HTTPS inactivity aborts a pending TCP open and releases the owner', async t => {
+  const { relayResetStream } = loadSource('resetHttps.ts');
+  const f = fixture();
+  const controller = new AbortController();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let aborted = false;
+  f.ports.openResetSocket = ({ signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => { aborted = true; reject(new Error('cancelled')); });
+  });
+  try {
+    const opening = relayResetStream(f.core, f.ports, { operation: 'ResetHttps', signal: controller.signal },
+      {}, work => work(), () => {}, [1,3,64,0], 1, 67, null, () => assert.fail('cleanup'));
+    t.mock.timers.tick(30_000);
+    await assert.rejects(opening, /cancelled/);
+    assert.ok(aborted);
+  } finally { await f.adapter.destroy(); f.core.dispose(); }
+});
+
+test('reset HTTPS keeps ownership until a late write settles and reports failed teardown', async () => {
+  const { relayResetStream } = loadSource('resetHttps.ts');
+  const f = fixture();
+  const controller = new AbortController();
+  let indicate, finishWrite, writing, cleanupError, done = false, closed = false;
+  const blocked = new Promise(resolve => { writing = resolve; });
+  f.ports.openResetSocket = async () => ({
+    async read() { return Uint8Array.of(1); }, async write() {}, async close() { closed = true; },
+  });
+  f.ports.ble.subscribe = async (_, listener) => {
+    indicate = listener;
+    return { async remove() { throw new Error('remove failed'); } };
+  };
+  f.ports.ble.write = async (_, bytes) => {
+    const head = bytes.slice(1, 9);
+    if (bytes[0] === 1) indicate(Uint8Array.of(2, ...head, ...bytes.slice(9, 12)));
+    else {
+      indicate(Uint8Array.of(4, ...head, 0));
+      await new Promise(resolve => { finishWrite = resolve; writing(); });
+    }
+  };
+  try {
+    const transfer = relayResetStream(f.core, f.ports, { operation: 'ResetHttps', signal: controller.signal },
+      {}, work => work(), () => {}, [1,3,64,0], 1, 67, null, error => { cleanupError = error; })
+      .finally(() => { done = true; });
+    await blocked;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(done, false);
+    assert.ok(closed);
+    finishWrite();
+    await assert.rejects(transfer);
+    assert.equal(cleanupError.message, 'remove failed');
+  } finally { await f.adapter.destroy(); f.core.dispose(); }
+});
+
+for (const receipt of [false, true]) {
+  test(`reset HTTPS ${receipt ? 'receipt only' : 'claim'} tunnels bytes without legacy operations`, async () => {
+    const f = fixture();
+    let indicate, removed = false, closed = false, upstream;
+    const writes = [];
+    const state = receipt ? 3 : 0;
+    f.ports.ble.ensureSecure = async () => {};
+    f.ports.ble.hasService = async (_id, service) => service === f.metadata.SERVICE_BOTA_RESET_HTTPS;
+    f.values.set(f.metadata.CHAR_RESET_HTTPS, Uint8Array.of(1,state,64,0));
+    let unblock, unblockClose;
+    const closedRead = new Promise(resolve => { unblockClose = resolve; });
+    const first = new Promise(resolve => { unblock = resolve; });
+    f.ports.openResetSocket = async () => ({
+      async write(bytes) { upstream = Array.from(bytes); unblock(Uint8Array.of(21,22)); },
+      async read() { return writes.length === 1 ? first : closedRead; },
+      async close() { closed = true; unblockClose(new Uint8Array()); },
+    });
+    const subscribe = f.ports.ble.subscribe;
+    f.ports.ble.subscribe = async (endpoint, listener, ...args) => {
+      if (endpoint.characteristicUuid !== f.metadata.CHAR_RESET_HTTPS) return subscribe(endpoint, listener, ...args);
+      assert.equal(endpoint.subscriptionType, 'indication');
+      indicate = listener;
+      return { async remove() { removed = true; } };
+    };
+    try {
+      await f.adapter.configure({});
+      const device = await f.adapter.connectSelected({ id:'selected', rssi:-50, discoveredAtMs:0 });
+      f.ports.ble.write = async (endpoint, bytes, response) => {
+        assert.equal(endpoint.characteristicUuid, f.metadata.CHAR_RESET_HTTPS);
+        assert.equal(response, true);
+        writes.push(bytes);
+        const head = bytes.slice(1,9);
+        if (writes.length === 1) {
+          indicate(Uint8Array.of(2,...head,...bytes.slice(9,12)));
+          indicate(Uint8Array.of(3,...head,12,13,14));
+        } else indicate(Uint8Array.of(4,...head,0));
+      };
+      const claim = { id:'cmd_example',session:'12'.repeat(16) };
+      const open = f.ports.openResetSocket;
+      delete f.ports.openResetSocket;
+      await assert.rejects(f.adapter.readResetHttpsState(device));
+      f.ports.openResetSocket = open;
+      assert.equal(await f.adapter.readResetHttpsState(device),state);
+      await assert.rejects(f.adapter.relayResetHttps(device,receipt ? claim : null));
+      assert.equal(writes.length,0);
+      await f.adapter.relayResetHttps(device,receipt ? null : claim);
+      assert.deepEqual(upstream,[12,13,14]);
+      assert.equal(writes.length,2);
+      assert.equal(writes[0].length,receipt ? 12 : 60);
+      assert.equal(writes[0][9],receipt ? 2 : 1);
+      if (!receipt) assert.deepEqual([...writes[0].slice(28)], [...createHash('sha256').update('cmd_example').digest()]);
+      assert.deepEqual([...writes[1].slice(9)],[21,22]);
+      assert.ok(removed && closed);
+    } finally { await f.adapter.destroy(); f.core.dispose(); }
+  });
+}
+
 for (const serialMatches of [true, false]) {
   test(`system-connected nonadvertising candidate ${serialMatches ? 'reconnects after' : 'is rejected by'} Rust serial verification`,
     { timeout: 5000 }, async () => {

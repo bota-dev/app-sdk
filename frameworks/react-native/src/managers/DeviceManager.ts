@@ -578,6 +578,18 @@ export class DeviceManager extends EventEmitter<DeviceManagerEvents> {
     }, signal);
   }
 
+  /** null means the reset HTTPS service is absent on this connection. */
+  async readResetHttpsState(device: ConnectedDevice): Promise<number | null> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    return this.client.controls.readResetHttpsState(device);
+  }
+
+  /** null permits receipt recovery only. Transport completion is never proof of erasure. */
+  async relayResetHttps(device: ConnectedDevice, claim: import('../jsHost/resetHttps').ResetClaim | null): Promise<void> {
+    if (this.requireConnected(device.id, device.serialNumber) !== device) throw DeviceError.notConnected(device.id);
+    return this.client.controls.relayResetHttps(device, claim && { ...claim });
+  }
+
   /** Resolves after the matched signed-blob RESULT. Device execution is reported separately. */
   async deliverCloudCommandEnvelope(device: ConnectedDevice, delivery: CloudCommandEnvelope): Promise<void> {
     const connected = this.requireConnected(device.id, device.serialNumber);
