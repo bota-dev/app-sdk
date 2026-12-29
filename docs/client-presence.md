@@ -7,11 +7,12 @@ there is no current verified connection.
 
 ## Report and lifetime
 
-Reports contain a schema version, random in-memory connection-session ID,
-increasing sequence, platform, and generated SDK package/version identity.
-Reconnect rotates the session; disconnect and destroy invalidate it. Native
-getters also check local transport ownership. The getter performs no Bluetooth
-read, network request or periodic heartbeat.
+Reports contain a schema version, random in-memory connection-session ID (a
+dashed UUID, the only form the API accepts), increasing sequence, platform, and
+generated SDK package/version identity. Reconnect rotates the session;
+disconnect and destroy invalidate it. Native getters also check local transport
+ownership. The getter performs no Bluetooth read, network request or periodic
+heartbeat.
 
 The native/framework facades expose camelCase fields. Map these to the
 heartbeat's snake_case `client_context` fields when sending them. The React
