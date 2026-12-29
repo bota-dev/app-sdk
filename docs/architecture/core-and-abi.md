@@ -148,7 +148,7 @@ bounded decoder; disconnect cleanup must not attempt a BLE stop write.
 
 - Native facades call the Rust reducer through a manually owned C ABI with
   opaque engine handles, borrowed inputs, explicitly freed SDK-owned outputs,
-  and stable numeric request/cancellation identity. UniFFI `0.32.2` remains a
+  and stable numeric request/cancellation identity. UniFFI `0.33.0` remains a
   non-shipping comparison spike only. The shipping boundary uses versioned typed
   field-list packets; the JSON smoke envelope remains comparison tooling and is
   not a public serialization contract. See
@@ -179,7 +179,7 @@ bounded decoder; disconnect cleanup must not attempt a BLE stop write.
   shipping static library in CI. The old generic JSON C workflow exports have
   been removed; BLE workflows retain the typed packet ABI.
 - Native facades use the manually owned opaque C ABI selected in ADR 0001;
-  UniFFI `0.32.2` exists only in the non-published comparison spike.
+  UniFFI `0.33.0` exists only in the non-published comparison spike.
 - ABI v1 numeric meanings and ownership rules are frozen by
   `release/evidence/1.0.0-alpha.1-native-abi.md`; facade work may add Swift or
   Kotlin types but must not redesign the C boundary.
