@@ -21,6 +21,15 @@ generated artifact. Job selection and build time are in
   CI and license workflows. CI concurrency must preserve every main run and
   cancel only superseded pull-request runs.
 - Run Android unit tests separately from parallel lint and APK assembly.
+- For the React Native upload recovery tests, set `JAVA_HOME` to JDK 17 and
+  `ANDROID_HOME` to an SDK with platform 36. After the Android build has
+  populated the Gradle cache, run `node tools/react-native/test-upload-backend-android.mjs`.
+  The Kotlin compiler needs the platform classes for the Wi-Fi transport.
+  The host tests run without Android stubs on the JVM classpath.
+- Generate and verify Flutter candidate inventories with the Node version in
+  `.nvmrc`. Different compression libraries can produce different archive
+  checksums for identical files. Compare both the file inventory and the
+  compressed archive. Keep published release manifests unchanged.
 - The xtask manifest uses `toml` 1.x; validate future major changes with the
   full Rust and tooling workflow. Keep root TypeScript on 6.x while
   `tools/baseline/react-native-api-contract.mjs` depends on its stable compiler
