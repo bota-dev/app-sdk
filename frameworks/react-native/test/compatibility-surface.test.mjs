@@ -53,6 +53,7 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['signFactoryChallenge', '(device: ConnectedDevice, request: FactoryProofRequest) => Promise<string>'],
     ['writeDeviceCertificateWithReceipt', '(device: ConnectedDevice, certPem: string, privkeyPem: string) => Promise<void>'],
     ['applyCountryConfiguration', '(device: ConnectedDevice, delivery: CountryConfigurationDelivery) => Promise<CountryConfigurationResult>'],
+    ['readFactoryResetEvidence', '(device: ConnectedDevice) => Promise<string | null>'],
     ['readRegulatoryCapabilities', '(device: ConnectedDevice) => Promise<RegulatoryCapabilities>'],
     ['readRegulatoryStatus', '(device: ConnectedDevice) => Promise<{ ready: boolean; }>'],
     ['readRegulatoryChallenge', '(device: ConnectedDevice) => Promise<string>'],
