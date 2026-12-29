@@ -232,16 +232,6 @@ export class JsDeviceControls {
         return this.decodeRead('decodeProvisioningState', 'SERVICE_BOTA_PROVISIONING', 'CHAR_PAIRING_STATE', connection, context);
       case 'readPublicKey':
         return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_PK_D', connection, context, { length: 64 });
-      case 'readFactoryResetEvidence': {
-        // READ is an optional extension. The server authenticates the opaque receipt.
-        if (this.capacity(connection) < 64) throw controlError('unsupported_capability', operation);
-        await this.verifySerial(connection, context);
-        const caps = record(await this.decodeRead('decodeEncryptedUploadV2Capabilities', 'SERVICE_BOTA_STORAGE',
-          'CHAR_STORAGE_TRANSFER_CAPABILITIES_V2', connection, context));
-        if (typeof caps.maximum_signed_blob_bytes !== 'number' || caps.maximum_signed_blob_bytes < 4096) return null;
-        return this.decodeRead('decodeHex', 'SERVICE_BOTA_STORAGE', 'CHAR_TRANSFER_SIGNED_BLOB_V2',
-          connection, context, { length: 56 });
-      }
       case 'readAuthNonce':
         return this.decodeRead('decodeHex', 'SERVICE_BOTA_AUTH', 'CHAR_AUTH_NONCE', connection, context,
           { length: 16 }, args[1] as (() => void) | undefined);

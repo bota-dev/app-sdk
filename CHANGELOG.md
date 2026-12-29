@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- The React Native JS runtime can read optional device proof for a signed
-  factory reset relayed by a phone. Compatible firmware and service support
-  are required.
-
 ## 2.0.0-beta.28 (candidate)
 
 - React Native apps can start one foreground Bluetooth connection from a
