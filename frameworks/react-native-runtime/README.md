@@ -9,6 +9,11 @@ The [Online factory proof and storage receipt](../react-native/README.md#online-
 are source-only additions to the shared runtime. Both require an encrypted
 BLE port and matching firmware.
 
+The source fixture checks `createWiFiSetupSession` through its own package
+entry. Scan, connection, saved network and status results use the device
+models shipped in this fixture. Run `npm run verify` to compile the consumer
+without installing a native React Native package.
+
 The optional local WiFi adapter follows the same rule: its exported declarations
 are structural interfaces, and importing or constructing the port loads no
 React Native module. The host supplies the installed network module explicitly.

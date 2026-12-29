@@ -1,5 +1,7 @@
 import type { BotaReactNativeJsRuntime } from './runtime';
-import type { ConnectedDevice, SavedWiFiTarget } from './models/Device';
+import type {
+  ConnectedDevice, DeviceWiFiScanResult, SavedWiFiResult, SavedWiFiTarget, WiFiConfigResult, WiFiStatusInfo,
+} from './models/Device';
 import type { CountryConfigurationDelivery, CountryConfigurationResult } from './countryConfiguration';
 import { createCountrySession, fail, record, type CountrySyncRequest } from './countrySession';
 
@@ -15,6 +17,22 @@ export interface WiFiSetupOptions {
   post(path: string, body: object, signal: AbortSignal): Promise<unknown>;
   onApplied?(receipt: CountryConfigurationResult): void;
 }
+
+// Keep the declaration independent of the native package index. The standalone
+// runtime ships these models directly and omits that entry point.
+export type WiFiSetupSession = {
+  onBound: (response: unknown) => Promise<CountryConfigurationResult>;
+  onReconnect: () => Promise<CountryConfigurationResult>;
+  handleHeartbeat: (response: unknown) => Promise<CountryConfigurationResult | undefined>;
+  scan: () => Promise<DeviceWiFiScanResult>;
+  connect: (ssid: string, password: string) => Promise<WiFiConfigResult>;
+  connectSaved: (ssid: string) => Promise<WiFiConfigResult>;
+  disconnect: () => Promise<WiFiConfigResult>;
+  listSaved: () => Promise<SavedWiFiResult>;
+  forget: (target: SavedWiFiTarget) => Promise<SavedWiFiResult>;
+  status: () => Promise<WiFiStatusInfo>;
+  close: () => void;
+};
 
 const active = new WeakSet<ConnectedDevice>();
 const owners = new WeakMap<ConnectedDevice, () => void>();
@@ -39,7 +57,7 @@ function field(value: unknown) {
 }
 
 /** One verified BLE connection. Retire it on logout, binding change or disconnect. */
-export function createWiFiSetupSession(options: WiFiSetupOptions) {
+export function createWiFiSetupSession(options: WiFiSetupOptions): WiFiSetupSession {
   const { devices, device, deviceId, bindingGeneration, isCurrent, post, onApplied } = options;
   const { id, firmwareVersion, serialNumber } = device;
   if (!/^dev_[A-Za-z0-9]+$/.test(deviceId) || !Number.isSafeInteger(bindingGeneration) ||
@@ -261,4 +279,3 @@ export function createWiFiSetupSession(options: WiFiSetupOptions) {
     close,
   };
 }
-export type WiFiSetupSession = ReturnType<typeof createWiFiSetupSession>;
