@@ -20,10 +20,12 @@ public actor DeviceControlManager {
 
     private static let operationTimeoutNanoseconds: UInt64 = 30_000_000_000
 
+    private let grantTimeoutNanoseconds: UInt64
     private var runtime: DeviceRuntime?
     private var recordingStateObservers: [UUID: RecordingStateObserver] = [:]
 
-    public init() {}
+    public init() { grantTimeoutNanoseconds = 15_000_000_000 }
+    init(grantTimeoutNanoseconds: UInt64) { self.grantTimeoutNanoseconds = grantTimeoutNanoseconds }
 
     func attach(_ runtime: DeviceRuntime) { self.runtime = runtime }
     func detach() async {
@@ -127,11 +129,30 @@ public actor DeviceControlManager {
         try await requestRecordingControl(.start, device: device, grantBlob: grantBlob)
     }
 
+    /// Reads a fresh nonce, asks `fetchGrant` for the matching grant and starts the recording. The device stays
+    /// reserved throughout, so no other operation can use up the nonce. `fetchGrant` receives the nonce as 32 hex
+    /// characters and has 15 seconds. It must not call the SDK for this device. Its answer is discarded after a
+    /// timeout, a cancellation or a disconnect. Retry with a new call.
+    public func requestStartRecording(
+        _ device: ConnectedDevice,
+        fetchGrant: @escaping @Sendable (_ nonce: String) async throws -> String
+    ) async throws -> RecordingControlResult {
+        try await requestRecordingControl(.start, device: device, fetchGrant: fetchGrant)
+    }
+
     public func requestStopRecording(
         _ device: ConnectedDevice,
         grantBlob: String
     ) async throws -> RecordingControlResult {
         try await requestRecordingControl(.stop, device: device, grantBlob: grantBlob)
+    }
+
+    /// Stops the recording. See `requestStartRecording(_:fetchGrant:)` for the rules of `fetchGrant`.
+    public func requestStopRecording(
+        _ device: ConnectedDevice,
+        fetchGrant: @escaping @Sendable (_ nonce: String) async throws -> String
+    ) async throws -> RecordingControlResult {
+        try await requestRecordingControl(.stop, device: device, fetchGrant: fetchGrant)
     }
 
     public func readRecordingState(from device: ConnectedDevice) async throws -> RecordingState {
@@ -223,7 +244,78 @@ public actor DeviceControlManager {
         grantBlob: String
     ) async throws -> RecordingControlResult {
         let grant = try Self.grantData(grantBlob)
-        return try await performOperation(device, operation: .encode, recordingControl: command == .stop) { runtime in
+        return try await authorizedRecordingControl(command, device: device) { _ in grant }
+    }
+
+    private func requestRecordingControl(
+        _ command: RecordingControlCommand,
+        device: ConnectedDevice,
+        fetchGrant: @escaping @Sendable (String) async throws -> String
+    ) async throws -> RecordingControlResult {
+        let timeout = grantTimeoutNanoseconds
+        return try await authorizedRecordingControl(command, device: device) { runtime in
+            let generation = try await runtime.connection.generation(for: device)
+            let nonce = try await runtime.directRead(
+                device.id,
+                BotaBluetoothUUIDs.authService,
+                BotaBluetoothUUIDs.authNonce
+            )
+            guard nonce.count == 16, nonce.contains(where: { $0 != 0 }) else {
+                throw Self.recordingControlFailure(.unexpectedEvent, "the device returned no usable auth nonce")
+            }
+            let hexNonce = nonce.hexString
+            let grantBlob = try await Self.awaitGrant(
+                replaced: await runtime.connection.replacement(of: generation),
+                timeoutNanoseconds: timeout
+            ) { try await fetchGrant(hexNonce) }
+            try Task.checkCancellation()
+            guard await runtime.connection.ownsGeneration(generation) else { throw Self.replacedConnection() }
+            return try Self.grantData(grantBlob)
+        }
+    }
+
+    /// Stops waiting on time even when `fetch` ignores its cancellation.
+    private static func awaitGrant(
+        replaced: AsyncStream<Never>,
+        timeoutNanoseconds: UInt64,
+        fetch: @escaping @Sendable () async throws -> String
+    ) async throws -> String {
+        let outcome = AsyncThrowingStream<String, Error>.makeStream()
+        let request = Task {
+            do {
+                outcome.continuation.yield(try await fetch())
+                outcome.continuation.finish()
+            } catch {
+                outcome.continuation.finish(throwing: error)
+            }
+        }
+        let deadline = Task {
+            try await Task.sleep(nanoseconds: timeoutNanoseconds)
+            outcome.continuation.finish(
+                throwing: recordingControlFailure(.timeout, "the recording grant request timed out")
+            )
+        }
+        let loss = Task {
+            for await _ in replaced {}
+            try Task.checkCancellation()
+            outcome.continuation.finish(throwing: replacedConnection())
+        }
+        defer {
+            request.cancel()
+            deadline.cancel()
+            loss.cancel()
+        }
+        for try await grant in outcome.stream { return grant }
+        throw CancellationError()
+    }
+
+    private func authorizedRecordingControl(
+        _ command: RecordingControlCommand,
+        device: ConnectedDevice,
+        authorize: @escaping @Sendable (DeviceRuntime) async throws -> Data
+    ) async throws -> RecordingControlResult {
+        try await performOperation(device, operation: .encode, recordingControl: command == .stop) { runtime in
+            let grant = try await authorize(runtime)
             try await runtime.directWrite(
                 device.id,
                 BotaBluetoothUUIDs.controlService,
@@ -358,6 +450,14 @@ public actor DeviceControlManager {
             group.cancelAll()
             return result
         }
+    }
+
+    private static func recordingControlFailure(_ code: BotaSDKErrorCode, _ detail: String) -> BotaSDKError {
+        BotaSDKError(code: code, operation: .encode, retryable: true, detail: detail)
+    }
+
+    private static func replacedConnection() -> BotaSDKError {
+        recordingControlFailure(.notConnected, "the device connection ended during the recording grant request")
     }
 
     private static func grantData(_ value: String) throws -> Data {

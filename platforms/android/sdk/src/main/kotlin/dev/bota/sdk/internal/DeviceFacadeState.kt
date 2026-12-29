@@ -5,33 +5,39 @@ import dev.bota.sdk.BotaOperation
 import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.model.ConnectedDevice
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 
 internal class DeviceConnectionRegistry {
     private val lock = Any()
     private var current: ConnectedDevice? = null
-    private var connectionGeneration: UUID = UUID.randomUUID()
+    private val connectionGeneration = MutableStateFlow(UUID.randomUUID())
 
     fun set(device: ConnectedDevice) {
-        synchronized(lock) { connectionGeneration = UUID.randomUUID(); current = device }
+        synchronized(lock) { connectionGeneration.value = UUID.randomUUID(); current = device }
     }
 
     fun clear() {
-        synchronized(lock) { connectionGeneration = UUID.randomUUID(); current = null }
+        synchronized(lock) { connectionGeneration.value = UUID.randomUUID(); current = null }
     }
 
     fun current(): ConnectedDevice? = synchronized(lock) { current }
 
     fun generation(device: ConnectedDevice): UUID = synchronized(lock) {
         require(device)
-        connectionGeneration
+        connectionGeneration.value
     }
 
-    fun ownsGeneration(generation: UUID): Boolean = synchronized(lock) { connectionGeneration == generation }
+    suspend fun awaitReplacement(generation: UUID) {
+        connectionGeneration.first { it != generation }
+    }
+
+    fun ownsGeneration(generation: UUID): Boolean = synchronized(lock) { connectionGeneration.value == generation }
 
     fun require(device: ConnectedDevice, generation: UUID) {
         synchronized(lock) {
             require(device)
-            if (connectionGeneration != generation) throw BotaSDKError.Core(
+            if (connectionGeneration.value != generation) throw BotaSDKError.Core(
                 BotaErrorCode.NotConnected, BotaOperation.ReadDeviceLogs, retryable = true,
                 protocolStatus = null, detail = "the diagnostic connection was replaced",
             )

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Swift and Kotlin apps can pass a function to `requestStartRecording` and
+  `requestStopRecording` instead of a ready grant. The SDK reads the nonce,
+  asks the function for the grant and sends the command while it keeps the
+  device reserved, so no other operation can use up the nonce. The request ends
+  after 15 seconds, on cancellation and on a disconnect. The calls with a ready
+  grant stay.
 - On the React Native JavaScript runtime, client presence reports a session ID
   the API accepts. Before, the API rejected the ID, and a device could show
   Offline while the app relayed its heartbeats.
