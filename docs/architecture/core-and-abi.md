@@ -144,6 +144,38 @@ loss remains a retryable connection error.
 Device logs subscribe before start, have one workflow owner, and use the shared
 bounded decoder; disconnect cleanup must not attempt a BLE stop write.
 
+## Project country and secure Wi-Fi
+
+ABI v1 protocol packets `0x0531` through `0x0536` validate a country document,
+validate Wi-Fi capability, begin, finish or cancel a secure exchange, and
+validate link security. Rust reuses the country parser and Wi-Fi v2/v3 codec.
+The high-level native sessions supply optional field 233
+(`COUNTRY_DEVICE_ID`) to match the captured backend ID against the document.
+Low-level callers without that field retain the original metadata checks.
+Country delivery returns kind 8 for the existing signed-blob writer. Firmware
+owns signature verification and persistence.
+
+Each engine retains at most one pending reply key. Begin returns an opaque
+handle, grant chunks and encrypted credentials. Ordinary status notifications
+do not complete a request. A protected result consumes the pending operation.
+Cancel only clears the matching handle. A bounded 60-second history rejects
+reused request IDs in this engine, including reconstructed grants. Firmware
+remains authoritative across engine lifetimes. Native adapters own transport
+identity, capacity, subscriptions and expiry. See the [integration guide](../secure-wifi.md).
+
+The additive protocol encode packets use the same validated field view.
+`0x0537` builds a saved-network probe or decodes capabilities. Secure begin
+and finish also carry list and forget. A partial authenticated list keeps its
+handle until the final fragment, error or cancellation. `0x0538` distinguishes
+recording activity snapshots from command results, checks grant capacity
+and negotiates the recording format. Recording command values 3 and 4
+request pause and resume. The OTA grant check is command 6.
+`0x0539` owns a [local transfer](../parity/native-transfer-abi.md).
+Omitting field 246 on encrypted transfer preserves the BLE route.
+Fields 256–268 extend the same packet kind for separate marker and handover
+capabilities, document readback, scoped delivery journals, authenticated
+HTTPS control and fenced cloud recovery. These fields do not change ABI layout.
+
 ## C ABI
 
 - Native facades call the Rust reducer through a manually owned C ABI with

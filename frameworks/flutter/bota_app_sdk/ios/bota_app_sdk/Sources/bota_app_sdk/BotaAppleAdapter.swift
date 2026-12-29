@@ -31,7 +31,47 @@ private struct PendingCallbackCancellation: Sendable {
   let cancel: @Sendable () -> Void
 }
 
+protocol NativeWifiSetup: Sendable {
+  func savedCapabilities() async throws -> SavedWiFiCapabilities
+  func listSaved() async throws -> SavedWiFiList
+  func forget(snapshotID: String, reference: Int, ssid: String) async throws -> WiFiConfigResult
+  func onBound(_ confirmation: Data) async throws -> CountryConfigurationResult
+  func onReconnect() async throws -> CountryConfigurationResult
+  func handleHeartbeat(_ response: Data) async throws -> CountryConfigurationResult?
+  func scan() async throws -> DeviceWiFiScanResult
+  func connect(ssid: String, password: String) async throws -> WiFiConfigResult
+  func connectSaved(ssid: String) async throws -> WiFiConfigResult
+  func disconnect() async throws -> WiFiConfigResult
+  func status() async throws -> WiFiStatusInfo
+  func close()
+}
+
+extension WiFiSetupSession: NativeWifiSetup {}
+
+private final class SetupLease: @unchecked Sendable {
+  private let lock = NSLock()
+  private var active = true
+  var current: Bool { lock.withLock { active } }
+  func retire() { lock.withLock { active = false } }
+}
+
 protocol BotaAppleClientProtocol: NativeLeaseClientProtocol {
+  func readPairingState(_ device: ConnectedDevice) async throws -> PairingState
+  func readRecordingActivity(_ device: ConnectedDevice) async throws -> RecordingActivity?
+  func control(_ device: ConnectedDevice, action: String, uuid: String?, grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult
+  func deprovisionAuthorized(_ device: ConnectedDevice, grant: @escaping DeviceGrantProvider) async throws -> DeprovisionResult
+  func diagnostics(_ device: ConnectedDevice) async throws -> DeviceDiagnosticsBatch
+  func acknowledgeDiagnostics(_ device: ConnectedDevice, ids: [String]) async throws
+  func catalog(_ device: ConnectedDevice) async throws -> [EncryptedUploadV2Recording]
+  func syncV2(_ device: ConnectedDevice, scope: BotaFlutterUploadScope, authority: BotaFlutterUploadAuthorization) async throws
+  func delivery(_ device: ConnectedDevice?, scope: BotaFlutterDeliveryScope,
+                authority: BotaFlutterDeliveryAuthorization, handover: LocalWiFiHandover, wake: Bool) async throws -> String
+  func authorizedFirmware(_ device: ConnectedDevice, image: FirmwareImage, digest: String, grant: @escaping @Sendable () async throws -> String) async throws -> AsyncThrowingStream<FirmwareUpdateProgress, Error>
+  func openWifiSetup(
+    _ device: ConnectedDevice, deviceID: String, generation: Int64,
+    post: @escaping @Sendable (String, Data) async throws -> Data,
+    isCurrent: @escaping @Sendable () -> Bool
+  ) async throws -> any NativeWifiSetup
   func connect(_ device: DiscoveredDevice, serialNumber: String?) async throws -> ConnectedDevice
   func reconnect(serialNumber: String, hint: DeviceReconnectHint) async throws -> ConnectedDevice
   func disconnect() async throws
@@ -79,6 +119,15 @@ protocol BotaAppleClientProtocol: NativeLeaseClientProtocol {
   func cancelRecordingOperation() async throws
   func cancelOtaOperation() async throws
   func stopLogs() async throws
+  func readAuthNonce(_ device: ConnectedDevice) async throws -> String?
+  func isProvisioned(_ device: ConnectedDevice) async throws -> Bool
+  func readWifiProvisioningVersion(_ device: ConnectedDevice) async throws -> Int
+  func applyCountryConfiguration(
+    _ device: ConnectedDevice, delivery: CountryConfigurationDelivery
+  ) async throws -> CountryConfigurationResult
+  func configureSecureWifi(
+    _ device: ConnectedDevice, ssid: String, password: String, grant: WiFiConfigGrant, useSaved: Bool
+  ) async throws -> WiFiConfigResult
   func configureWifi(
     _ device: ConnectedDevice,
     ssid: String,
@@ -149,6 +198,65 @@ final class BotaAppleNativeClient: BotaAppleClientProtocol, @unchecked Sendable 
   }
 
   func disconnect() async throws { try await client.devices.disconnect() }
+  func readPairingState(_ device: ConnectedDevice) async throws -> PairingState {
+    try await client.controls.readPairingState(from: device)
+  }
+  func readRecordingActivity(_ device: ConnectedDevice) async throws -> RecordingActivity? {
+    try await client.controls.readRecordingActivity(from: device)
+  }
+  func control(_ device: ConnectedDevice, action: String, uuid: String?, grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult {
+    switch (action, uuid) {
+    case ("start", nil): return try await client.controls.requestStartRecordingWhenIdle(device, grant: grant)
+    case ("stop", let id?): return try await client.controls.requestStopRecording(device, recordingUUID: id, grant: grant)
+    case ("pause", let id?): return try await client.controls.requestPauseRecording(device, recordingUUID: id, grant: grant)
+    case ("resume", let id?): return try await client.controls.requestResumeRecording(device, recordingUUID: id, grant: grant)
+    default: throw BotaBridgeError(code: "invalid_request", detail: "Invalid recording action")
+    }
+  }
+  func deprovisionAuthorized(_ device: ConnectedDevice, grant: @escaping DeviceGrantProvider) async throws -> DeprovisionResult {
+    try await client.provisioning.deprovision(device, grant: grant)
+  }
+  func diagnostics(_ device: ConnectedDevice) async throws -> DeviceDiagnosticsBatch {
+    try await client.logs.readDiagnosticEvents(device)
+  }
+  func acknowledgeDiagnostics(_ device: ConnectedDevice, ids: [String]) async throws {
+    try await client.logs.acknowledgeDiagnosticEvents(device, acceptedEventIds: ids)
+  }
+  func catalog(_ device: ConnectedDevice) async throws -> [EncryptedUploadV2Recording] {
+    try await client.recordings.listEncryptedUploadV2Recordings(device)
+  }
+  func delivery(_ device: ConnectedDevice?, scope: BotaFlutterDeliveryScope,
+                authority: BotaFlutterDeliveryAuthorization, handover: LocalWiFiHandover, wake: Bool) async throws -> String {
+    switch (scope.action, device) {
+    case (.start, let device?):
+      return try await client.recordings.syncLocalWiFiHandoverV2(
+        device, recording: authority.recording, operationID: scope.operationID,
+        bindingGeneration: scope.bindingGeneration, handover: handover, provider: authority.provider)
+    case (.resume, nil):
+      return try await client.recordings.resumeLocalWiFiDelivery(handover: handover, wake: wake)
+    case (.confirm, let device?):
+      return try await client.recordings.confirmLocalWiFiDelivery(
+        device, recording: authority.recording, operationID: scope.operationID,
+        bindingGeneration: scope.bindingGeneration, handover: handover, provider: authority.provider)
+    default: throw BotaBridgeError(code: "invalid_request", detail: "Invalid delivery device")
+    }
+  }
+  func syncV2(_ device: ConnectedDevice, scope: BotaFlutterUploadScope, authority: BotaFlutterUploadAuthorization) async throws {
+    if scope.localWifi {
+      guard let grant = authority.controlGrant else {
+        throw BotaBridgeError(code: "callback_unavailable", detail: "Local Wi-Fi control grant required")
+      }
+      try await client.recordings.syncLocalWiFiRecordingV2(
+        device, recording: scope.recording, operationID: scope.operationID, bindingGeneration: scope.bindingGeneration,
+        controlGrant: grant, provider: authority.provider)
+    } else {
+      try await client.recordings.syncEncryptedRecordingV2(
+        device, recording: scope.recording, operationID: scope.operationID, provider: authority.provider)
+    }
+  }
+  func authorizedFirmware(_ device: ConnectedDevice, image: FirmwareImage, digest: String, grant: @escaping @Sendable () async throws -> String) async throws -> AsyncThrowingStream<FirmwareUpdateProgress, Error> {
+    try await client.ota.updateFirmware(device, image: image, sha256: digest, grant: grant)
+  }
   func readDeviceStatus() async throws -> DeviceStatus { try await client.devices.readStatus() }
   func nextClientPresence(deviceID: String) async throws -> SDKClientContext? {
     try await client.clientPresence.nextReport(deviceID: deviceID)
@@ -263,6 +371,42 @@ final class BotaAppleNativeClient: BotaAppleClientProtocol, @unchecked Sendable 
   func cancelOtaOperation() async throws { try await client.ota.cancelCurrentOperation() }
   func stopLogs() async throws { try await client.logs.stop() }
 
+  func openWifiSetup(
+    _ device: ConnectedDevice, deviceID: String, generation: Int64,
+    post: @escaping @Sendable (String, Data) async throws -> Data,
+    isCurrent: @escaping @Sendable () -> Bool
+  ) async throws -> any NativeWifiSetup {
+    try await client.wifi.setupSession(
+      device, deviceID: deviceID, bindingGeneration: generation, post: post, isCurrent: isCurrent
+    )
+  }
+
+  func readAuthNonce(_ device: ConnectedDevice) async throws -> String? {
+    try await client.controls.readAuthNonce(from: device)
+  }
+
+  func isProvisioned(_ device: ConnectedDevice) async throws -> Bool {
+    try await client.controls.isProvisioned(device)
+  }
+
+  func readWifiProvisioningVersion(_ device: ConnectedDevice) async throws -> Int {
+    try await client.wifi.readProvisioningVersion(device)
+  }
+
+  func applyCountryConfiguration(
+    _ device: ConnectedDevice, delivery: CountryConfigurationDelivery
+  ) async throws -> CountryConfigurationResult {
+    try await client.wifi.applyCountryConfiguration(device, delivery: delivery)
+  }
+
+  func configureSecureWifi(
+    _ device: ConnectedDevice, ssid: String, password: String, grant: WiFiConfigGrant, useSaved: Bool
+  ) async throws -> WiFiConfigResult {
+    try await client.wifi.configureSecure(
+      device, ssid: ssid, password: password, grant: grant, useSaved: useSaved
+    )
+  }
+
   func configureWifi(
     _ device: ConnectedDevice,
     ssid: String,
@@ -370,6 +514,17 @@ final class BotaAppleNativeClient: BotaAppleClientProtocol, @unchecked Sendable 
 
 @MainActor
 final class BotaAppleAdapter: @preconcurrency BotaHostApi {
+  var uploadAuthorizer: BotaFlutterUploadAuthorizer? {
+    didSet { uploadEpoch = UUID() }
+  }
+  private var uploadEpoch = UUID()
+  private var deliveryLease = SetupLease()
+  var deliveryAuthorizer: BotaFlutterDeliveryAuthorizer? {
+    didSet {
+      deliveryLease.retire()
+      deliveryLease = SetupLease()
+    }
+  }
   private enum SubscriptionOwner: Sendable {
     case deviceOperation
     case connection
@@ -422,6 +577,9 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
   private var configuration: BotaConfigurationMessage?
   private var discoveredDevices: [String: DiscoveredDevice] = [:]
   private var connectedDevices: [String: ConnectedDevice] = [:]
+  private var setup: (id: String, lease: SetupLease, native: any NativeWifiSetup)?
+  private var setupOperation: String?
+  private var setupPost: String?
   private var activeIdentifiers: Set<String> = []
   private var consumedIdentifiers: Set<String> = []
   private var startingSubscriptionIDs: Set<String> = []
@@ -489,6 +647,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
     do {
       try beginIdentifier(operationId, requiresConfiguration: true)
       destroying = true
+      deliveryAuthorizer = nil
       callbackRegistrationClosed = true
       await self.releaseEngine()
       detached = true
@@ -508,6 +667,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
       guard let native = self.discoveredDevices[device.id] else {
         throw self.bridgeError("device_not_found", "device was not discovered by this engine")
       }
+      self.retireSetup()
       let connected = try await self.client.connect(native, serialNumber: serialNumber)
       try self.requireAttached()
       self.store(connected)
@@ -521,6 +681,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
     hint: BotaReconnectHintMessage
   ) async throws -> BotaConnectedDeviceMessage {
     try await perform(operationId, category: .device) {
+      self.retireSetup()
       let connected = try await self.client.reconnect(
         serialNumber: serialNumber,
         hint: try BotaAppleMapper.reconnectHint(hint)
@@ -533,6 +694,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
 
   func disconnect(operationId: String) async throws {
     try await perform(operationId, category: .device) {
+      self.retireSetup()
       try await self.client.disconnect()
       try self.requireAttached()
       self.connectedDevices.removeAll()
@@ -788,6 +950,424 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
     }
   }
 
+  func openWifiSetup(
+    operationId: String, device: BotaDeviceReferenceMessage, serialNumber: String, deviceId: String,
+    bindingGeneration: Int64
+  ) async throws {
+    try await perform(operationId, category: .wifi) { [self] in
+      let verified = try self.device(device)
+      guard verified.serialNumber == serialNumber else {
+        throw self.bridgeError("invalid_request", "device identity changed")
+      }
+      self.retireSetup()
+      let lease = SetupLease()
+      let native = try await self.client.openWifiSetup(
+        verified, deviceID: deviceId, generation: bindingGeneration,
+        post: { [weak self] path, body in
+          guard let self else { throw CancellationError() }
+          return try await self.postWifi(sessionID: operationId, path: path, body: body)
+        }, isCurrent: { lease.current })
+      guard !self.detached, !self.destroying,
+        self.connectedDevices[verified.id]?.serialNumber == serialNumber
+      else {
+        lease.retire()
+        native.close()
+        throw self.bridgeError("device_not_found", "device connection ended")
+      }
+      self.setup = (operationId, lease, native)
+    }
+  }
+
+  private func postWifi(sessionID: String, path: String, body: Data) async throws -> Data {
+    try requireCallbackRegistrationOpen()
+    guard let operation = setupOperation, setup?.id == sessionID, setupPost == nil else {
+      throw bridgeError("operation_not_owned", "Wi-Fi setup is no longer active")
+    }
+    let id = callbackID()
+    setupPost = id
+    let request = BotaWifiPostRequestMessage(
+      requestId: id, sessionId: sessionID, operationId: operation, path: path,
+      bodyJson: String(decoding: body, as: UTF8.self))
+    let pending = PendingFlutterCallback<BotaWifiPostResponseMessage>()
+    pendingCallbackCancellations[id] = PendingCallbackCancellation(
+      category: .wifi, cancel: { pending.resume(with: .failure(CancellationError())) })
+    let timeout = Task {
+      try await Task.sleep(nanoseconds: 20_000_000_000)
+      pending.resume(with: .failure(BotaBridgeError(code: "callback_unavailable", detail: "Wi-Fi request timed out")))
+    }
+    defer {
+      timeout.cancel()
+      pendingCallbackCancellations.removeValue(forKey: id)
+      if setupPost == id { setupPost = nil }
+    }
+    let response: BotaWifiPostResponseMessage = try await withCheckedThrowingContinuation { continuation in
+      pending.install(continuation)
+      flutterApi.postWifiRequest(request: request) { result in
+        pending.resume(with: result.mapError { $0 as Error })
+      }
+    }
+    guard response.requestId == id, setup?.id == sessionID, setupOperation == operation else {
+      throw callbackIDMismatch()
+    }
+    return Data(response.responseJson.utf8)
+  }
+
+  private func withSetup<T>(
+    _ operationID: String, _ sessionID: String,
+    _ body: @escaping @MainActor (any NativeWifiSetup) async throws -> T
+  ) async throws -> T {
+    try await perform(operationID, category: .wifi) {
+      guard let current = self.setup, current.id == sessionID else {
+        throw self.bridgeError("operation_not_owned", "Wi-Fi setup is no longer active")
+      }
+      self.setupOperation = operationID
+      defer { self.setupOperation = nil }
+      let value = try await body(current.native)
+      guard current.lease.current else { throw CancellationError() }
+      return value
+    }
+  }
+
+  func readPairingState(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaPairingStateMessage {
+    try await perform(operationId, category: .device) {
+      try BotaAppleMapper.pairingState(await self.client.readPairingState(self.device(device)))
+    }
+  }
+
+  func readRecordingActivity(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaRecordingActivityMessage? {
+    try await perform(operationId, category: .recording) {
+      guard let activity = try await self.client.readRecordingActivity(self.device(device)) else { return nil }
+      return BotaRecordingActivityMessage(
+        state: activity.state, recordingUuid: activity.recordingUUID,
+        mediaDurationMs: try activity.mediaDurationMs.map(BotaAppleMapper.int64), pauseSupported: activity.pauseSupported)
+    }
+  }
+
+  private func commandGrant(
+    operationID: String, category: NativeOperationCategory, device: ConnectedDevice,
+    action: String, uuid: String?, nonce: String?, sha256: String? = nil
+  ) async throws -> String {
+    try requireCallbackRegistrationOpen()
+    let id = callbackID()
+    let request = BotaCommandGrantRequestMessage(
+      operationId: operationID, requestId: id, serialNumber: device.serialNumber,
+      action: action, recordingUuid: uuid, nonce: nonce, sha256: sha256)
+    let pending = PendingFlutterCallback<BotaCommandGrantReplyMessage>()
+    pendingCallbackCancellations[id] = PendingCallbackCancellation(
+      category: category, cancel: { pending.resume(with: .failure(CancellationError())) })
+    let timeout = Task {
+      try await Task.sleep(nanoseconds: 20_000_000_000)
+      pending.resume(with: .failure(BotaBridgeError(code: "callback_unavailable", detail: "Command authorization timed out")))
+    }
+    defer {
+      timeout.cancel()
+      pendingCallbackCancellations.removeValue(forKey: id)
+    }
+    let reply: BotaCommandGrantReplyMessage = try await withCheckedThrowingContinuation { continuation in
+      pending.install(continuation)
+      flutterApi.requestCommandGrant(request: request) { result in
+        pending.resume(with: result.mapError { $0 as Error })
+      }
+    }
+    try Task.checkCancellation()
+    guard reply.requestId == id, !reply.grantBlob.isEmpty else { throw callbackIDMismatch() }
+    return reply.grantBlob
+  }
+
+  func requestRecordingControl(operationId: String, device: BotaDeviceReferenceMessage, action: String,
+                               recordingUuid: String?) async throws -> BotaRecordingControlResultMessage {
+    try await perform(operationId, category: .recording) {
+      let resolved = try self.device(device)
+      let result = try await self.client.control(resolved, action: action, uuid: recordingUuid) {
+        try await self.commandGrant(operationID: operationId, category: .recording, device: resolved,
+                                    action: action, uuid: recordingUuid, nonce: $0)
+      }
+      return .init(success: result.success, error: result.error?.rawValue)
+    }
+  }
+
+  func deprovisionAuthorized(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaDeprovisionResultMessage {
+    try await perform(operationId, category: .provisioning) {
+      let resolved = try self.device(device)
+      let result = try await self.client.deprovisionAuthorized(resolved) {
+        try await self.commandGrant(operationID: operationId, category: .provisioning, device: resolved,
+                                    action: "deprovision", uuid: nil, nonce: $0)
+      }
+      return BotaAppleMapper.deprovisionResult(result)
+    }
+  }
+
+  func readDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaDeviceDiagnosticsBatchMessage {
+    try await perform(operationId, category: .logs) {
+      try await self.client.diagnostics(self.device(device)).flutterMessage()
+    }
+  }
+
+  func acknowledgeDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage, acceptedEventIds: [String]) async throws {
+    try await perform(operationId, category: .logs) {
+      try await self.client.acknowledgeDiagnostics(self.device(device), ids: acceptedEventIds)
+    }
+  }
+
+  func listEncryptedUploadV2Recordings(operationId: String, device: BotaDeviceReferenceMessage) async throws -> [BotaEncryptedUploadV2RecordingMessage] {
+    try await perform(operationId, category: .recording) {
+      try await self.client.catalog(self.device(device)).map { try $0.flutterMessage() }
+    }
+  }
+
+  func startLocalWifiHandover(operationId: String, device: BotaDeviceReferenceMessage,
+    recording: BotaEncryptedUploadV2RecordingMessage, delivery: BotaDeliveryKeyMessage
+  ) async throws -> BotaDeliveryStatusMessage {
+    try await deliver(operationId, .start, delivery, reference: device, recording: recording)
+  }
+
+  func resumeLocalWifiDelivery(operationId: String, delivery: BotaDeliveryKeyMessage,
+                               wake: Bool) async throws -> BotaDeliveryStatusMessage {
+    try await deliver(operationId, .resume, delivery, wake: wake)
+  }
+
+  func confirmLocalWifiDelivery(operationId: String, device: BotaDeviceReferenceMessage,
+                                delivery: BotaDeliveryKeyMessage) async throws -> BotaDeliveryStatusMessage {
+    try await deliver(operationId, .confirm, delivery, reference: device)
+  }
+
+  private func deliver(_ id: String, _ action: BotaFlutterDeliveryAction, _ key: BotaDeliveryKeyMessage,
+                       reference: BotaDeviceReferenceMessage? = nil,
+                       recording: BotaEncryptedUploadV2RecordingMessage? = nil,
+                       wake: Bool = false) async throws -> BotaDeliveryStatusMessage {
+    try await perform(id, category: .recording) {
+      guard recording?.markersRequired != true else {
+        throw self.bridgeError("invalid_request", "Marked transfers must retain BLE")
+      }
+      guard let authorize = self.deliveryAuthorizer else {
+        throw self.bridgeError("callback_unavailable", "Delivery authorizer required")
+      }
+      let lease = self.deliveryLease
+      guard let operation = UUID(uuidString: key.operationId),
+            operation.uuidString != "00000000-0000-0000-0000-000000000000",
+            !key.serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            key.deviceId.range(of: "^dev_[A-Za-z0-9]+\\z", options: .regularExpression) != nil,
+            (1...9_007_199_254_740_991).contains(key.bindingGeneration) else {
+        throw self.bridgeError("invalid_request", "Invalid delivery key")
+      }
+      let current = try reference.map { try self.device($0) }
+      if let current {
+        guard current.serialNumber == key.serialNumber, try await self.client.isProvisioned(current) else {
+          throw self.bridgeError("invalid_request", "Check delivery device")
+        }
+      }
+      var selected: EncryptedUploadV2Recording?
+      if let current, let recording {
+        let rows = try await self.client.catalog(current).filter { try $0.flutterMessage() == recording }
+        guard rows.count == 1 else { throw self.bridgeError("invalid_request", "Refresh recording selection") }
+        selected = rows.first
+      }
+      let scope = BotaFlutterDeliveryScope(
+        deviceID: key.deviceId, serialNumber: key.serialNumber, bindingGeneration: key.bindingGeneration,
+        operationID: operation, action: action, selection: selected)
+      let authority = try await authorize(scope)
+      guard !authority.recording.markersRequired, selected == nil || selected == authority.recording else {
+        throw self.bridgeError("invalid_request", "Check the original ordinary recording")
+      }
+      let host = authority.handover
+      let handover = LocalWiFiHandover(
+        scope: host.scope, isCurrent: { lease.current && host.isCurrent() }, grant: host.grant, request: host.request
+      ) { state in
+        guard lease.current, host.isCurrent(), state == "pending" || state == "active" else { return }
+        host.onState(state)
+        Task { @MainActor in
+          guard lease.current, host.isCurrent() else { return }
+          try? await self.flutterApi.onHandoverState(operationId: id, active: state == "active")
+        }
+      }
+      if let reference {
+        let status = try await self.client.readDeviceStatus()
+        guard try self.device(reference) == current, status.state == .known(.idle), !status.flags.syncActive else {
+          throw self.bridgeError("operation_not_owned", "Refresh delivery admission")
+        }
+      }
+      try Task.checkCancellation()
+      guard handover.isCurrent() else { throw self.bridgeError("operation_not_owned", "Delivery expired") }
+      let outcome = try await self.client.delivery(
+        current, scope: scope, authority: authority, handover: handover, wake: wake)
+      try Task.checkCancellation()
+      guard handover.isCurrent() else { throw self.bridgeError("operation_not_owned", "Delivery expired") }
+      return try action.result(outcome)
+    }
+  }
+
+  func syncEncryptedRecordingV2(operationId: String, device: BotaDeviceReferenceMessage,
+    recording: BotaEncryptedUploadV2RecordingMessage, deviceId: String, bindingGeneration: Int64,
+    uploadOperationId: String, transport: String
+  ) async throws {
+    try await perform(operationId, category: .recording) {
+      guard let authorize = self.uploadAuthorizer else {
+        throw self.bridgeError("callback_unavailable", "Native upload authorizer required")
+      }
+      let epoch = self.uploadEpoch
+      guard let operation = UUID(uuidString: uploadOperationId),
+            bindingGeneration > 0, deviceId.range(of: "^dev_[A-Za-z0-9]+$", options: .regularExpression) != nil,
+            transport == "ble" || transport == "localWifi" else {
+        throw self.bridgeError("invalid_request", "Invalid upload scope")
+      }
+      let resolved = try self.device(device)
+      guard try await self.client.isProvisioned(resolved) else {
+        throw self.bridgeError("invalid_request", "Pairing unconfirmed")
+      }
+      let entries = try await self.client.catalog(resolved).filter { try $0.flutterMessage() == recording }
+      guard entries.count == 1, let selected = entries.first else {
+        throw self.bridgeError("invalid_request", "Refresh recording selection")
+      }
+      let scope = BotaFlutterUploadScope(
+        deviceID: deviceId, serialNumber: resolved.serialNumber, bindingGeneration: bindingGeneration,
+        recording: selected, operationID: operation, localWifi: transport == "localWifi")
+      let authority = try await authorize(scope)
+      let status = try await self.client.readDeviceStatus()
+      guard self.uploadEpoch == epoch, try self.device(device) == resolved,
+            status.state == .known(.idle), !status.flags.syncActive else {
+        throw self.bridgeError("operation_not_owned", "Refresh recording admission")
+      }
+      try await self.client.syncV2(resolved, scope: scope, authority: authority)
+    }
+  }
+
+  func wifiSetupSavedCapabilities(operationId: String, sessionId: String) async throws -> BotaSavedWifiCapabilitiesMessage {
+    try await withSetup(operationId, sessionId) {
+      let result = try await $0.savedCapabilities()
+      return .init(list: result.list, forget: result.forget, maxForgetSsidBytes: Int64(result.maxForgetSsidBytes))
+    }
+  }
+  func wifiSetupListSaved(operationId: String, sessionId: String) async throws -> BotaSavedWifiListMessage {
+    try await withSetup(operationId, sessionId) {
+      let snapshot = try await $0.listSaved()
+      return .init(snapshotId: snapshot.snapshotID, networks: snapshot.networks.map {
+        .init(reference: Int64($0.reference), source: $0.source, isCurrent: $0.isCurrent, canForget: $0.canForget, ssid: $0.ssid)
+      })
+    }
+  }
+  func wifiSetupForget(operationId: String, sessionId: String, snapshotId: String, reference: Int64, ssid: String) async throws -> BotaWifiConfigResultMessage {
+    try await withSetup(operationId, sessionId) {
+      BotaAppleMapper.wifiConfigResult(try await $0.forget(snapshotID: snapshotId, reference: Int(reference), ssid: ssid))
+    }
+  }
+
+  func wifiSetupOnBound(operationId: String, sessionId: String, confirmationJson: String) async throws {
+    try await withSetup(operationId, sessionId) { _ = try await $0.onBound(Data(confirmationJson.utf8)) }
+  }
+  func wifiSetupOnReconnect(operationId: String, sessionId: String) async throws {
+    try await withSetup(operationId, sessionId) { _ = try await $0.onReconnect() }
+  }
+  func wifiSetupHandleHeartbeat(operationId: String, sessionId: String, responseJson: String) async throws {
+    try await withSetup(operationId, sessionId) { _ = try await $0.handleHeartbeat(Data(responseJson.utf8)) }
+  }
+  func wifiSetupScan(operationId: String, sessionId: String) async throws -> BotaWifiScanResultMessage {
+    try await withSetup(operationId, sessionId) { BotaAppleMapper.wifiScan(try await $0.scan()) }
+  }
+  func wifiSetupConnect(
+    operationId: String, sessionId: String, credentials: BotaWifiCredentialsMessage
+  ) async throws -> BotaWifiConfigResultMessage {
+    try await withSetup(operationId, sessionId) {
+      BotaAppleMapper.wifiConfigResult(try await $0.connect(ssid: credentials.ssid, password: credentials.password))
+    }
+  }
+  func wifiSetupConnectSaved(operationId: String, sessionId: String, ssid: String) async throws -> BotaWifiConfigResultMessage {
+    try await withSetup(operationId, sessionId) {
+      BotaAppleMapper.wifiConfigResult(try await $0.connectSaved(ssid: ssid))
+    }
+  }
+  func wifiSetupDisconnect(operationId: String, sessionId: String) async throws -> BotaWifiConfigResultMessage {
+    try await withSetup(operationId, sessionId) { BotaAppleMapper.wifiConfigResult(try await $0.disconnect()) }
+  }
+  func wifiSetupStatus(operationId: String, sessionId: String) async throws -> BotaWifiStatusMessage {
+    try await withSetup(operationId, sessionId) { BotaAppleMapper.wifiStatus(try await $0.status()) }
+  }
+
+  func closeWifiSetup(operationId: String, sessionId: String) async throws {
+    do {
+      try beginIdentifier(operationId, requiresConfiguration: true)
+      defer { finishIdentifier(operationId) }
+      if setup?.id == sessionId { retireSetup() }
+    } catch { throw BotaAppleMapper.pigeonError(mapLeaseError(error)) }
+  }
+
+  private func retireSetup() {
+    guard let active = setup else { return }
+    setup = nil
+    active.lease.retire()
+    active.native.close()
+    if let operation = setupOperation { inFlightOperations[operation]?.task.cancel() }
+    if let id = setupPost { pendingCallbackCancellations.removeValue(forKey: id)?.cancel() }
+  }
+
+  func isProvisioned(operationId: String, device: BotaDeviceReferenceMessage) async throws -> Bool {
+    try await perform(operationId, category: .device) {
+      try await self.client.isProvisioned(try self.device(device))
+    }
+  }
+
+  func readAuthNonce(operationId: String, device: BotaDeviceReferenceMessage) async throws -> String? {
+    try await perform(operationId, category: .device) {
+      try await self.client.readAuthNonce(try self.device(device))
+    }
+  }
+
+  func readWifiProvisioningVersion(
+    operationId: String, device: BotaDeviceReferenceMessage
+  ) async throws -> Int64 {
+    try await perform(operationId, category: .wifi) {
+      Int64(try await self.client.readWifiProvisioningVersion(try self.device(device)))
+    }
+  }
+
+  func applyCountryConfiguration(
+    operationId: String,
+    device: BotaDeviceReferenceMessage,
+    delivery: BotaCountryConfigurationDeliveryMessage
+  ) async throws -> BotaCountryConfigurationResultMessage {
+    try await perform(operationId, category: .wifi) {
+      let result = try await self.client.applyCountryConfiguration(
+        try self.device(device),
+        delivery: CountryConfigurationDelivery(
+          protocolVersion: Int(delivery.protocolVersion),
+          bindingGeneration: delivery.bindingGeneration,
+          countryAlpha2: delivery.countryAlpha2,
+          countryRevision: delivery.countryRevision,
+          expectedFirmwareVersion: delivery.expectedFirmwareVersion,
+          document: CountryConfigurationDocument(
+            format: delivery.document.format, encoding: delivery.document.encoding,
+            data: delivery.document.data
+          )
+        )
+      )
+      return BotaCountryConfigurationResultMessage(
+        result: Int64(result.result), bindingGeneration: result.bindingGeneration,
+        countryAlpha2: result.countryAlpha2, countryRevision: result.countryRevision
+      )
+    }
+  }
+
+  func configureSecureWifi(
+    operationId: String,
+    device: BotaDeviceReferenceMessage,
+    credentials: BotaWifiCredentialsMessage,
+    grant: BotaWifiConfigGrantMessage,
+    useSaved: Bool
+  ) async throws -> BotaWifiConfigResultMessage {
+    try await perform(operationId, category: .wifi) {
+      let authority = WiFiConfigGrant(
+        format: grant.format, grantBlob: grant.grantBlob, keyBase64: grant.keyBase64,
+        requestId: grant.requestId, authNonce: grant.authNonce, action: grant.action,
+        serialNumber: grant.serialNumber, bindingGeneration: grant.bindingGeneration, expiresAt: grant.expiresAt
+      )
+      return BotaAppleMapper.wifiConfigResult(
+        try await self.client.configureSecureWifi(
+          try self.device(device), ssid: credentials.ssid, password: credentials.password,
+          grant: authority, useSaved: useSaved
+        )
+      )
+    }
+  }
+
   func configureWifi(
     operationId: String,
     device: BotaDeviceReferenceMessage,
@@ -966,6 +1546,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
       return
     }
     detached = true
+    deliveryAuthorizer = nil
     callbackRegistrationClosed = true
     await releaseEngine()
   }
@@ -1135,10 +1716,17 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
       return { await self.consumeUploadOwnership(id, stream: stream) }
     case let request as BotaFirmwareUpdateSubscriptionMessage:
       try requireCallback(\.hasFirmwareCallback, name: "firmware")
-      let stream = try await client.firmwareStream(
-        try device(request.device),
-        image: try await firmwareImage(request.image)
-      )
+      let resolved = try device(request.device)
+      let image = try await firmwareImage(request.image)
+      let stream: AsyncThrowingStream<FirmwareUpdateProgress, Error>
+      if let digest = request.sha256 {
+        stream = try await client.authorizedFirmware(resolved, image: image, digest: digest) {
+          try await self.commandGrant(operationID: id, category: .ota, device: resolved,
+            action: "updateFirmware", uuid: nil, nonce: nil, sha256: digest)
+        }
+      } else {
+        stream = try await client.firmwareStream(resolved, image: image)
+      }
       return { await self.consumeFirmware(id, stream: stream) }
     case let request as BotaLogSubscriptionMessage:
       let stream = try await client.logStream(try device(request.device))
@@ -1222,6 +1810,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
         if let value {
           store(value)
         } else {
+          retireSetup()
           connectedDevices.removeAll()
         }
         await emit(
@@ -1348,6 +1937,7 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
   }
 
   private func cleanUpEngine() async {
+    retireSetup()
     let rejectedCallbackCategories = rejectPendingCallbacks()
 
     let operations = inFlightOperations

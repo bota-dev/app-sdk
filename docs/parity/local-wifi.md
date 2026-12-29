@@ -6,6 +6,20 @@ and signed receipt/CONFIRM. Bluetooth remains the default. The manifest register
 B07A000B, profile-2 capability/control/events and channel 4; existing capabilities,
 recording identities and signed document sizes retain their meanings.
 
+## Choose a mobile transfer
+
+| Recording and route | When can Bluetooth disconnect? | What proves completion? |
+| --- | --- | --- |
+| Ordinary local recording | Keep it connected through normal device confirmation. | Signed receipt and device confirmation |
+| Marked local recording | Keep it connected. Check the separate capability and save every marker document before opening the hotspot. | Both receipts, CONFIRM and matching terminal status |
+| Ordinary managed recording with offline handover | Only after a verified ACTIVE response. | Reconcile publication online, reconnect and verify the receipt, CONFIRM and terminal status |
+
+The [mobile checklist](mobile-scenarios.md) maps all four SDKs. The
+[native receiver](native-transfer-abi.md) shares the Rust control, marker
+and delivery validators with the JavaScript host. Flutter keeps credentials
+and ciphertext on the native side. The client must supply authenticated
+upload services. The example pairing backend handles a different operation.
+
 ## Selection and component ownership
 
 The public sync options and managed target accept `transport: 'local_wifi'`.

@@ -29,6 +29,14 @@ public data class RecordingState(
     public val initiatedBy: RecordingInitiator = RecordingInitiator.Local,
 )
 
+/** A consistent device snapshot. State is idle, recording or paused. The UUID is compact hexadecimal. */
+public class RecordingActivity internal constructor(
+    public val state: String,
+    public val recordingUuid: String?,
+    public val mediaDurationMs: Long?,
+    public val pauseSupported: Boolean,
+)
+
 public enum class RecordingControlError(public val wireValue: String) {
     AlreadyRecording("already_recording"),
     NotRecording("not_recording"),

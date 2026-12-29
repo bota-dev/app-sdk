@@ -66,7 +66,8 @@ kotlin {
 
 dependencies {
     compileOnly(files(flutterJar))
-    implementation("dev.bota:bota-app-sdk:$sdkVersion")
+    // The engine's public upload authorizer uses the native provider and selection types.
+    api("dev.bota:bota-app-sdk:$sdkVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     testImplementation(files(flutterJar))

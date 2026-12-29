@@ -298,7 +298,7 @@ internal object BotaAndroidMapper {
         return value.toLong()
     }
 
-    private fun pairingState(value: PairingState): BotaPairingStateMessage = when (value) {
+    fun pairingState(value: PairingState): BotaPairingStateMessage = when (value) {
         PairingState.Unpaired -> BotaPairingStateMessage("unpaired")
         PairingState.Pairing -> BotaPairingStateMessage("pairing")
         PairingState.Paired -> BotaPairingStateMessage("paired")

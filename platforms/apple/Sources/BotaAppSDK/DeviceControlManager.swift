@@ -6,9 +6,8 @@ public enum DeviceAPIEnvironment: Sendable {
     case production
 }
 
-enum RecordingControlCommand: Equatable, Sendable {
-    case start
-    case stop
+enum RecordingControlCommand: UInt64, Sendable {
+    case start = 1, stop, pause, resume
 }
 
 public actor DeviceControlManager {
@@ -22,6 +21,8 @@ public actor DeviceControlManager {
 
     private let grantTimeoutNanoseconds: UInt64
     private var runtime: DeviceRuntime?
+    private var uncertainRecording: UUID?
+    private var format: (generation: UUID, atomic: Bool?)?
     private var recordingStateObservers: [UUID: RecordingStateObserver] = [:]
 
     public init() { grantTimeoutNanoseconds = 15_000_000_000 }
@@ -44,7 +45,7 @@ public actor DeviceControlManager {
                 BotaBluetoothUUIDs.provisioningService,
                 BotaBluetoothUUIDs.pairingState
             )
-            guard let value = data.first else { return .unpaired }
+            guard data.count == 1, let value = data.first else { throw Self.invalid("invalid pairing state") }
             return Self.pairingState(value)
         }
     }
@@ -153,6 +154,36 @@ public actor DeviceControlManager {
         fetchGrant: @escaping @Sendable (_ nonce: String) async throws -> String
     ) async throws -> RecordingControlResult {
         try await requestRecordingControl(.stop, device: device, fetchGrant: fetchGrant)
+    }
+
+    public func readRecordingActivity(from device: ConnectedDevice) async throws -> RecordingActivity? {
+        try await performOperation(device, operation: .decode) { runtime in
+            let link = try await VerifiedDeviceLink(runtime: runtime, device: device, mapper: CoreModelMapper(), operation: .decode)
+            return try await self.readActivity(link)
+        }
+    }
+
+    /// Verifies idle activity before and after fetching the grant and checks the new recording after the receipt.
+    public func requestStartRecordingWhenIdle(
+        _ device: ConnectedDevice,
+        grant: @escaping DeviceGrantProvider
+    ) async throws -> RecordingControlResult {
+        try await authorizedControl(.start, device, expected: nil, grant: grant)
+    }
+
+    public func requestStopRecording(_ device: ConnectedDevice, recordingUUID: String,
+                                     grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult {
+        try await authorizedControl(.stop, device, expected: recordingUUID, grant: grant)
+    }
+
+    public func requestPauseRecording(_ device: ConnectedDevice, recordingUUID: String,
+                                      grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult {
+        try await authorizedControl(.pause, device, expected: recordingUUID, grant: grant)
+    }
+
+    public func requestResumeRecording(_ device: ConnectedDevice, recordingUUID: String,
+                                       grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult {
+        try await authorizedControl(.resume, device, expected: recordingUUID, grant: grant)
     }
 
     public func readRecordingState(from device: ConnectedDevice) async throws -> RecordingState {
@@ -315,6 +346,7 @@ public actor DeviceControlManager {
         authorize: @escaping @Sendable (DeviceRuntime) async throws -> Data
     ) async throws -> RecordingControlResult {
         try await performOperation(device, operation: .encode, recordingControl: command == .stop) { runtime in
+            try await self.allowRecording(device)
             let grant = try await authorize(runtime)
             try await runtime.directWrite(
                 device.id,
@@ -467,7 +499,7 @@ public actor DeviceControlManager {
         return data
     }
 
-    private static func pairingState(_ value: UInt8) -> PairingState {
+    static func pairingState(_ value: UInt8) -> PairingState {
         switch value {
         case 0: .unpaired
         case 1: .pairing
@@ -516,6 +548,154 @@ private actor RecordingControlSubscriptionLease {
     }
 }
 
-private extension Data {
+extension Data {
     var hexString: String { map { String(format: "%02x", $0) }.joined() }
+}
+
+extension DeviceControlManager {
+    private func allowRecording(_ device: ConnectedDevice) async throws {
+        let generation = try await configuredRuntime().connection.generation(for: device)
+        guard uncertainRecording != generation else { throw Self.unconfirmed }
+    }
+
+    private static let unconfirmed = BotaSDKError(code: .unexpectedEvent, operation: .encode, retryable: false,
+        detail: "Recording transition unconfirmed. Reconnect and check the recording before retrying.")
+
+    private func negotiateFormat(_ link: VerifiedDeviceLink) async throws -> Bool {
+        if let format, format.generation == link.generation {
+            guard let atomic = format.atomic else { throw Self.unconfirmed }
+            return atomic
+        }
+        let settings = BotaBluetoothUUIDs.deviceSettings, service = BotaBluetoothUUIDs.provisioningService
+        let plan = try link.mapper.recordingFormat()
+        guard link.capacity + 3 >= plan.minimumMTU else { return false }
+        let offered: String?
+        do { offered = try link.mapper.recordingFormat(await link.read(service, settings)).state }
+        catch CentralDriverError.characteristicNotFound(settings) { try await link.check(); return false }
+        catch CentralDriverError.serviceNotFound(service) { try await link.check(); return false }
+        if offered == "legacy" { format = (link.generation, false); return false }
+        format = (link.generation, nil)
+        guard offered == "selectable" else { throw Self.unconfirmed }
+        try await link.write(service, settings, plan.selection)
+        let confirmed = try link.mapper.recordingFormat(await link.read(service, settings)).state
+        guard confirmed == "selected" || confirmed == "selectable" else { throw Self.unconfirmed }
+        format = (link.generation, confirmed == "selected")
+        return confirmed == "selected"
+    }
+
+    private func readActivity(_ link: VerifiedDeviceLink) async throws -> RecordingActivity? {
+        try await link.requirePaired()
+        let atomic = try await negotiateFormat(link)
+        let service = BotaBluetoothUUIDs.controlService, characteristic = BotaBluetoothUUIDs.recordingStatus
+        var before = try await link.read(service, characteristic)
+        var capability = Data()
+        if uncertainRecording != link.generation {
+            do { capability = try await link.read(service, ProtocolIdentifiers.CHAR_RECORDING_CAPABILITIES) }
+            catch CentralDriverError.characteristicNotFound(ProtocolIdentifiers.CHAR_RECORDING_CAPABILITIES) {
+                try await link.check()
+            }
+        }
+        if let result = try link.mapper.recordingActivity(before: before, capability: capability, capacity: link.capacity) {
+            return atomic ? result : nil
+        }
+        if atomic {
+            format = (link.generation, nil)
+            let data = try await link.read(BotaBluetoothUUIDs.provisioningService, BotaBluetoothUUIDs.deviceSettings)
+            guard try link.mapper.recordingFormat(data).state == "selectable" else { return nil }
+            format = (link.generation, false)
+            before = try await link.read(service, characteristic)
+        }
+        let status = try await link.read(service, BotaBluetoothUUIDs.deviceStatus)
+        let after = try await link.read(service, characteristic)
+        return try link.mapper.recordingActivity(before: before, capability: capability, capacity: link.capacity,
+                                                  status: status, after: after)
+    }
+
+    private func source(_ command: RecordingControlCommand, _ link: VerifiedDeviceLink,
+                        expected: String?, previous: RecordingActivity? = nil) async throws -> RecordingActivity {
+        guard let state = try await readActivity(link), state.recordingUUID == expected else { throw Self.unconfirmed }
+        switch command {
+        case .start: guard state.state == "idle" else { throw Self.unconfirmed }
+        case .stop: guard state.state != "idle", previous == nil || previous?.state == state.state else { throw Self.unconfirmed }
+        case .pause, .resume:
+            guard state.pauseSupported, let duration = state.mediaDurationMs,
+                  state.state == (command == .pause ? "recording" : "paused") else { throw Self.unconfirmed }
+            if let old = previous?.mediaDurationMs, duration < old || (command == .resume && duration != old) {
+                throw Self.unconfirmed
+            }
+        }
+        return state
+    }
+
+    private func authorizedControl(_ command: RecordingControlCommand, _ device: ConnectedDevice, expected: String?,
+                                   grant: @escaping DeviceGrantProvider) async throws -> RecordingControlResult {
+        try await performOperation(device, operation: .encode, recordingControl: command != .start) { runtime in
+            try await self.allowRecording(device)
+            let link = try await VerifiedDeviceLink(runtime: runtime, device: device, mapper: CoreModelMapper(), operation: .encode)
+            let initial = try await self.source(command, link, expected: expected)
+            let authorization = try await link.requestGrant(grant)
+            let confirmed = try await self.source(command, link, expected: expected, previous: initial)
+            let opcode = try link.mapper.createRecordingControlCommand(command)
+            let service = BotaBluetoothUUIDs.controlService, status = BotaBluetoothUUIDs.recordingStatus
+            try await link.write(service, BotaBluetoothUUIDs.deviceCommand, authorization)
+            if command == .stop { try await runtime.delay(50) }
+            let replies = try await link.subscribe(service, status)
+            let outcome: Result<RecordingControlResult, Error>
+            var submitted = false
+            do {
+                if command == .stop { try await runtime.delay(50) }
+                submitted = true
+                try await link.write(service, BotaBluetoothUUIDs.recordingControl, opcode)
+                outcome = .success(try await Self.receipt(replies, mapper: link.mapper, command: command))
+            } catch { outcome = .failure(error) }
+            // CoreBluetooth uses the same callback for reads and notifications on this characteristic.
+            do { try await Task.detached { try await link.unsubscribe(service, status) }.value }
+            catch {
+                await link.quarantine()
+                await self.blockRecording(link.generation)
+                throw Self.unconfirmed
+            }
+            do {
+                try await link.check()
+                let result = try outcome.get()
+                if result.success {
+                    // Receipts have no command ID. Require a fresh device snapshot before declaring success.
+                    guard let after = try await self.readActivity(link) else { throw Self.unconfirmed }
+                    switch command {
+                    case .start:
+                        guard after.state == "recording", after.recordingUUID != nil else { throw Self.unconfirmed }
+                    case .stop:
+                        guard after.state == "idle", after.recordingUUID == nil else { throw Self.unconfirmed }
+                    case .pause, .resume:
+                        guard after.state == (command == .pause ? "paused" : "recording"),
+                              after.pauseSupported, after.recordingUUID == expected,
+                              let duration = after.mediaDurationMs, let old = confirmed.mediaDurationMs, duration >= old
+                        else { throw Self.unconfirmed }
+                    }
+                }
+                return result
+            } catch {
+                if submitted { await self.blockRecording(link.generation) }
+                throw error
+            }
+        }
+    }
+
+    private func blockRecording(_ generation: UUID) { uncertainRecording = generation }
+
+    private static func receipt(_ replies: AsyncThrowingStream<Data, Error>, mapper: CoreModelMapper,
+                                command: RecordingControlCommand) async throws -> RecordingControlResult {
+        try await withThrowingTaskGroup(of: RecordingControlResult.self) { group in
+            group.addTask {
+                for try await frame in replies {
+                    if let result = try mapper.recordingReceipt(frame, command: command) { return result }
+                }
+                throw unconfirmed
+            }
+            group.addTask { try await Task.sleep(nanoseconds: operationTimeoutNanoseconds); throw unconfirmed }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw unconfirmed }
+            return result
+        }
+    }
 }

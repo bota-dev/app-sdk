@@ -26,6 +26,16 @@ class EncryptedUploadV2MaterialValidationTest {
     )
 
     @Test
+    fun localChannelFourRequiresItsSignedBitEightAndRejectsOtherRoutes() {
+        assertFalse(validateEncryptedUploadV2Material(material(), recording, null, auth.copy(channels = 8u), localWiFi = true))
+        for (channels in listOf(1u, 2u, 4u, 7u, 9u, 15u)) {
+            assertThrows(EncryptedUploadV2MaterialRegistryException::class.java) {
+                validateEncryptedUploadV2Material(material(), recording, null, auth.copy(channels = channels.toUByte()), localWiFi = true)
+            }
+        }
+    }
+
+    @Test
     fun onlySignedHigherOwnerWithFullIdentityMayReplaceCheckpoint() {
         assertTrue(validateEncryptedUploadV2Material(material(), recording, checkpoint(), auth))
         assertThrows(EncryptedUploadV2MaterialRegistryException::class.java) {

@@ -26,6 +26,43 @@ contract now pass JVM descriptor, source-consumer, precompiled-binary, API 26,
 and API 35 gates. Maven Central publication and supervised physical-device
 acceptance remain release gates.
 
+## Project country and secure Wi-Fi (unreleased source)
+
+Follow the [mobile setup guide](../../docs/secure-wifi.md) for the end-to-end sequence.
+[WiFiSetupExample.kt](sdk/src/test/kotlin/dev/bota/sdk/examples/WiFiSetupExample.kt)
+shows how to create a session for the [device-binding backend](https://github.com/bota-dev/examples/tree/main/end-to-end/device-binding).
+
+```kotlin
+val setup = client.wifi.setupSession(device, deviceId, bindingGeneration, post, isCurrent)
+setup.onReconnect() // For a new pairing, use setup.onBound(confirmationJson) instead.
+val networks = setup.scan().networks
+val result = setup.connect(ssid, password)
+val status = setup.status()
+```
+
+Use the verified connection and the signed-in user's binding. The `post` callback
+receives a relative path and JSON. Route it through your authenticated HTTPS
+client. Return the response JSON, including access or binding errors. Throw on
+transport failure. Disable retries, redirects, caching and payload logging.
+Make `isCurrent` a thread-safe check of the captured account and binding.
+Call `close()` on disconnect, logout or a binding change. Create a new session
+on each verified connection. A new session invalidates the previous one.
+
+Forward scoped heartbeat replies to `handleHeartbeat(responseJson)`. The SDK
+reports actual device results and retries an unacknowledged report on a later
+sync in the same session. Serialize calls and stop collecting `statusUpdates`
+before changing networks. Scanning attempts country delivery and lets firmware
+decide whether it can scan offline. Both `connect` and `connectSaved(ssid)`
+require successful signed delivery before requesting a fresh grant.
+`disconnect()` needs its own grant and leaves Bluetooth connected.
+`WiFiConfigResult.Success` acknowledges submission. Check `status()` to confirm
+association. Never store credentials or grants.
+
+Run `./gradlew :sdk:testDebugUnitTest --tests dev.bota.sdk.SecureWiFiManagerTest`
+from this directory. The [tests](sdk/src/test/kotlin/dev/bota/sdk/SecureWiFiManagerTest.kt)
+use the real Rust/JNI codec and simulated Bluetooth. These APIs are absent from
+the published beta.28 AAR. Physical device verification is pending.
+
 ## Toolchain
 
 - JDK 17
@@ -125,6 +162,17 @@ from the nonce read to the command.
 ```kotlin
 client.controls.requestStartRecording(device) { nonce -> backend.recordingGrant(nonce) }
 ```
+
+In the source preview, use `requestStartRecordingWhenIdle(device, grant)`
+for a start that verifies idle activity, the protected connection and the
+device's current state before and after fetching the grant. Use a fresh
+callback for each command and finish it within 15 seconds. Keep the operation
+on the same device and avoid SDK calls from inside the callback.
+Read `readRecordingActivity(device)` and use its `recordingUuid` for
+`requestPauseRecording`, `requestResumeRecording` and the UUID-specific
+`requestStopRecording`. Check `pauseSupported` before offering pause or resume.
+An unknown activity or lost command result calls for a fresh status check.
+Reconnect before retrying an uncertain command.
 
 ## Recording, OTA, and logs
 

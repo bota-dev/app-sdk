@@ -12,7 +12,10 @@ internal fun validateEncryptedUploadV2Material(
     checkpoint: EncryptedUploadV2Checkpoint?,
     auth: EncryptedUploadV2AuthorizationIdentity,
     capabilityFlags: UInt = 0u,
+    localWiFi: Boolean = false,
 ): Boolean {
+    // The signed channel number is one-based. Local Wi-Fi is channel 4, bit 3.
+    val channel = if (localWiFi) 0x08 else 0x01
     val policy = when (material.policy) {
         EncryptedUploadV2SecurityPolicy.LegacyAllowed -> 0.toUByte()
         EncryptedUploadV2SecurityPolicy.V2Preferred -> 1.toUByte()
@@ -22,7 +25,8 @@ internal fun validateEncryptedUploadV2Material(
     if (recording.markersRequired != (material.authorization.size == 864) || material.ownerRevision == 0u || material.ownerRevision > Int.MAX_VALUE.toUInt() ||
         auth.ownerRevision != material.ownerRevision || auth.profile != 3.toUByte() ||
         recording.storageFormat != 3.toUByte() || auth.storageFormat != recording.storageFormat ||
-        auth.policy != policy || auth.channels.toInt() and 1 == 0 || auth.flags and 0xffffffe0u != 0u || auth.flags and 1u == 0u ||
+        auth.policy != policy || auth.channels.toInt() and channel == 0 || (localWiFi && auth.channels.toInt() != channel) ||
+        auth.flags and 0xffffffe0u != 0u || auth.flags and 1u == 0u ||
         (auth.flags and 0x10u != 0u && (recording.markersRequired || capabilityFlags and 0x400u == 0u)) ||
         auth.uploadSessionId != material.uploadSessionId ||
         auth.recordingUuid.replace("-", "").lowercase() != recording.uuid.replace("-", "").lowercase() ||

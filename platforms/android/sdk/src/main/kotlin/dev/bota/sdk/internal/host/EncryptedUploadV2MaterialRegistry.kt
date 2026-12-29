@@ -26,6 +26,7 @@ internal class EncryptedUploadV2PreparedMaterial(
     authorizationSha256: ByteArray,
     val lease: EncryptedUploadV2MaterialLease,
     val manifestLength: Int,
+    val local: LocalWiFiRoute? = null,
 ) {
     val authorization: ByteArray = authorization.copyOf()
     val authorizationSha256: ByteArray = authorizationSha256.copyOf()
@@ -41,12 +42,13 @@ internal class EncryptedUploadV2MaterialRegistry(
         throw EncryptedUploadV2MaterialRegistryException("recipient profile validation unavailable")
     },
 ) {
-    private data class Entry(val registrationId: UUID, val material: EncryptedUploadV2Material, val manifestLength: Int)
+    private class Entry(val registrationId: UUID, val material: EncryptedUploadV2Material,
+        val manifestLength: Int, val local: LocalWiFiRoute?)
 
     private val mutex = Mutex()
     private val entries = mutableMapOf<String, Entry>()
 
-    suspend fun register(id: String, material: EncryptedUploadV2Material) {
+    suspend fun register(id: String, material: EncryptedUploadV2Material, local: LocalWiFiRoute? = null) {
         requireMaterialId(id)
         val length = when (material.authorization.size) {
             AuthorizationBytes -> ManifestBytes
@@ -55,7 +57,7 @@ internal class EncryptedUploadV2MaterialRegistry(
         }
         mutex.withLock {
             if (id in entries) throw EncryptedUploadV2MaterialRegistryException("material ID is already registered")
-            entries[id] = Entry(UUID.randomUUID(), material, length)
+            entries[id] = Entry(UUID.randomUUID(), material, length, local)
         }
     }
 
@@ -64,7 +66,7 @@ internal class EncryptedUploadV2MaterialRegistry(
         return EncryptedUploadV2PreparedMaterial(
             entry.material.authorization,
             sha256(entry.material.authorization.let { if (it.size == 864) it.copyOf(AuthorizationBytes) else it }),
-            EncryptedUploadV2MaterialLease(entry.registrationId), entry.manifestLength,
+            EncryptedUploadV2MaterialLease(entry.registrationId), entry.manifestLength, entry.local,
         )
     }
 
@@ -166,10 +168,14 @@ internal class EncryptedUploadV2MaterialRegistry(
         validateEvidence(evidence, entry)
         entry.material.finalize(evidence)
         requireCurrent(id, entry.registrationId)
-        val receipt = entry.material.completionReceipt(evidence)
+        val receipt = entry.material.completionReceipt(evidence).copyOf()
         requireCurrent(id, entry.registrationId)
-        if (receipt.size != if (entry.material.authorization.size == 864) 632 else ReceiptBytes) {
-            throw EncryptedUploadV2MaterialRegistryException("receipt must be exactly $ReceiptBytes bytes", 18u)
+        val expectedLength = if (entry.material.authorization.size == 864) 632 else ReceiptBytes
+        if (receipt.size != expectedLength) {
+            throw EncryptedUploadV2MaterialRegistryException("receipt must be exactly $expectedLength bytes", 18u)
+        }
+        if (entry.local?.marked == true) {
+            entry.local.link.codec.validateLocalReceipt(entry.material.authorization, receipt)
         }
         return EncryptedUploadV2AcceptedReceipt(receipt, sha256(receipt.copyOfRange(0, ReceiptBytes)))
     }

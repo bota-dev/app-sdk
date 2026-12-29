@@ -29,6 +29,11 @@ public enum UploadOwnershipEvent: Equatable, Sendable {
 
 public actor RecordingManager {
     private var runtime: DeviceRuntime?
+    // Retain the core's recent control-grant history across operations and reconnects.
+    private var localMapper: CoreModelMapper?
+    private weak var devices: DeviceManager?
+    private var offlineTask: Task<String, Error>?
+
     private var activeCancellationID: UUID?
     private var activeTask: Task<Void, Never>?
     private var activeCleanup: (@Sendable () async -> Void)?
@@ -37,9 +42,16 @@ public actor RecordingManager {
 
     public init() {}
 
-    func attach(_ runtime: DeviceRuntime) { self.runtime = runtime }
+    func attach(_ runtime: DeviceRuntime, devices: DeviceManager? = nil) {
+        self.runtime = runtime
+        self.devices = devices
+    }
 
     func detach() async {
+        if let task = offlineTask {
+            task.cancel()
+            _ = await task.result
+        }
         activeTask?.cancel()
         if let id = activeCancellationID {
             if let lifecycle = activeEncryptedUploadV2Lifecycle, let runtime {
@@ -209,6 +221,81 @@ public actor RecordingManager {
         operationID: UUID = UUID(),
         provider: @escaping EncryptedUploadV2ProfileProvider
     ) async throws {
+        try await syncV2(device, recording: recording, operationID: operationID, local: nil, provider: provider)
+    }
+
+    /// Retain the authenticated BLE control connection while iOS downloads the encrypted file.
+    /// Requires Hotspot Configuration entitlement and local network authorization.
+    public func syncLocalWiFiRecordingV2(
+        _ device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationID: UUID = UUID(),
+        bindingGeneration: Int64, controlGrant: @escaping LocalWiFiControlGrantProvider,
+        provider: @escaping EncryptedUploadV2ProfileProvider
+    ) async throws {
+        guard (1...9_007_199_254_740_991).contains(bindingGeneration) else {
+            throw LocalWiFiTransfer.unavailable
+        }
+        try await syncV2(device, recording: recording, operationID: operationID,
+                         local: (bindingGeneration, controlGrant), provider: provider)
+    }
+
+    /// Capture one managed ordinary recording over a negotiated HTTPS handover.
+    /// On "active" the SDK retires Bluetooth. "pending_upload" is local evidence only.
+    public func syncLocalWiFiHandoverV2(
+        _ device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationID: UUID,
+        bindingGeneration: Int64, handover: LocalWiFiHandover, provider: @escaping EncryptedUploadV2ProfileProvider
+    ) async throws -> String {
+        try await handoverOperation(operationID, handover) { delivery, runtime, host, devices in
+            try await host.run(device, recording, operationID, bindingGeneration, delivery, runtime, devices, provider,
+                               confirming: false)
+        }
+    }
+
+    /// Reconcile the indexed recording and upload verified ciphertext on a cloud-capable network, without BLE.
+    public func resumeLocalWiFiDelivery(handover: LocalWiFiHandover, wake: Bool) async throws -> String {
+        try await handoverOperation(UUID(), handover) { delivery, _, _, _ in try await delivery.resume(wake: wake) }
+    }
+
+    /// After publication, reconnect to the original device and supply the original owner and receipt provider.
+    public func confirmLocalWiFiDelivery(
+        _ device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationID: UUID,
+        bindingGeneration: Int64, handover: LocalWiFiHandover, provider: @escaping EncryptedUploadV2ProfileProvider
+    ) async throws -> String {
+        try await handoverOperation(operationID, handover) { delivery, runtime, host, devices in
+            try await host.run(device, recording, operationID, bindingGeneration, delivery, runtime, devices, provider,
+                               confirming: true)
+        }
+    }
+
+    private func handoverOperation(_ id: UUID, _ owner: LocalWiFiHandover,
+        operation: @escaping @Sendable (LocalWiFiDelivery, DeviceRuntime, LocalWiFiServices, DeviceManager?) async throws -> String
+    ) async throws -> String {
+        try owner.check()
+        let runtime = try configuredRuntime()
+        guard let host = runtime.localServices else { throw LocalWiFiTransfer.unavailable }
+        try await begin(id, operation: .transferRecording, runtime: runtime)
+        do {
+            let mapper = try localMapper ?? CoreModelMapper()
+            localMapper = mapper
+            let delivery = LocalWiFiDelivery(handover: owner, root: host.root, mapper: mapper)
+            let devices = devices
+            let task = Task {
+                try await delivery.exclusive { try await operation(delivery, runtime, host, devices) }
+            }
+            offlineTask = task
+            let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            offlineTask = nil
+            await finish(id, runtime: runtime)
+            return result
+        } catch {
+            offlineTask = nil
+            await finish(id, runtime: runtime)
+            throw facadePublicError(error)
+        }
+    }
+
+    private func syncV2(_ device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationID: UUID,
+                        local: (Int64, LocalWiFiControlGrantProvider)?,
+                        provider: @escaping EncryptedUploadV2ProfileProvider) async throws {
         let cancellationID = operationID
         let runtime = try configuredRuntime()
         let lifecycle = EncryptedUploadV2OperationLifecycle()
@@ -227,6 +314,16 @@ public actor RecordingManager {
                     recording.generation
                 )
                 try requireActive(cancellationID)
+                let localTransfer: LocalWiFiTransfer?
+                if let local {
+                    guard checkpoint == nil else { throw LocalWiFiTransfer.unavailable }
+                    let mapper = try localMapper ?? CoreModelMapper()
+                    localMapper = mapper
+                    localTransfer = try await LocalWiFiTransfer.prepare(device, runtime: runtime, mapper: mapper,
+                                                                       binding: local.0, grant: local.1,
+                                                                       marked: recording.markersRequired)
+                    try requireActive(cancellationID)
+                } else { localTransfer = nil }
                 let maximumFrameBytes = min(
                     try await runtime.encryptedUploadV2MaximumWriteLength(device.id),
                     512
@@ -257,7 +354,7 @@ public actor RecordingManager {
                         detail: "encrypted upload v2 negotiated bounds are unusable"
                     )
                 }
-                let material = try await provider(.init(
+                var request = EncryptedUploadV2ProviderContext(
                     recording: recording,
                     capability: capability,
                     checkpoint: checkpoint,
@@ -267,7 +364,11 @@ public actor RecordingManager {
                             device, operationID: cancellationID, generation: connectionGeneration, runtime: runtime
                         )
                     }
-                ))
+                )
+                request.localWiFiCapabilities = localTransfer?.capability
+                request.localWiFiMarkerCapability = localTransfer?.markerCapability
+                var material = try await provider(request)
+                material.localWiFi = localTransfer
                 await performEncryptedUploadV2Cleanup(lifecycle.accept(material), runtime: runtime)
                 try requireActive(cancellationID)
                 try Task.checkCancellation()
@@ -279,6 +380,12 @@ public actor RecordingManager {
                                        retryable: false, detail: "encrypted upload v2 requires an upload context provider")
                 }
                 try runtime.validateEncryptedUploadV2Selection(material, recording, capability, checkpoint)
+                if let localTransfer, recording.markersRequired {
+                    guard material.submitMarkers != nil else { throw LocalWiFiTransfer.unavailable }
+                    let digest = try localTransfer.link.mapper.localWiFi("marker_context",
+                        fields: [.bytes(id: 30, value: material.authorization)]).requiredBytes(257)
+                    material.localWiFi?.markerContext = digest
+                }
 
                 let transportSessionID: UInt64
                 let sinkID: String
@@ -327,7 +434,7 @@ public actor RecordingManager {
                     dataPayloadBytes: dataPayloadBytes,
                     ciphertextLength: recording.ciphertextLength,
                     ciphertextSHA256: recording.ciphertextSHA256
-                ), cancellationID: cancellationID)
+                ), localWiFi: localTransfer != nil, cancellationID: cancellationID)
                 try await runtime.registerEncryptedUploadV2Material(material.materialID, material)
                 await performEncryptedUploadV2Cleanup(
                     lifecycle.register(material.materialID),

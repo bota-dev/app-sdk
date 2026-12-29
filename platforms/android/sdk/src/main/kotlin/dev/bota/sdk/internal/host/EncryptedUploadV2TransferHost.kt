@@ -70,7 +70,7 @@ internal class EncryptedUploadV2TransferHost(
     private val rootDirectory: Path,
     private val services: EncryptedUploadV2TransferHostServices,
 ) : EncryptedUploadV2Host, AutoCloseable {
-    private data class Context(
+    internal data class Context(
         val serialNumber: String,
         val recordingUuid: String,
         val recordingGeneration: UInt,
@@ -116,6 +116,7 @@ internal class EncryptedUploadV2TransferHost(
     private var generation = 0L
     private var loadedCheckpoint: PersistedEncryptedUploadV2Checkpoint? = null
     private var activeContext: Context? = null
+    private var localRoute: LocalWiFiRoute? = null
     private var receiver: EncryptedUploadV2TransferReceiver? = null
     private var markersRequired = false
     private var preparedManifestLength = 580
@@ -326,9 +327,12 @@ internal class EncryptedUploadV2TransferHost(
         requireValue(activeContext == null && materialLease == null, "another encrypted upload v2 session is active", 8u)
         val materialId = requiredText(effect, 12)
         val prepared = services.materialRegistry.preparedMaterial(materialId)
+        prepared.local?.link?.requireSecurity()
         services.materialRegistry.refreshUploadContext(materialId, prepared.lease, services.refreshUploadContext)
+        prepared.local?.link?.requireSecurity()
         try {
-            services.sendSignedDocument(if (prepared.authorization.size == 864) 5u else 1u, nonzeroWriteId(), prepared.authorization, prepared.authorization.size.toUShort())
+            if (prepared.local != null) prepared.local.send(if (prepared.local.marked) 5u else 1u, prepared.authorization)
+            else services.sendSignedDocument(if (prepared.authorization.size == 864) 5u else 1u, nonzeroWriteId(), prepared.authorization, prepared.authorization.size.toUShort())
         } catch (error: EncryptedUploadV2HostException) {
             // The blob writer attaches uncertain cleanup to the device rejection.
             if (error.errorCode == 17u && error.protocolStatus == 0x0006.toUShort() && error.suppressed.isEmpty()) {
@@ -338,6 +342,7 @@ internal class EncryptedUploadV2TransferHost(
             throw error
         }
         markersRequired = prepared.authorization.size == 864
+        localRoute = prepared.local
         preparedManifestLength = prepared.manifestLength
         preparedMaterialId = materialId
         preparedAuthorizationSha256 = prepared.authorizationSha256
@@ -358,6 +363,37 @@ internal class EncryptedUploadV2TransferHost(
             preparedAuthorizationSha256?.let { MessageDigest.isEqual(it, context.authorizationSha256) } == true,
             "START authorization does not match prepared material",
         )
+        val route = localRoute
+        if (route != null) {
+            requireValue(markersRequired == route.marked && effect.packet.bytes(28) == null, "invalid local source or checkpoint")
+            val task = scope.async(start = CoroutineStart.LAZY) {
+                try {
+                    route.transfer(rootDirectory, context, preparedManifestLength)
+                } catch (failure: EncryptedUploadV2HostException) {
+                    if (failure.errorCode == 19u) synchronized(stateLock) { ownershipPoisoned = true }
+                    throw failure
+                }
+            }
+            val installed = synchronized(stateLock) {
+                (!cancellationStarted && localRoute === route).also {
+                    if (it) { activeContext = context; pumpJob = task }
+                }
+            }
+            if (!installed) {
+                task.cancel()
+                fail(16u, "local transfer cancelled")
+            }
+            val completed = try {
+                emit(CoreHostEventPayload(HostEventKind.EncryptedUploadV2TransferStarted))
+                task.await()
+            } finally { withContext(NonCancellable) { task.cancelAndJoin() } }
+            synchronized(stateLock) {
+                requireValue(activeContext === context && !cancellationStarted, "local transfer cancelled", 16u)
+                completedTransfer = completed
+            }
+            emit(transferCompleted(completed.evidence))
+            return@flow
+        }
         val persisted = effect.packet.bytes(28)?.let { core ->
             val loaded = loadedCheckpoint ?: fail(11u, "resume checkpoint is not loaded")
             requireValue(loaded.coreCheckpoint.contentEquals(core) && loaded.matches(context), "resume checkpoint is stale")
@@ -542,6 +578,7 @@ internal class EncryptedUploadV2TransferHost(
     }
 
     private fun stageArtifacts(effect: CoreEffect) = flow {
+        localRoute?.link?.check()
         val state = completionState(effect, requireSink = true)
         val shouldUpload = services.materialRegistry.shouldUploadCiphertext(state.context.materialId, state.lease, state.completed.evidence, state.completed.manifest)
         withContext(Dispatchers.IO) {
@@ -574,6 +611,7 @@ internal class EncryptedUploadV2TransferHost(
     }
 
     private fun awaitReceipt(effect: CoreEffect) = flow {
+        localRoute?.link?.check()
         val state = completionState(effect, requireSink = false)
         requireValue(stagedEvidence?.let { sameEvidence(it, state.completed.evidence) } == true, "artifacts are not staged")
         val receipt = services.materialRegistry.finalizeAndReceiveReceipt(
@@ -589,6 +627,8 @@ internal class EncryptedUploadV2TransferHost(
     }
 
     private fun confirmWithReceipt(effect: CoreEffect) = flow {
+        val route = localRoute
+        route?.link?.requireSecurity()
         val context = activeContext ?: fail(9u, "transfer is not complete")
         val completed = completedTransfer ?: fail(9u, "transfer is not complete")
         val lease = materialLease ?: fail(9u, "material lease is missing")
@@ -597,9 +637,11 @@ internal class EncryptedUploadV2TransferHost(
         requireValue(requiredText(effect, 12) == context.materialId, "CONFIRM material is stale")
         requireValue(MessageDigest.isEqual(requiredBytes(effect, 162), receipt.receiptSha256), "CONFIRM receipt is stale")
         services.materialRegistry.refreshUploadContext(context.materialId, lease, services.refreshUploadContext)
+        route?.link?.requireSecurity()
         services.checkpointStore.delete(context.uploadSessionId)
-        if (Files.deleteIfExists(completed.file)) syncDirectory(completed.file.parent)
-        services.sendSignedDocument(if (receipt.receipt.size == 632) 6u else 2u, nonzeroWriteId(), receipt.receipt, receipt.receipt.size.toUShort())
+        if (route == null && Files.deleteIfExists(completed.file)) syncDirectory(completed.file.parent)
+        if (route != null) route.send(if (route.marked) 6u else 2u, receipt.receipt)
+        else services.sendSignedDocument(if (receipt.receipt.size == 632) 6u else 2u, nonzeroWriteId(), receipt.receipt, receipt.receipt.size.toUShort())
         val frame = services.encodeConfirm(
             context.transportSessionId, context.uploadSessionId, context.recordingUuid,
             context.recordingGeneration, context.ownerRevision, receipt.receiptSha256,
@@ -615,12 +657,22 @@ internal class EncryptedUploadV2TransferHost(
         }
         requireValue(canConfirm, "transfer cancellation already started", 16u)
         try {
-            services.confirmTransfer(context.transportSessionId, frame) {
-                synchronized(stateLock) {
-                    confirmationAttempted = true
-                    confirmationCancellationId = effect.cancellationId
-                    confirmationSucceeded = true
+            suspend fun confirm() {
+                services.confirmTransfer(context.transportSessionId, frame) {
+                    synchronized(stateLock) {
+                        confirmationAttempted = true
+                        confirmationCancellationId = effect.cancellationId
+                        confirmationSucceeded = route?.marked != true
+                    }
                 }
+            }
+            if (route?.marked == true) {
+                route.confirmAndVerify(context, ::confirm)
+                synchronized(stateLock) { confirmationSucceeded = true }
+            } else confirm()
+            if (route != null) {
+                route.deleteCheckpoint(context)
+                if (Files.deleteIfExists(completed.file)) syncDirectory(completed.file.parent)
             }
             services.materialRegistry.terminate(context.materialId, lease, EncryptedUploadV2TerminalOutcome.Completed)
             emit(CoreHostEventPayload(HostEventKind.EncryptedUploadV2RecordingConfirmed))
@@ -640,7 +692,7 @@ internal class EncryptedUploadV2TransferHost(
                 confirmationCancellationId = effect.cancellationId
             }
             val didConfirm = synchronized(stateLock) { confirmationSucceeded } ||
-                transportFailure?.writeSucceeded == true
+                (route?.marked != true && transportFailure?.writeSucceeded == true)
             if (didConfirm) {
                 synchronized(stateLock) { confirmationSucceeded = true }
                 runCatching {
@@ -861,6 +913,7 @@ internal class EncryptedUploadV2TransferHost(
     }
 
     private fun clearStateLocked(preserveConfirmation: Boolean = false) {
+        localRoute = null
         activeContext = null
         receiver = null
         loadedCheckpoint = null

@@ -6,6 +6,10 @@ Read this before you change `platforms/android/sdk`, its JNI layer, or the
 
 ## GATT sessions
 
+The Wi-Fi manager captures the GATT generation and transport identity for each
+exchange and shares the signed-blob transport for country delivery. See
+[secure Wi-Fi setup](../secure-wifi.md).
+
 - Android characteristic writes, including `WRITE_TYPE_NO_RESPONSE`, must await
   the local completion callback before releasing the per-device GATT queue.
   Preserve immediate Android status codes and retire the exact session if an
@@ -147,6 +151,15 @@ Read this before you change `platforms/android/sdk`, its JNI layer, or the
 
 ## Provisioning and reset
 
+- A Wi-Fi setup session owns the latest authenticated saved-network snapshot
+  on its original BLE generation. Probe capabilities on that connection.
+  Only the exact personal SSID, snapshot and reference can authorize removal.
+  A list refresh or credential mutation invalidates the prior selection.
+  The app backend grants the action without receiving the SSID or password.
+- Prefer the nonce callback variant for deprovisioning. It verifies the
+  protected link and pairing, checks the nonce again after the callback and
+  expects one device result. The host reconciles cloud ownership separately.
+
 - Android provisioning and reset callbacks use random opaque material IDs and
   share one facade operation coordinator with connection and direct-write
   workflows. Registration failure, cancellation, detach, and destroy must
@@ -166,6 +179,46 @@ Read this before you change `platforms/android/sdk`, its JNI layer, or the
   reset result.
 
 ## Recordings, OTA, and logs
+
+- The callback overloads of `requestStartRecording` and `requestStopRecording`
+  keep their original nonce reservation and 15-second grant deadline. Discard
+  answers after cancellation, replacement or timeout.
+- The recording activity reader negotiates a stable snapshot, preserving
+  unknown state until it can be observed. `requestStartRecordingWhenIdle`
+  and UUID-specific pause, resume and stop share the grant deadline and
+  check the phase and target around one nonce-bound grant. They wait for
+  the matching command result and verify the new state. Lost results block
+  another activity command on that link.
+- For approved Bluetooth releases, validate the native HTTPS download's
+  length and SHA-256 before requesting and installing the dedicated OTA
+  grant. The original firmware reducer retains CRC and version verification.
+- Android 10+ uses the [local route](../parity/native-transfer-abi.md) with
+  an exclusive recording reservation and a local-only signed authorization.
+  The network lease carries pinned HTTPS traffic to the device. Rust validates
+  BLE control phases, manifest, ranges, durable prefix and completion evidence.
+  Keep private ciphertext and atomic checkpoints scoped by device, binding,
+  recording, upload session and owner revision. Resolve existing BLE checkpoints
+  before changing transports. Unsupported profiles fail before grant issuance.
+- In `syncLocalWiFiRecordingV2`, retain BLE through receipt and CONFIRM.
+  Close the reader and prove hotspot OFF before staging. Marked recordings
+  require marker capability, a kind 5 authorization pair, durable readback
+  of every marker document, native marker submission, a kind 6 receipt pair
+  and matching terminal STATUS_V2 before cleanup.
+- [Handover v1](../../protocol/local-wifi-handover-v1.md) supports one
+  unmarked managed BATCH with explicit opt-in and server support.
+  `syncLocalWiFiHandoverV2` registers the manifest before opening the hotspot.
+  Keep the paired keys in memory. Persist the offer, acceptance and pending
+  intent under a Keystore-protected scope. Dispatching TAKEOVER forbids BLE
+  CLOSE. A verified active snapshot permits GET and releases the original GATT
+  generation. Join the reader before STOP. Persist verified EOF before CLOSE.
+- `resumeLocalWiFiDelivery` authenticates the original owner independently
+  from BLE. Reconcile the original delivery before file access. Verify length
+  and hash before leasing a writer. Resume from the server offset, fence
+  epochs and read back publication. `confirmLocalWiFiDelivery` separately
+  verifies publication, saved EOF, fresh BLE QUERY/OFF, history when present,
+  the signed receipt on the device and matching terminal STATUS_V2. Expired
+  history alone establishes no past outcome. Keep ambiguous operations scoped
+  and recover the same capture without issuing another destructive command.
 
 - Android recording, upload-ownership, OTA, and log APIs are cold `Flow`s. Keep
   recording and firmware bytes in native files, return only paths and typed

@@ -33,7 +33,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
     typealias AbortTransfer = @Sendable (UInt64) async throws -> Void
     typealias ClaimConfirmationCancellation = @Sendable (UInt64) async -> Bool
 
-    fileprivate struct Context: Sendable {
+    struct Context: Sendable {
         let serialNumber: String
         let recordingUUID: String
         let recordingGeneration: UInt32
@@ -58,6 +58,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
         let context: Context
         let receiver: EncryptedUploadV2TransferReceiver
         let reader: EncryptedUploadV2NotificationReader
+        var local: LocalWiFiTransfer?
     }
 
     private struct Reconciliation: Sendable {
@@ -85,6 +86,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
     private var openingTransportSessionID: UInt64?
     private var openingTask: Task<EncryptedUploadV2TransferOpenResult, Error>?
     private var pumpTask: Task<Void, Never>?
+    private var localActive = false
     private var generation: UInt64 = 0
     private var markersRequired = false
     private var preparedManifestLength = 580
@@ -349,7 +351,11 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
             }
         }
         var terminalError: Error?
-        if let sessionID, retainedTransportSessionID != nil || openedDuringCancellation {
+        if localActive {
+            retainedTransportSessionID = nil
+            localActive = false
+        }
+        else if let sessionID, retainedTransportSessionID != nil || openedDuringCancellation {
             do {
                 try await abortTransfer(sessionID)
                 retainedTransportSessionID = nil
@@ -693,6 +699,33 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
         )
         generation &+= 1
         let startGeneration = generation
+        if let services, let lease = preparedMaterialLease,
+           let local = try await services.materialRegistry.localWiFi(id: context.materialID, lease: lease) {
+            guard markersRequired == (local.markerCapability != nil), coreCheckpoint == nil, generation == startGeneration else {
+                throw LocalWiFiTransfer.unavailable
+            }
+            retainedTransportSessionID = context.transportSessionID
+            localActive = true
+            let pair = AsyncThrowingStream<CoreHostEventPayload, Error>.makeStream()
+            startContinuation = pair.continuation
+            pumpTask = Task {
+                do {
+                    pair.continuation.yield(.init(kind: EncryptedUploadV2Abi.eventTransferStarted))
+                    let (value, reader) = try await local.receive(context: context, manifestLength: preparedManifestLength,
+                        services: services, lease: lease, root: rootDirectory, store: checkpointStore)
+                    try await receiver.acceptLocal(value)
+                    try validateGeneration(startGeneration)
+                    activeTransfer = ActiveTransfer(context: context, receiver: receiver, reader: reader, local: local)
+                    completedTransfer = value
+                    pair.continuation.yield(Self.transferCompleted(value.evidence))
+                    pair.continuation.finish()
+                } catch {
+                    retainedTransportSessionID = nil
+                    pair.continuation.finish(throwing: error)
+                }
+            }
+            return pair.stream
+        }
         openingTransportSessionID = context.transportSessionID
         do {
             try await receiver.prepare()
@@ -1057,10 +1090,9 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
             generation: operationGeneration, transportSessionID: context.transportSessionID,
             materialID: materialID, evidence: completedTransfer.evidence
         )
-        try prepareConfirmedTransferForRelease(
-            activeTransfer,
-            completed: completedTransfer
-        )
+        if activeTransfer.local == nil {
+            try prepareConfirmedTransferForRelease(activeTransfer, completed: completedTransfer)
+        }
         let writeID = services.nextWriteID()
         guard writeID != 0 else {
             throw Self.failure(code: 1, detail: "encrypted upload v2 signed-document write ID is zero")
@@ -1087,7 +1119,14 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
             throw Self.failure(code: 16, detail: "encrypted upload v2 cancellation preceded CONFIRM")
         }
         do {
-            try await services.confirmTransfer(context.transportSessionID, frame)
+            if let local = activeTransfer.local {
+                confirmationAttempted = true
+                confirmationCancellationID = effect.cancellationID
+                try await local.confirm(frame, context: context)
+                try prepareConfirmedTransferForRelease(activeTransfer, completed: completedTransfer)
+            } else {
+                try await services.confirmTransfer(context.transportSessionID, frame)
+            }
         } catch let failure as EncryptedUploadV2ConfirmationFailure {
             confirmationAttempted = true
             confirmationCancellationID = effect.cancellationID
@@ -1174,6 +1213,10 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
         completed: EncryptedUploadV2CompletedTransferValue
     ) throws {
         try retireSupersededCheckpoints(transfer.context)
+        if transfer.local != nil {
+            try checkpointStore.removeIfPresent(completed.fileURL.appendingPathExtension("markers"))
+            try checkpointStore.removeIfPresent(completed.fileURL.appendingPathExtension("checkpoint"))
+        }
         try checkpointStore.removeIfPresent(completed.fileURL)
         try checkpointStore.removeIfPresent(Self.checkpointURL(
             uploadSessionID: transfer.context.uploadSessionID,
@@ -1190,6 +1233,7 @@ actor EncryptedUploadV2TransferHost: EncryptedUploadV2Host {
         pendingMissingSequences = []
         persistedCoreCheckpoint = nil
         retainedTransportSessionID = nil
+        localActive = false
         preparedMaterialID = nil
         markersRequired = false
         preparedAuthorizationSHA256 = nil
@@ -1602,11 +1646,12 @@ actor EncryptedUploadV2NotificationReader {
     }
 
     private let stream: AsyncThrowingStream<Data, Error>
-    private let maximumBufferedBytes: Int
-    private let maximumBufferedEvents: Int
+    private var maximumBufferedBytes: Int
+    private var maximumBufferedEvents: Int
     private var buffered: [Event] = []
     private var bufferedBytes = 0
     private var waiter: CheckedContinuation<Event, Never>?
+    private var waitID: UInt64 = 0
     private var collectionTask: Task<Void, Never>?
     private(set) var sourceIsOpen = true
     private var paused = false
@@ -1641,7 +1686,7 @@ actor EncryptedUploadV2NotificationReader {
         }
     }
 
-    func next() async throws -> Data? {
+    func next(keepingSourceOnCancel: Bool = false) async throws -> Data? {
         try Task.checkCancellation()
         guard !paused else {
             throw EncryptedUploadV2NotificationReaderError.payloadWhilePaused
@@ -1653,10 +1698,12 @@ actor EncryptedUploadV2NotificationReader {
         } else if let terminal {
             event = terminal
         } else {
+            waitID &+= 1
+            let id = waitID
             event = await withTaskCancellationHandler {
                 await withCheckedContinuation { waiter = $0 }
             } onCancel: {
-                Task { await self.cancel() }
+                Task { await self.cancelWait(id, keepingSource: keepingSourceOnCancel) }
             }
         }
         try Task.checkCancellation()
@@ -1665,6 +1712,21 @@ actor EncryptedUploadV2NotificationReader {
         case .finished: return nil
         case let .failed(error): throw error
         }
+    }
+
+    // Local Wi-Fi still needs the control stream to authenticate OFF after Stop or timeout.
+    // A delayed cancellation must never resume the next waiter (the CLOSE exchange).
+    private func cancelWait(_ id: UInt64, keepingSource: Bool) {
+        guard id == waitID, let waiter else { return }
+        guard keepingSource else { cancel(); return }
+        self.waiter = nil
+        waiter.resume(returning: .failed(CancellationError()))
+    }
+
+    func allowMarkerBurst() throws {
+        try checkOpen()
+        maximumBufferedEvents = 1024
+        maximumBufferedBytes = 182 * maximumBufferedEvents
     }
 
     func checkOpen() throws {

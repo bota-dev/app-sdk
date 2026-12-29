@@ -44,6 +44,7 @@ struct EngineBridge {
     log_decoder: DeviceLogDecoder,
     diagnostics_decoder: DeviceDiagnosticsDecoder,
     catalog_decoder: EncryptedUploadV2CatalogDecoder,
+    wifi: protocol::wifi::Session,
     last_error: Option<DeviceSdkError>,
 }
 
@@ -410,8 +411,8 @@ pub unsafe extern "C" fn bota_device_sdk_v1_protocol_encode(
     // The documented live pointer contract is forwarded to protocol_call, which checks nulls and ABI.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
-        protocol_call(engine, packet, out_packet, |_bridge, packet| {
-            protocol::encode(packet)
+        protocol_call(engine, packet, out_packet, |bridge, packet| {
+            protocol::encode(packet, &mut bridge.wifi)
         })
     }
 }

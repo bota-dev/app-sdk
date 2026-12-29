@@ -1,3 +1,23 @@
+export 'src/models/device_operations.dart'
+    show
+        BotaCommandGrant,
+        BotaUploadTransport,
+        BotaLocalWifiDelivery,
+        BotaDeliveryStatus,
+        BotaHandoverState,
+        BotaRecordingActivity,
+        BotaRecordingControlResult,
+        BotaSavedWifiCapabilities,
+        BotaSavedWifiNetwork,
+        BotaSavedWifiList,
+        BotaEncryptedUploadV2Recording,
+        BotaDeviceDiagnosticFault,
+        BotaDeviceDiagnosticExecution,
+        BotaDeviceDiagnosticRuntime,
+        BotaDeviceDiagnosticBreadcrumb,
+        BotaDeviceDiagnosticReport,
+        BotaDeviceDiagnosticEvent,
+        BotaDeviceDiagnosticsBatch;
 export 'src/client.dart' show BotaConfiguration, BotaDeviceClient;
 export 'src/speech/recording_client.dart'
     show BotaRecordingSpeechClient, BotaRecordingSpeechSession;
@@ -96,6 +116,12 @@ export 'src/models/settings.dart'
         BotaPowerManagement;
 export 'src/models/wifi.dart'
     show
+        BotaCountryConfigurationDelivery,
+        BotaCountryConfigurationDocument,
+        BotaCountryConfigurationResult,
+        BotaWifiConfigGrant,
+        BotaWifiPost,
+        BotaWifiSetupSession,
         BotaWifiConfigResult,
         BotaWifiCredentials,
         BotaWifiNetwork,

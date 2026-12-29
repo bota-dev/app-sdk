@@ -302,7 +302,7 @@ enum BotaAppleMapper {
     return PigeonError(code: "bota_sdk_error", message: nil, details: error(value))
   }
 
-  private static func pairingState(_ value: PairingState) throws -> BotaPairingStateMessage {
+  static func pairingState(_ value: PairingState) throws -> BotaPairingStateMessage {
     switch value {
     case .unpaired: return .init(name: "unpaired")
     case .pairing: return .init(name: "pairing")

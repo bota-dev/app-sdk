@@ -51,6 +51,7 @@ struct EncryptedUploadV2MaterialProvider:
     let uploadContext: EncryptedUploadV2ContextProvider?
     let shouldUploadCiphertext: EncryptedUploadV2Material.CiphertextUploadDecision
     let reconcileStaging: EncryptedUploadV2Material.StagingReconciler?
+    var localWiFi: LocalWiFiTransfer?
     var validateConnection: @Sendable () async throws -> Void = {}
     var onResumeAuthorizationExpired: (@Sendable () async throws -> Void)?
     private let stagingRequestProvider: StagingRequestProvider
@@ -187,6 +188,10 @@ actor EncryptedUploadV2MaterialRegistry {
         providers[id] = Entry(registrationID: UUID(), provider: provider, manifestLength: length)
     }
 
+    func localWiFi(id: String, lease: EncryptedUploadV2MaterialLease) throws -> LocalWiFiTransfer? {
+        try requiredEntry(id, lease: lease).provider.localWiFi
+    }
+
     func preparedMaterial(id: String) throws -> EncryptedUploadV2PreparedMaterial {
         let entry = try requiredEntry(id)
         let provider = entry.provider
@@ -306,6 +311,7 @@ actor EncryptedUploadV2MaterialRegistry {
         guard receipt.count == (entry.provider.authorization.count == 864 ? 632 : Self.receiptByteCount) else {
             throw EncryptedUploadV2MaterialRegistryError.invalidReceipt
         }
+        try entry.provider.localWiFi?.validateReceipt(receipt, authorization: entry.provider.authorization)
         return EncryptedUploadV2AcceptedReceipt(
             receipt: receipt,
             receiptSHA256: Self.sha256(receipt.prefix(Self.receiptByteCount))
