@@ -1,4 +1,4 @@
-import type { JsHostContext, JsPersistencePort, JsValue, RawJsCoreFactory } from './contracts';
+import type { GattAddress, JsHostContext, JsPersistencePort, JsValue, RawJsCoreFactory } from './contracts';
 import { BotaJsHostError } from './executor';
 
 type Fields = { readonly [key: string]: JsValue };
@@ -88,9 +88,25 @@ export async function bleResumeWriteBytes(checkpoint: JsValue, capability: Field
   return mtu - 3;
 }
 
+export async function readPrefixFlags(endpoint: GattAddress, read: (endpoint: GattAddress) => Promise<unknown>,
+  context: JsHostContext): Promise<number | undefined> {
+  let value: unknown;
+  try { value = await read(endpoint); }
+  catch (error) {
+    const reason = error as Partial<GattAddress> & {code?:string};
+    if (reason?.code === 'characteristic_not_found' && reason.peripheralId === endpoint.peripheralId &&
+        reason.serviceUuid === endpoint.serviceUuid && reason.characteristicUuid === endpoint.characteristicUuid) return undefined;
+    throw error;
+  }
+  if (!(value instanceof Uint8Array) || value.length !== 2 || value[0] !== 1 || ![0,1,3].includes(value[1]!))
+    throw new BotaJsHostError('invalid_capability',context.operation);
+  return value[1]!;
+}
+
 export interface TransferOwner {
   transport: 'ble' | 'local_wifi';
   published: boolean;
+  recoveryOnly?: 'history' | 'confirmation';
   /** Negotiated by the managed provider for firmware that migrates a durable BLE prefix. */
   blePrefixResume?: boolean;
   wifiPrefixResume?: boolean;

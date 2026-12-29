@@ -621,12 +621,16 @@ commits. At exact EOF regenerate the successor-bound manifest and EOF with
 final sequence zero. Generate fresh completion evidence. A previous receipt
 or a completed HTTP request never permits deletion under the new owner.
 
-### Local Wi-Fi prefix proposal on BES (qualification only)
+### Local Wi-Fi prefix proposal on BES
 
-This optional behavior uses the existing frames on a paired integration
-build. It has no advertised capability bit. Keep it disabled until the
-specific firmware build has passed qualification. Lease support and ordinary
-BLE checkpoint migration do not establish support for this behavior.
+Read B07A000B-0009-1000-8000-00805F9B34FB on the current connection before
+resuming a partial transfer over BLE. Version 1 has exactly two bytes,
+01 followed by flags. Bit 0 permits BLE prefix verification. Bit 1 additionally
+permits proposals from verified local Wi-Fi bytes and requires bit 0. All other
+bits are reserved and must be zero. Advertise only qualified behavior. Missing
+0009 preserves the legacy qualification policy. A malformed value or transport
+error must not enable a proposal. Lease support and checkpoint migration alone
+do not establish support. Keep the original 16-byte capability unchanged.
 
 After admitting the signed BLE replacement for the same sealed recording,
 the device may receive a 0x22 with a verified, partial Wi-Fi ciphertext
@@ -641,15 +645,15 @@ The proposal carries SHA-256 over bytes [0, P) and the new BLE parameters.
   kind 5 bound to the successor's audio authorization. The host waits for
   SIGNED_BLOB_V2 RESULT with the same kind and write ID and result 0 before
   0x22. The device must use the matching admitted authorization for 0x22,
-  which carries no authorization digest. With no prior checkpoint, verify the bounds
-  and prefix and persist the accepted nonzero point before returning 0x45.
+  which carries no authorization digest. To accept a new nonzero point, verify
+  the bounds and prefix and persist that point before returning 0x45.
   Echo all fields including the revision.
 * Existing builds with a device checkpoint require an exact match or
   report the actual durable tuple in 0x46. For this proposal only, the App may retry once
-  after a 0x000F reply on the active transport. Require a different tuple
-  with a usable positive revision, offset D in (0, P] and a locally verified
-  digest. A device revision can exceed the proposal revision. Require 0x45
-  for the second request before changing the sink.
+  after a 0x000F reply on the active transport. To resume above zero, require
+  a different tuple with a usable positive revision, offset D in (0, P] and
+  a locally verified digest. A device revision can exceed the proposal revision.
+  Require 0x45 for the second RESUME before changing the sink.
 * Proposed BES forward resume needs no source-channel indicator. Require
   a valid signed BLE REPLACEMENT for the same binding and immutable
   recording, a higher owner revision and a new upload session matching
@@ -680,13 +684,17 @@ The proposal carries SHA-256 over bytes [0, P) and the new BLE parameters.
   revision and prefix digest. Repeated acknowledgements cannot advance it.
   Validate the active session on ABORT and CONFIRM as well as WINDOW_ACK.
   Reject stale work before committing a delayed prefix verification.
-* For this trial, reject START at zero when a nonempty D exists. Preserve D
-  and its owner. A 0x46 in response to START ends the current App attempt.
-  A phone missing its local prefix cannot use D. This blocks general rollout
-  until authorized full rereads can preserve the prior durable evidence.
-* Stop on zero, a conflicting or repeated rejection, a lost response or
-  invalid proof. Preserve recovery evidence. Never use destructive ABORT
-  to force acceptance. Ordinary BLE lost-ACK recovery remains unchanged.
+* If the device cannot adopt a valid prefix and has no durable checkpoint for
+  this capture, reply with 0x46, reason 0x000F, revision zero, offset zero and
+  SHA-256 of the empty byte string. Only this reply allows one whole-file START
+  under the signed replacement. Keep the old phone prefix until START is accepted.
+  For a usable nonempty D report the actual point. Never manufacture a zero reply.
+* If a phone cannot propose a prefix, firmware must support a full reread under
+  a verified replacement without destroying the previous durable evidence before
+  admission. A 0x46 in response to START ends this attempt. Test both 16 and 64
+  packet windows and loss of the START reply. A conflicting or repeated rejection,
+  a lost response or invalid proof stops the attempt. Never force a destructive
+  ABORT. Ordinary BLE lost-ACK recovery remains unchanged.
 
 The generated React Native host allows 90 seconds after a successful GATT
 write for each Wi-Fi prefix proposal and for ordinary BLE RESUME when
@@ -1840,6 +1848,22 @@ does not extend device access or permit firmware to remove the source.
 Only the matching persisted receipt and accepted CONFIRM authorize cleanup.
 Existing profile 2 peers still require BLE. See the
 [integration checklist](docs/parity/local-wifi.md#https-handover-integration-checklist).
+The paired [B1 profile](protocol/local-wifi-transfer-extensions.md#b1-paired-firmware-interface)
+adds independent 0008 discovery and one lease for 2–8 preaccepted recordings.
+For larger selections the [000B extension](protocol/local-wifi-transfer-extensions.md#ordered-pages-on-one-hotspot)
+installs all signed pages before LINK_OPEN. Keep the hotspot READY across pages
+and perform one final CLOSE for the entire ordered selection. Reject an
+incomplete list before opening. A proven expired sibling remains pending.
+Keep other verified EOFs and never skip through an uncertain FINISH.
+See the [radio controls](protocol/local-wifi-transfer-extensions.md#sta-controls-during-transfer-and-switching-links)
+for 0006 and ATT 0x81. A new STA route leaves the phone in charge.
+For [recovery before EOF](protocol/local-wifi-transfer-extensions.md#expired-marked-grant-before-eof)
+qualify OFF on Local Wi-Fi 000A, a fresh nonce and a signed replacement.
+Without a mutually verified prefix, transfer the full recording from zero.
+Only cloud publication proves upload success. Device cleanup still needs
+the signed receipts and terminal storage STATUS_V2 on storage 000A.
+Both single-recording modes release the hotspot after one recording.
+A marker bundle and its audio share the same hotspot.
 
 Unreleased allocation: `B07A000B-0000-1000-8000-00805F9B34FB`.
 Append capabilities `0001` (read, 16 bytes), control `0002` (write with response)
@@ -1898,7 +1922,7 @@ or unknown versions leave BLE available. Never send marked audio as ordinary.
    bytes). Pace the burst for up to 32 early frames. Once the host verifies
    the manifest it can buffer up to 1024 marker frames while writing to disk.
    The control indication `LOCAL_PREPARED` can reach the host after early storage frames.
-   There is no marker request opcode or marker HTTP resource.
+   The existing `0004` flow has no marker request opcode or marker HTTP resource.
 3. The host checks all offsets, hashes and document counts (seal plus 1–4096
    pages), flushes and reads back each document before `LINK_OPEN`. On failure
    stop and replay the entire metadata set on the next PREPARE. Only verified
@@ -1914,6 +1938,24 @@ or unknown versions leave BLE available. Never send marked audio as ordinary.
    the same transport ID, 100% progress and the exact durable audio length.
    A missing notification allows one status read on the same link. An absent
    or conflicting terminal leaves the local checkpoint and marker files intact.
+
+#### Marked handover with HTTPS data for paired builds
+
+The [Marker HTTPS trial](protocol/local-wifi-handover-v1.md#marker-https-trial)
+requires separate discovery, a marked grant and matched builds. In the paired
+implementation `0007 = 01` supplements `0004 = 01` and `0005 = 02`. The older
+`0005 = 01` keeps BLE control through OFF. The marked grant
+uses `BOTAWFM1`. An ordinary grant cannot read markers.
+Keep the legacy PREPARE unchanged. Trial PREPARE `0x32` returns a frozen
+`0xB2` descriptor alongside the audio manifest over trusted BLE. Suppress
+the `0x4A` burst only for that operation. After durable ACTIVE, the phone
+can switch Bluetooth off before fetching the marker index, original encrypted
+seal and pages, then audio over serial pinned HTTPS. The phone verifies
+complete marker documents independently of the audio prefix and BLE checkpoint.
+Both receipts and trusted BLE confirmation still gate device cleanup.
+Select this path automatically for compatible marked SoftAP transfers.
+No additional SDK, firmware, backend or App toggle is needed. The ordinary
+v1 opt-in is independent. Verify the grant for each attempt.
 
 See [source conformance](docs/parity/local-wifi.md) and the
 [complete field/security contract](../internal-docs/device/App-Local-WiFi-Protocol-Contract.md).

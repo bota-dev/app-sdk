@@ -11,7 +11,27 @@ const SUCCESSOR = '22112233-4455-6677-8899-aabbccddeeff';
 const hash = value => createHash('sha256').update(value).digest();
 const hex = value => hash(value).toString('hex');
 const authorization = Buffer.alloc(408, 7);
-const receipt = Buffer.alloc(336, 8);
+function signedAudio(issued = 1704067100n) {
+  const value = Buffer.alloc(336, 8);
+  value.write('BOTARCPT');
+  value.writeUInt16LE(2, 8);
+  value.writeUInt16LE(value.length, 10);
+  value.writeBigUInt64LE(issued, 32);
+  value.writeBigUInt64LE(issued + 30n * 86400n, 40);
+  return value;
+}
+function signedMarker(audio) {
+  const marker = Buffer.alloc(296, 4);
+  marker.write('BOTAMRK1');
+  marker.writeUInt16LE(1, 8);
+  marker.writeUInt16LE(0x1002, 10);
+  marker.writeUInt32LE(marker.length, 12);
+  audio.copy(marker, 68, 32, 48);
+  hash(audio).copy(marker, 124);
+  audio.copy(marker, 156, 208, 240);
+  return marker;
+}
+const receipt = signedAudio();
 const manifest = Buffer.alloc(580, 9);
 const ciphertext = Buffer.alloc(900, 10);
 const ciphertextHash = hex(ciphertext);
@@ -93,6 +113,35 @@ test('managed HTTP retries and receipt polling finish on the host clock without 
     assert.equal(f.journal.size, 1);
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
+
+for (const scenario of ['queued expiry', 'bad magic', 'expired BLE', 'not yet issued']) {
+  test('managed receipt clock and framing: ' + scenario, async () => {
+    let clock = 1704067200000;
+    const audio = signedAudio(scenario === 'not yet issued' ? 1704067201n :
+      scenario === 'expired BLE' ? 1704067200n - 30n * 86400n : 1704067100n);
+    if (scenario === 'bad magic') audio[0] ^= 0x80;
+    const f = fixture((url, req) => url.endsWith(SESSION) ? response(url, 200, session({
+      state: 'published', plaintext_length: 608, completion_receipt_base64: audio.toString('base64'),
+      completion_receipt_sha256: hex(audio),
+    })) : baseHandler(url, req), { now: () => clock });
+    try {
+      await f.backend.prepare(JSON.stringify(input()));
+      const material = f.materials.get('upload-1');
+      const pending = { code: 'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED' };
+      if (scenario === 'queued expiry') {
+        await material.finalize(evidence, f.context());
+        clock = Number(audio.readBigUInt64LE(40)) * 1000;
+        await assert.rejects(material.completionReceipt(evidence, f.context()), pending);
+      } else {
+        await assert.rejects(material.finalize(evidence, f.context()), scenario === 'expired BLE'
+          ? pending : { code: 'BOTA_UPLOAD_IDENTITY_CONFLICT' });
+      }
+      await assert.rejects(material.confirmed(f.context()), { code: 'BOTA_UPLOAD_STATE' });
+      assert.equal(f.calls.filter(call => call.url.endsWith('/delivery/receipts')).length, 0);
+      assert.equal(f.journal.size, 1);
+    } finally { await f.backend.dispose(); f.core.dispose(); }
+  });
+}
 
 test('a cancelled native wait may resolve but cannot dispatch another session poll', async () => {
   let polls = 0, waiting = false;
@@ -639,17 +688,25 @@ test('the exact generated workflow owner cancellation aborts submitted HTTP and 
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
 });
 
-for (const scenario of ['ble', 'local_wifi', 'ready', 'processing']) test('marked relay sends both signed documents and retries a missing batch after manifest acceptance: ' + scenario, async () => {
+for (const scenario of ['ble', 'local_wifi', 'ready', 'processing', 'renew', 'foreign renewal', 'unpaired renewal', 'mismatched renewal', 'wrong ttl renewal']) test('marked relay sends both signed documents and retries a missing batch after manifest acceptance: ' + scenario, async () => {
   const local = scenario !== 'ble';
-  const retry = ['ready', 'processing'].includes(scenario);
-  const contextDocument = Buffer.alloc(176, 2), markerAuthorization = Buffer.alloc(280, 3), markerReceipt = Buffer.alloc(296, 4);
+  const renewing = scenario.includes('renew');
+  const retry = renewing || ['ready', 'processing'].includes(scenario);
+  const prior = renewing ? signedAudio(1704067000n - 30n * 86400n) : receipt;
+  const newer = signedAudio();
+  if (scenario === 'foreign renewal') newer[80] ^= 1;
+  if (scenario === 'wrong ttl renewal') newer[40] ^= 1;
+  const markerReceipt = signedMarker(prior), renewedMarker = signedMarker(newer);
+  if (scenario === 'unpaired renewal') renewedMarker[124] ^= 1;
+  if (scenario === 'mismatched renewal') renewedMarker[76] ^= 1;
+  const contextDocument = Buffer.alloc(176, 2), markerAuthorization = Buffer.alloc(280, 3);
   const seal = Buffer.alloc(200, 1), page = Buffer.alloc(216, 2);
   const channel = local ? { channel: 'local_wifi', markers_required: true } : {};
   let admitted = false, submitted = false;
   const f = fixture((url, request) => {
     if (retry && url.endsWith(preparePath)) {
       admitted = true;
-      return response(url, 200, prepared({ ...channel, state: scenario }));
+      return response(url, 200, prepared({ ...channel, state: renewing ? 'ready' : scenario }));
     }
     if (url.endsWith('/sessions')) {
       assert.equal(JSON.parse(request.body).markers_required, local ? true : undefined);
@@ -664,8 +721,15 @@ for (const scenario of ['ble', 'local_wifi', 'ready', 'processing']) test('marke
       authorization_sha256: hex(markerAuthorization) });
     if (url.endsWith('/markers/batch')) { submitted = true; return response(url, 202, {}); }
     if (retry && !submitted) return response(url, 409, conflict);
+    if (url.endsWith('/delivery/receipts')) {
+      assert.deepEqual(JSON.parse(request.body), {owner_revision:2,original_sha256:hex(prior)});
+      const marker = renewedMarker;
+      return response(url,200,{owner_revision:2,session_id:SESSION,original_sha256:hex(prior),
+        completion_receipt_base64:newer.toString('base64'), completion_receipt_sha256:hex(newer),
+        marker_completion_receipt_base64:marker.toString('base64'), marker_completion_receipt_sha256:hex(marker)});
+    }
     if (url.endsWith(SESSION)) return response(url, 200, session({ ...channel, state: 'published', plaintext_length: 608,
-      completion_receipt_base64: receipt.toString('base64'), completion_receipt_sha256: hex(receipt),
+      completion_receipt_base64: prior.toString('base64'), completion_receipt_sha256: hex(prior),
       marker_completion_receipt_base64: markerReceipt.toString('base64'), marker_completion_receipt_sha256: hex(markerReceipt) }));
     return baseHandler(url, request);
   });
@@ -690,8 +754,14 @@ for (const scenario of ['ble', 'local_wifi', 'ready', 'processing']) test('marke
     await material.submitMarkers(documents, evidence, f.context());
     const body = JSON.parse(f.calls.find(call => call.url.endsWith('/markers/batch')).request.body);
     assert.equal(body.seal_base64, seal.toString('base64')); assert.deepEqual(body.pages_base64, [page.toString('base64')]);
+    if (renewing && scenario !== 'renew') {
+      await assert.rejects(material.finalize(evidence, f.context()), e=>e.code==='BOTA_UPLOAD_IDENTITY_CONFLICT');
+      return;
+    }
     await material.finalize(evidence, f.context());
-    assert.equal((await material.completionReceipt(evidence, f.context())).length, 632);
+    const pair = await material.completionReceipt(evidence, f.context());
+    assert.equal(pair.length, 632);
+    if (renewing) assert.deepEqual(Buffer.from(pair),Buffer.concat([newer,renewedMarker]));
     assert.ok(!JSON.stringify([...f.journal.values()]).includes(markerAuthorization.toString('base64')));
     await material.confirmed(f.context()); await f.backend.complete('upload-1');
   } finally { await f.backend.dispose(); f.core.dispose?.(); }
@@ -1306,6 +1376,7 @@ test('Dashboard keeps legacy grants unless both the app and server opt in', asyn
     const f = fixture((url, req) => {
       assert.ok(url.endsWith(preparePath));
       assert.equal(req.headers['X-Bota-Upload-Lease'], config.relayLease ? '1' : undefined);
+      assert.equal(req.headers['X-Bota-Wifi-Handover'], config.relayLease ? '2' : undefined);
       return response(url, 200, prepared(server ? { lease_supported: true } : {}));
     }, config);
     try {
@@ -1325,6 +1396,7 @@ test('Dashboard renewable relay uses the original owner, observes durable offset
   const expires = clock + 900000;
   const f = fixture((url, req) => {
     assert.equal(req.headers['X-Bota-Upload-Lease'], '1');
+    assert.equal(req.headers['X-Bota-Wifi-Handover'], url.endsWith(preparePath) ? '2' : undefined);
     if (url.endsWith(preparePath)) return response(url, 200, prepared({ lease_supported: true, expires_at: new Date(expires).toISOString() }));
     assert.ok(url.endsWith(SESSION + '/lease'));
     count++;
@@ -1347,7 +1419,7 @@ test('Dashboard renewable relay uses the original owner, observes durable offset
   } finally { await f.backend.dispose(); f.core.dispose(); }
 });
 
-test('Dashboard file range starts at the cloud offset and replays only the lost final acknowledgement', async () => {
+for (const restored of [false,true]) test('Dashboard file range starts at the cloud offset and replays only the lost final acknowledgement '+restored, async () => {
   const size = 2097169;
   const digest = hex(Buffer.alloc(size, 7));
   const capture = dashboardInput('range');
@@ -1357,10 +1429,15 @@ test('Dashboard file range starts at the cloud offset and replays only the lost 
   const f = fixture((url, req) => {
     if (url.endsWith(preparePath)) return response(url, 200, prepared({ lease_supported: true, ciphertext_length: size, ciphertext_sha256: digest }));
     if (url.endsWith('/manifest')) return response(url, 409, { error: { code: 'encrypted_upload_v2_staging_missing' } });
+    if (url.endsWith('/parts/restore')) {
+      assert.equal(restored,true);
+      assert.deepEqual(JSON.parse(req.body),{action:'restore'});
+      return response(url,200,{upload_id:SESSION,writer_epoch:1,current_offset:1048576,complete:false,restore_pending:false});
+    }
     assert.ok(url.endsWith(SESSION + '/parts'));
     assert.equal(req.headers['X-Bota-Owner-Revision'], '2');
     const ack = { upload_id: SESSION, writer_epoch: 1, complete: false };
-    if (req.method === 'GET') return response(url, 200, { ...ack, current_offset: 1048576 });
+    if (req.method === 'GET') return response(url, 200, { ...ack, current_offset: restored?0:1048576, restore_pending:restored });
     assert.equal(req.headers['Content-Type'], 'application/octet-stream');
     assert.equal(req.headers['X-Bota-Upload-Offset'], req.fileRange.offset);
     assert.equal(req.body, undefined);
@@ -1400,6 +1477,12 @@ for (const [option, lease, allowed] of [[true, true, true], [false, true, false]
       assert.equal(f.calls.filter(row => row.url.endsWith('/recover')).length, 1);
       const transfer = f.materials.get('wifi-only').transfer;
       assert.equal(transfer.wifiPrefixResume === true, allowed);
+      const negotiate=f.materials.get('wifi-only').negotiatePrefix;
+      if (lease) {
+        assert.equal(negotiate(3).wifiPrefixResume,true);
+        assert.equal(negotiate(1).wifiPrefixResume,undefined);
+        assert.equal(negotiate(0).blePrefixResume,undefined);
+      } else assert.equal(negotiate,undefined);
       assert.deepEqual(transfer.previousOwner, { sessionId: SESSION, ownerRevision: 2 });
       assert.equal(transfer.previousBleOwner, undefined);
     } finally { await f.backend.dispose(); f.core.dispose(); }
@@ -1465,6 +1548,7 @@ test('opted-in BLE owner recovery retains exact authorized predecessor through p
   let replaced = false;
   const f = fixture((url, req) => {
     assert.equal(req.headers['X-Bota-Upload-Lease'], '1');
+    assert.equal(req.headers['X-Bota-Wifi-Handover'], '2');
     if (url.endsWith(preparePath)) return response(url, 200, replaced ? child : prior);
     if (url.endsWith(SESSION + '/recover')) {
       assert.equal(JSON.parse(req.body).owner_revision, 2);
@@ -1487,6 +1571,157 @@ test('opted-in BLE owner recovery retains exact authorized predecessor through p
     }
     assert.equal(f.calls.filter(row => row.url.endsWith('/recover')).length, 1);
   } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+
+test('0009 is connection scoped and treats malformed or failed reads as errors',async t=>{
+  const {readPrefixFlags}=loadSource('transferCheckpoint.ts');
+  const core = createGeneratedJsCore();
+  t.after(() => core.dispose());
+  const metadata = core.codec('protocolMetadata', {});
+  const endpoint = { peripheralId: 'phone', serviceUuid: metadata.SERVICE_BOTA_LOCAL_WIFI,
+    characteristicUuid: metadata.CHAR_LOCAL_WIFI_PREFIX };
+  const read=effect=>readPrefixFlags(endpoint,effect,{operation:'TransferRecording'});
+  for(const flags of [0,1,3])assert.equal(await read(async address=>{
+    assert.match(address.characteristicUuid,/^B07A000B-0009-/);
+    return Uint8Array.of(1,flags);
+  }),flags);
+  const missing={code:'characteristic_not_found'};
+  assert.equal(await read(async a=>{throw {...a,...missing};}),undefined);
+  await assert.rejects(read(async a=>{throw {...a,...missing,peripheralId:'old'};}));
+  for(const value of [[1,2],[1,4],[1],[2,3]])await assert.rejects(read(async()=>Uint8Array.from(value)));
+});
+
+test('B1 cumulative hashes stay independent when a JS file port lacks inspectPrefix',async()=>{
+  const {JsEncryptedUploadV2Host}=loadSource('encryptedUploadV2.ts');
+  const core=createGeneratedJsCore(), hosts=[];
+  const ctx={operationId:'batch',operation:'TransferRecording',generation:'1',cancellationId:'c',
+    signal:new AbortController().signal,addCleanup(){}};
+  try {
+    for(const k of ['head','second']){
+      const sink={scope:'ns',kind:'file',id:k};
+      const host=new JsEncryptedUploadV2Host({core,ports:{files:{metadata:async()=>({durableUnits:'0'})},
+        persistence:{namespace:'ns'}},journalKey:k,sink,
+        request:{local_wifi:true,transport_session_id:k==='head'?'1':'2'},checkOwner(){}});
+      host.claim(ctx);
+      hosts.push(host);
+      await host.inspectFile(sink,'0',false,ctx,true);
+    }
+  } finally {for(const host of hosts)await host.close();core.dispose();}
+});
+
+test('offline replay keeps successful siblings and propagates a single failed action',async()=>{
+  const {createManagedEncryptedUploadV2Backend}=loadSource('../encryptedUploadV2Backend.ts');
+  const backend=createManagedEncryptedUploadV2Backend({onCredentialsRequested:()=>({remove(){}}),
+    async listOfflineDeliveries(){return ['one','two'].map(key=>JSON.stringify({key,
+      input:{recording:{uuid:key,generation:1},scope:{serialNumber:'S'}}}));},
+    async resumeOfflineDelivery(body){if(JSON.parse(body).recording.uuid==='one')throw Error('offline');return 'pending_confirmation';}
+  },{},{baseUrl:'https://example.test/dashboard/projects/p',scopeKey:'p',signal:new AbortController().signal});
+  const target={deviceId:'d',serialNumber:'S',bindingGeneration:1,wake:true};
+  try{
+    const rows=await backend.resumeLocalWifiDeliveries(target);
+    assert.deepEqual(rows.map(r=>r.captureKey),['two']);
+    await assert.rejects(backend.resumeLocalWifiDeliveries({...target,shouldResume:key=>key==='one'}),/offline/);
+  }finally{await backend.dispose();}
+});
+
+test('B1 managed sibling keeps the parent registration and owns a separate scoped journal',async()=>{
+  const rows=[];
+  const second={...input().recording,uuid:'02020202-1234-1234-1234-123456789abc'};
+  let batchRequest;
+  const f=fixture((url,request)=>{
+    if (url.endsWith(SESSION + '/delivery/batch-grant')) {
+      batchRequest = request;
+      return response(url,409,{});
+    }
+    assert.ok(url.endsWith(preparePath));
+    const tail=JSON.parse(request.body).recording_uuid===second.uuid;
+    return response(url,200,prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true,batch_max_items:2,
+      ...(tail?{recording_id:'rec_2',session_id:SUCCESSOR,owner_revision:3}:{})}));
+  },{relayLease:true,localWifiHandover:true,checkScope(){}});
+  f.options.fetch.supportsFileRange=true;
+  f.options.files.open=async()=>assert.fail();
+  try {
+    f.nonceState.value='07'.repeat(16);
+    await f.backend.prepareWithRecovery(requestFor('head','local_wifi'),undefined,undefined,{
+      batch:{recordings:[second],onState:async(i,s)=>rows.push([i,s]),onAccepted:async()=>{},onStored:async()=>{}}});
+    const head=f.materials.get('head');
+    const child=await head.batch.prepare(0);
+    assert.equal(child.material.recordingId,'rec_2');
+    assert.equal(child.decision.uploadSessionId,SUCCESSOR);
+    assert.equal(child.decision.ownerRevision,3);
+    assert.deepEqual(rows,[[0,'reconciling']]);
+    assert.equal(f.materials.get('head'),head);
+    await assert.rejects(head.batch.prepare(0));
+    const items = [SESSION, SUCCESSOR].map((sessionId, i) => ({
+      sessionId, id:String(i), path:String(i), recordingId:'rec_' + (i+1), revision:i+2,
+      deliveryId:String(i+1).repeat(32), authorizationSha256:'1'.repeat(64), manifestSha256:'2'.repeat(64),
+      envelopeSha256:'3'.repeat(64), descriptorSha256:null, marked:false, deadline:5000,
+    }));
+    const owner = {batchId:'f'.repeat(32),items,joinBy:3000,deadline:5000,checkOwner(){},now:()=>1};
+    await assert.rejects(f.backend.downloadAcceptedBatch(owner, f.context('head')));
+    assert.equal(batchRequest.method,'POST');
+    assert.equal(batchRequest.headers['X-Bota-Wifi-Handover'],'2');
+    assert.equal(JSON.parse(batchRequest.body).items.length,2);
+    await f.backend.cancel('head');
+    assert.equal(f.materials.size,0);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const marked of [false,true]) for (const off of [false,true]) test('BLE recovery of a preaccepted Wi-Fi reader requires scoped OFF '+off+' marked '+marked,async()=>{
+  const capture=(op,channel)=>{
+    const input=JSON.parse(requestFor(op,channel));
+    if (marked) input.recording.markersRequired=true;
+    return JSON.stringify(input);
+  };
+  const prior=prepared({channel:'local_wifi',lease_supported:true,...(marked?{markers_required:true,marked_offline_delivery_v1:true}:{offline_delivery_v1:true})});
+  const child=prepared({channel:'ble',session_id:SUCCESSOR,owner_revision:3,lease_supported:true},9);
+  const acceptance={identity:{session_id:SESSION,owner_revision:2,authorization_sha256:prior.authorization_sha256,
+    manifest_sha256:hex(manifest)},state:'accepted',delivery_id:'a'.repeat(32)};
+  let probes=0,requests=0;
+  const f=fixture((url,req)=>{
+    if(url.includes('/markers/authorization?')) {
+      const marker=Buffer.alloc(280,3);
+      return response(url,200,{profile:'recording-markers/1',context_base64:Buffer.alloc(176,2).toString('base64'),
+        authorization_base64:marker.toString('base64'),authorization_sha256:hex(marker)});
+    }
+    if(url.endsWith(preparePath)||url.endsWith(SESSION))return response(url,200,prior);
+    if(url.endsWith('/delivery'))return response(url,200,{...acceptance,committed_bytes:'0'});
+    if(url.endsWith('/recover')){
+      requests++;
+      assert.equal(req.headers['X-Bota-Off-Grant'],'08'.repeat(16));
+      assert.equal(req.headers['X-Bota-Partial-Delivery'],acceptance.delivery_id);
+      assert.equal(JSON.parse(req.body).channel,'ble');
+      return response(url,200,child);
+    }
+    assert.ok(url.endsWith(SUCCESSOR));
+    return response(url,200,child);
+  },{relayLease:true,localWifiHandover:true,checkScope(){},verifyWifiOff:async (op,grant)=>{
+    probes++;
+    assert.equal(op,'ble-resume');
+    assert.equal(Buffer.from(grant).toString('hex'),'08'.repeat(16));
+    if(!off)throw Object.assign(new Error(),{code:'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED'});
+  }});
+  f.options.fetch.supportsFileRange=true;
+  f.options.files.open=async()=>assert.fail();
+  try {
+    const input=capture('hotspot','local_wifi');
+    f.nonceState.value='07'.repeat(16);
+    await f.backend.prepare(input);
+    await f.backend.cancel('hotspot');
+    const {scope,recording}=JSON.parse(input);
+    const {journalKey}=f.core.codec('encryptedUploadV2LocalIdentity',{scope:scope.scopeKey,serialNumber:scope.serialNumber,recording});
+    const key='encrypted-upload-v2/'+journalKey+'/local-wifi/';
+    const meta={namespace:scope.scopeKey,scope:scope.scopeKey,sinkId:f.sink.id};
+    f.journal.set(key+'delivery',{...meta,delivery:{acceptance,...(marked?{eof:Array(127).fill(4),local_bytes:recording.ciphertextLength}:{})}});
+    f.journal.set(key+'handover',{...meta,phase:'active',grantId:Array(16).fill(8)});
+    f.nonceState.value='09'.repeat(16);
+    const resume=f.backend.prepare(capture('ble-resume','ble'));
+    if(!off)await assert.rejects(resume,{code:'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED'});
+    else assert.equal(JSON.parse(await resume).uploadSessionId,SUCCESSOR);
+    assert.equal(probes,1);
+    assert.equal(requests,off?1:0);
+  } finally {await f.backend.dispose();f.core.dispose();}
 });
 
 test('offline preaccept requires negotiated managed WiFi and resolves a lost POST via the same session', async () => {
@@ -1551,6 +1786,7 @@ test('negotiated preacceptance refuses a host that cannot reopen, verify and res
     f.nonceState.value = '07'.repeat(16);
     f.options.fetch.supportsFileRange = missing !== 'range';
     if (missing !== 'inspect') f.options.files.inspectPrefix = async () => assert.fail();
+    else delete f.options.files.read; // Neither native proof nor streaming readback.
     if (missing !== 'open') f.options.files.open = async () => assert.fail();
     try {
       await assert.rejects(f.backend.prepare(requestFor('wifi','local_wifi')), {code:'unsupported_capability'});
@@ -1566,5 +1802,112 @@ test('missing offline journal requests discovery without creating a session or a
     assert.equal(f.calls.length, 0);
     assert.equal(f.nonceState.reads, 0);
     assert.equal(f.journal.size, 0);
+  } finally {await f.backend.dispose();f.core.dispose();}
+});
+
+test('reconcile a complete local file with lost FINISH before rotating its owner',async()=>{
+  const prior=prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true});
+  const child=prepared({channel:'local_wifi',session_id:SUCCESSOR,owner_revision:3,lease_supported:true,offline_delivery_v1:true},9);
+  const acceptance={identity:{session_id:SESSION,owner_revision:2,authorization_sha256:prior.authorization_sha256,
+    manifest_sha256:hex(manifest)},state:'accepted',delivery_id:'a'.repeat(32)};
+  const f=fixture((url,request)=>{
+    if(url.endsWith(preparePath)||url.endsWith(SESSION))return response(url,200,prior);
+    if(url.endsWith('/recover'))return response(url,200,child);
+    assert.ok(url.endsWith(SUCCESSOR));
+    return response(url,200,child);
+  },{relayLease:true,localWifiHandover:true,checkScope(){}});
+  f.options.fetch.supportsFileRange=true;
+  f.options.files.open=async()=>assert.fail();
+  try {
+    const input=requestFor('wifi-start','local_wifi');
+    f.nonceState.value='07'.repeat(16);
+    await f.backend.prepare(input);
+    await f.backend.cancel('wifi-start');
+    const {scope,recording}=JSON.parse(input);
+    const {journalKey}=f.core.codec('encryptedUploadV2LocalIdentity',{scope:scope.scopeKey,serialNumber:scope.serialNumber,recording});
+    const key='encrypted-upload-v2/'+journalKey+'/local-wifi/';
+    const meta={namespace:scope.scopeKey,scope:scope.scopeKey,sinkId:f.sink.id};
+    f.journal.set(key+'delivery',{...meta,delivery:{acceptance,eof:null,local_bytes:recording.ciphertextLength,
+      config:{ciphertext_length:recording.ciphertextLength,prepare:{owner_revision:2,transport_session_id:'7'}}}});
+    f.journal.set(key+'handover',{...meta,phase:'active',grantId:Array(16).fill(8),sessionId:'7'});
+    f.nonceState.value='09'.repeat(16);
+    const current=JSON.parse(await f.backend.prepare(requestFor('wifi-again','local_wifi')));
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/recover')).length, 0);
+    assert.equal(f.materials.get('wifi-again').transfer.recoveryOnly, 'history');
+    assert.equal(current.ownerRevision,2);
+  } finally {await f.backend.dispose();f.core.dispose();}
+});
+
+test('confirmation-only admission checks the scoped publication without a create, rotation or change of route', async () => {
+  let terminal = false;
+  const f = fixture(url => response(url, 200, prepared({channel:'local_wifi', ...(terminal ? published : {})})));
+  try {
+    const check = id => f.backend.prepareWithRecovery(requestFor(id,'local_wifi'),undefined,undefined,
+      {confirmationOnly:true,allowCreate:false});
+    await assert.rejects(check('missing'));
+    assert.equal(f.calls.length,0);
+    f.nonceState.value='07'.repeat(16);
+    await f.backend.prepare(requestFor('original','local_wifi'));
+    await f.backend.cancel('original');
+    f.calls.length = 0;
+    await assert.rejects(check('not-yet'),{code:'BOTA_UPLOAD_PENDING'});
+    terminal = true;
+    const preparedOwner = JSON.parse(await check('published'));
+    assert.equal(preparedOwner.ownerRevision, 2);
+    assert.deepEqual(f.materials.get('published').transfer,
+      {transport:'local_wifi',published:true,recoveryOnly:'confirmation'});
+    assert.equal(f.calls.length,2);
+    assert.ok(f.calls.every(c=>c.url.endsWith(SESSION) && c.request.method==='GET'));
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});
+
+for (const capacity of [undefined,8,64]) test('000B respects device quota and signs each page under its own leader: '+capacity,async()=>{
+  const recordings=Array.from({length:8},(_,i)=>({...input().recording,uuid:'02020202-1234-1234-1234-'+String(i+1).padStart(12,'0')}));
+  const sessions=[SESSION,...recordings.map((_,i)=>'22112233-4455-6677-8899-'+String(i+1).padStart(12,'0'))];
+  const signed=[];
+  const f=fixture((url,request)=>{
+    if (url.endsWith('/delivery/batch-grant')) {
+      const body=JSON.parse(request.body), n=body.items.length;
+      const leader=body.items[0];
+      assert.equal(body.sequence,true);
+      assert.ok(url.endsWith('/'+leader.recording_id+'/encrypted-upload-v2/sessions/'+leader.session_id+'/delivery/batch-grant'));
+      assert.equal(request.headers['X-Bota-Wifi-Handover'],'2');
+      signed.push([leader.session_id,n]);
+      const wire=Buffer.alloc(261+n*192);
+      wire.write('BOTAWFB1');wire.set([0,16,0,1,0,3,0,n],8);
+      return response(url,200,{...body,format:'bota-local-wifi-batch-v1',join_by:1704067260,expires_at:1704067300,
+        envelope_base64:wire.toString('base64')});
+    }
+    assert.ok(url.endsWith(preparePath));
+    const index=recordings.findIndex(r=>r.uuid===JSON.parse(request.body).recording_uuid)+1;
+    return response(url,200,prepared({channel:'local_wifi',lease_supported:true,offline_delivery_v1:true,
+      batch_max_items:8,batch_sequence_max_items:capacity,recording_id:'rec_'+(index+1),session_id:sessions[index],
+      owner_revision:index+2}));
+  },{relayLease:true,localWifiHandover:true,checkScope(){}});
+  f.options.fetch.supportsFileRange=true;
+  f.options.files.open=async()=>assert.fail();
+  try {
+    f.nonceState.value='07'.repeat(16);
+    const prepare=()=>f.backend.prepareWithRecovery(requestFor('head','local_wifi'),undefined,undefined,{
+      batch:{recordings,onState:async()=>{},onAccepted:async()=>{},onStored:async()=>{}}});
+    if (capacity!==64) {
+      await assert.rejects(prepare(),{code:'unsupported_capability'});
+      assert.equal(f.materials.size,0);
+      return;
+    }
+    await prepare();
+    const batch=f.materials.get('head').batch;
+    assert.equal(batch.count,8);
+    for (let i=0;i<batch.count;i++) await batch.prepare(i);
+    const items=sessions.map((sessionId,i)=>({sessionId,id:String(i),path:'/recordings/'+i+'/2',recordingId:'rec_'+(i+1),
+      revision:i+2,deliveryId:String(i+1).repeat(32),authorizationSha256:'1'.repeat(64),manifestSha256:'2'.repeat(64),
+      envelopeSha256:'3'.repeat(64),descriptorSha256:null,marked:false,deadline:5000,etag:'"'+('3'.repeat(64))+'"'}));
+    const pages=[7,2].map((count,i)=>({batchId:'f'.repeat(24)+'0009000'+i,count}));
+    const owner={core:f.core,batchId:pages[0].batchId,pages,items,joinBy:3000,deadline:5000,checkOwner(){},now:()=>1,
+      async persist(){},async install(){},async join(){throw new Error('ready to join');}};
+    await assert.rejects(f.backend.downloadAcceptedBatch(owner,f.context('head')),/ready to join/);
+    assert.deepEqual(signed,[[sessions[0],7],[sessions[7],2]]);
+    await f.backend.cancel('head');
+    assert.equal(f.materials.size,0);
   } finally {await f.backend.dispose();f.core.dispose();}
 });

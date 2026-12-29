@@ -192,6 +192,38 @@ pub fn encode_connection_settings(
     Ok(bytes)
 }
 
+/// Transfer-time writes may only change STA. Preserve the exact device image,
+/// including its implicit heartbeat and connection-local recording selector.
+/// None means that a full settings write would change unrelated state.
+pub fn plan_transfer_toggle(
+    before: &[u8],
+    requested: &DeviceConnectionSettings,
+    model: crate::model::DeviceModel,
+) -> Result<Option<Vec<u8>>, DeviceSdkError> {
+    use protocol::{
+        DEVICE_SETTINGS_ENABLED_MASK_OFFSET as ENABLED,
+        DEVICE_SETTINGS_HEARTBEAT_MASK_OFFSET as HEARTBEAT,
+        DEVICE_SETTINGS_RECORDING_FORMAT_FLAGS_OFFSET as SELECTOR,
+    };
+    let mut encoded = encode_connection_settings(requested, model)?;
+    if before.len() != encoded.len() || before[protocol::DEVICE_SETTINGS_VERSION_OFFSET] != 2 {
+        return Ok(None);
+    }
+    if before[HEARTBEAT] == 0 {
+        let effective =
+            encode_connection_settings(&parse_connection_settings(before)?.settings, model)?;
+        if encoded[HEARTBEAT] != effective[HEARTBEAT] {
+            return Ok(None);
+        }
+        encoded[HEARTBEAT] = before[HEARTBEAT];
+    }
+    encoded[SELECTOR] = before[SELECTOR];
+    let mut desired = before.to_vec();
+    let wifi = protocol::HEARTBEAT_WIFI;
+    desired[ENABLED] = (before[ENABLED] & !wifi) | (encoded[ENABLED] & wifi);
+    Ok((encoded == desired).then_some(desired))
+}
+
 fn encode_timeout(timeout: IdleTimeout) -> Result<u8, DeviceSdkError> {
     match timeout {
         IdleTimeout::Immediate => Ok(0),
@@ -203,5 +235,58 @@ fn encode_timeout(timeout: IdleTimeout) -> Result<u8, DeviceSdkError> {
             false,
         )
         .with_detail("idle timeout must not exceed 2540 seconds")),
+    }
+}
+
+#[cfg(test)]
+mod transfer_toggle_tests {
+    use super::*;
+    use crate::model::DeviceModel;
+
+    #[test]
+    fn sta_only_preserves_implicit_heartbeat_selector_and_noop_for_bound_models() {
+        for model in [DeviceModel::Pin, DeviceModel::Pin4g, DeviceModel::Note] {
+            let mut frame = encode_connection_settings(&default_settings(), model).unwrap();
+            frame[11] = 0x83;
+            for heartbeat in [0, frame[9] | 0x40] {
+                frame[9] = heartbeat;
+                let mut request = parse_connection_settings(&frame).unwrap().settings;
+                for enabled in [true, false, true] {
+                    request.enabled.wifi = enabled;
+                    let mut expected = frame.clone();
+                    expected[1] = (frame[1] & !1) | u8::from(enabled);
+                    assert_eq!(
+                        plan_transfer_toggle(&frame, &request, model).unwrap(),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stale_and_unsupported_frames_cannot_be_rewritten() {
+        let model = DeviceModel::Pin;
+        let request = default_settings();
+        let frame = encode_connection_settings(&request, model).unwrap();
+        let rejected =
+            |bytes: &[u8]| assert_eq!(plan_transfer_toggle(bytes, &request, model).unwrap(), None);
+        for n in 0..frame.len() {
+            rejected(&frame[..n]);
+        }
+        rejected(&[frame.as_slice(), &[0]].concat());
+        for i in 0..11 {
+            let mut stale = frame.clone();
+            stale[i] ^= if i == 1 { 2 } else { 1 };
+            rejected(&stale);
+        }
+        let mut legacy = frame.clone();
+        legacy[0] = 1;
+        rejected(&legacy);
+        legacy[0] = 2;
+        legacy[9] = 0;
+        let mut change = request;
+        change.heartbeat.wifi = false;
+        assert_eq!(plan_transfer_toggle(&legacy, &change, model).unwrap(), None);
     }
 }

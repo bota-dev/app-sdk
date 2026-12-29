@@ -4,7 +4,7 @@ import type {
 } from './contracts';
 import { verifiedPrefix } from './contracts';
 import { BotaJsHostError } from './executor';
-import { JsLocalWifiTransfer } from './localWifi';
+import { JsLocalWifiTransfer, type BatchChain } from './localWifi';
 import type { LocalWifiRegistration } from './localWifiDelivery';
 import { bleSource, canonical, proposeWifiPrefix, retireCheckpoint, handoffProof, type SavedTransfer, type TransferOwner } from './transferCheckpoint';
 
@@ -16,7 +16,17 @@ const BLE_PREFIX_OPENING_MS = 90_000;
 const bleClock = (globalThis as { performance?: { now(): number } }).performance;
 const bleNow = () => bleClock?.now?.() ?? Date.now();
 
+type Sibling = {
+  recording: import('../client').BotaEncryptedUploadV2Recording;
+  decision: JsValue;
+  material: JsEncryptedUploadV2Material;
+  progress(completed:string,total:string): void;
+  accepted(): Promise<void>;
+  stored(): Promise<void>;
+};
+
 export interface JsEncryptedUploadV2Options {
+  planSibling?(entry: Sibling, context: JsHostContext): Promise<Pick<JsEncryptedUploadV2Options,'journalKey'|'request'|'sink'|'savedTransfer'>>;
   withTransferGrant?<T>(work: () => Promise<T>): Promise<T>;
   readonly core: Pick<RawJsCoreFactory, 'codec' | 'tryReceiveData' | 'receiveWindow' | 'validateWindow'>;
   readonly ports: Pick<BotaJsHostPorts, 'persistence' | 'files'> & Partial<Pick<BotaJsHostPorts, 'ble' | 'randomBytes' | 'localWifi' | 'lifecycle' | 'onBleWindowTimings'>>;
@@ -51,7 +61,10 @@ export interface JsEncryptedUploadV2MarkerDocument {
 
 /** App-scoped HTTP/material registrations. These callbacks do not verify signatures or decrypt. */
 export interface JsEncryptedUploadV2Material {
+  recordingId?: string;
+  batch?: { count: number; firstMarked?: number; prepare(index: number): Promise<Sibling>; download: BatchChain['download'] };
   readonly transfer?: TransferOwner;
+  readonly negotiatePrefix?: (flags: number) => TransferOwner | undefined;
   /** A durable prefix, after a successful clean ACK write on BLE. */
   onDurableProgress?(bytes: string, context: JsHostContext): Promise<void>;
   authorization(context: JsHostContext): Promise<Uint8Array>;
@@ -1021,7 +1034,7 @@ export class JsEncryptedUploadV2Host {
     return this.options.withTransferGrant ? this.options.withTransferGrant(work) : work();
   }
 
-  private async prepareSession(context: JsEffectContext): Promise<JsValue> {
+  private async prepareSession(context: JsEffectContext, chain?: BatchChain, entry?: Sibling): Promise<JsValue> {
     this.protectedPorts(context);
     if (object(this.request).local_wifi === true) {
       if (!this.options.material!.localWifiControlGrant) throw new BotaJsHostError('unsupported_capability', context.operation);
@@ -1035,7 +1048,8 @@ export class JsEncryptedUploadV2Host {
         gatt: this.options.gatt!, checkOwner: this.options.checkOwner,
         inspect: (prefix, flush, owner, final = false) => this.inspectFile(this.options.sink, prefix, flush, owner, true, final),
         appendMarker: (fields, owner) => this.appendMarkerDocument(fields, owner),
-        delivery: this.options.material!.localWifiDelivery,
+        delivery: this.options.material!.localWifiDelivery, recordingId: this.options.material!.recordingId,
+        chain, accepted: entry?.accepted, stored: entry?.stored,
         isLinkRetired: this.options.isLinkRetired, onHandoverDispatch: this.options.onHandoverDispatch,
         controlGrant: (sessionId, owner) => this.options.material!.localWifiControlGrant!(sessionId, owner),
         recovery: this.options.material!.localWifiRecovery
@@ -1066,9 +1080,35 @@ export class JsEncryptedUploadV2Host {
       this.authorization?.fill(0);
       this.authorization = Uint8Array.from(authorization);
       const material = this.options.material!;
-      if (!await this.localWifi?.restorePublished(context, this.authorizationSha256)) {
+      const restored = await this.localWifi?.restorePublished(context, this.authorizationSha256);
+      if (!restored && material.transfer?.recoveryOnly === 'confirmation') {
+        throw new BotaJsHostError('BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED', context.operation);
+      }
+      if (!restored && material.transfer?.recoveryOnly !== 'history') {
         await this.contextExchange().sendSignedBlob(number(admitted.blobKind), authorization, context,
           material.retainedAuthorizationExpired ? () => material.retainedAuthorizationExpired!(context) : undefined);
+      }
+      const batch = material.batch, plan = this.options.planSibling;
+      if (batch && plan && this.localWifi && !chain) {
+        await this.localWifi.discoverBatch(context, {
+          members: [], count: batch.count + 1, firstMarked: batch.firstMarked, download: batch.download,
+          next: async (index, group, signal) => {
+            const owner = { ...context, signal };
+            this.requireOwner(owner);
+            const entry = await batch.prepare(index);
+            const config = await plan(entry, owner);
+            const child = new JsEncryptedUploadV2Host({ ...this.options, ...config, material:entry.material,
+              onTransferProgress: entry.progress, savedTransfer:config.savedTransfer, priorCheckpoint:null,
+              expectedMarkersRequired:!!entry.recording.markersRequired });
+            try {
+              child.claim(owner);
+              child.startContext = owner;
+              await child.withGrant(() => child.prepareSession(owner, group, entry));
+              const result = await child.localWifi!.run(owner,child.authorizationSha256!,child.extendedManifestLength);
+              result?.manifest.fill(0);
+            } finally { await child.close(); }
+          },
+        });
       }
       return event('SessionPrepared', { authorization_sha256: this.authorizationSha256 });
     } finally { authorization.fill(0); }
@@ -1110,6 +1150,7 @@ export class JsEncryptedUploadV2Host {
       await context.emit(event('TransferStarted'));
       this.pumpPromise = this.localWifi.run(context, this.authorizationSha256!, this.extendedManifestLength).then(async result => {
         this.requireOwner(context);
+        if (!result) throw new BotaJsHostError('local_wifi_interrupted', context.operation);
         this.manifest = result.manifest; this.evidence = result.evidence;
         await context.emit(event('TransferCompleted', result.evidence));
       }).catch(async error => {
@@ -1197,7 +1238,7 @@ export class JsEncryptedUploadV2Host {
     try {
       this.requireOwner(context);
       if (this.queueFailed) throw this.queueFailure;
-      if (this.wifiProposal) {
+      if (this.wifiProposal && !this.restartAfterOpen) {
         if (!checkpoint) throw new BotaJsHostError('checkpoint_integrity_missing', context.operation);
         await this.saveWifiProposal(checkpoint, false, context);
       }
@@ -1223,10 +1264,15 @@ export class JsEncryptedUploadV2Host {
         }
         const core = this.coreCheckpoint(native);
         this.reconciledCheckpoint = { native, core };
-        if (this.wifiProposal) this.loadedReceiverCheckpoint = native;
+        if (this.wifiProposal) {
+          // Rust accepted a scoped mismatch and the sink proved the exact prefix.
+          // Keep the Wi-Fi journal until the peer accepts the whole-file START.
+          if (decimal(native.next_ciphertext_offset) === '0') this.restartAfterOpen = true;
+          else this.loadedReceiverCheckpoint = native;
+        }
         return event('ResumeReconciled', { checkpoint: core });
       }
-      if (this.wifiProposal) {
+      if (this.wifiProposal && !this.restartAfterOpen) {
         await this.saveWifiProposal(checkpoint, true, context);
         this.reconciledCheckpoint = null;
         await startReceiver();
@@ -1242,12 +1288,14 @@ export class JsEncryptedUploadV2Host {
         this.options.onTransferProgress?.(decimal(object(checkpoint).next_ciphertext_offset), decimal(request.ciphertext_length));
       } else if (this.restartAfterOpen) {
         const store = this.options.ports.persistence;
-        const prior = this.options.savedTransfer!;
+        const prior = this.wifiProposal ?? this.options.savedTransfer!;
         const key = prior.transport === 'ble' ? this.key : this.key + '/local-wifi';
         const actual = await this.step(context, () => store.load(key, context));
         if (canonical(actual) !== canonical(prior.journal)) throw new BotaJsHostError('checkpoint_scope_mismatch', context.operation);
         if (prior.priorBle) await this.step(context, () => retireCheckpoint(store, this.key, context, prior.priorBle!.journal));
         await this.step(context, () => retireCheckpoint(store, key, context));
+        this.wifiProposal = undefined;
+        this.reconciledCheckpoint = null;
         // The receiver verifies the empty prefix and truncates excess bytes
         // before accepting the first new window.
         await startReceiver();
@@ -1659,7 +1707,8 @@ export class JsEncryptedUploadV2Host {
     if (final && metadata.durableUnits !== prefix) throw new BotaJsHostError('integrity_failed', context.operation);
     if (BigInt(decimal(metadata.durableUnits)) < length) throw new BotaJsHostError('integrity_failed', context.operation);
     if (cumulative && length < this.hashedBytes) this.resetHasher();
-    const id = cumulative ? this.hasherId ?? `${context.operationId}:ciphertext` : `${context.operationId}:marker`;
+    const scope = object(this.request).local_wifi ? `${context.operationId}:${object(this.request).transport_session_id}` : context.operationId;
+    const id = cumulative ? this.hasherId ?? `${scope}:ciphertext` : `${scope}:marker`;
     let offset = cumulative ? this.hashedBytes : 0n;
     const fresh = !cumulative || !this.hasherId;
     if (fresh) this.codec('hasherNew', { decoderId: id });

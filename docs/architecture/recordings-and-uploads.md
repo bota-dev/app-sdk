@@ -1,5 +1,10 @@
 # Recordings and uploads
 
+A local file, FINISH or a submitted upload stays pending until the cloud confirms publication
+for that recording. Preserve the device source until signed confirmation completes. If a link
+change cannot reuse a checkpoint, retry the whole file from zero after resolving the previous
+owner and verifying fresh authorization. No offline retention period is guaranteed.
+
 Read this before you change recording control, recording state, legacy transfer,
 upload recovery, markers, streaming status, local WiFi transfer, or recording
 edits. The v2 profile is in [Encrypted Upload v2](encrypted-upload-v2.md).
@@ -84,11 +89,12 @@ is partial. See the [public recovery contract](../parity/upload-recovery.md).
 ## Local WiFi transfer
 
 Local WiFi is an optional carrier inside the existing encrypted-v2 workflow.
-Rust owns control crypto, receive/checkpoint transitions and verified successor
-recovery. The JS host sequences durable writes and cloud receipt reconciliation;
-standalone Apple/Android ports own hotspot and pinned TLS IO. Cancellation joins
-cleanup before releasing the owner, and each recording closes its AP before
-cloud publication. See [the adapter design](../parity/local-wifi.md).
+Rust owns capability decoding, control crypto, receive/checkpoint transitions and
+verified successor recovery. The JS host sequences durable writes and reconciles
+cloud receipts. Standalone Apple and Android ports own hotspot and pinned TLS IO.
+Cancellation waits for cleanup before releasing the owner. Only a negotiated batch
+can share one AP across recordings. Each member retains its own authorization,
+EOF and receipts. See [the adapter design](../parity/local-wifi.md).
 
 Follow the [integration guide](../parity/local-wifi.md) and Bota's private App
 Local WiFi protocol contract.

@@ -1,7 +1,8 @@
 //! Customer-proxy encrypted-v2 policy. Hosts execute HTTP and durable IO only.
 //! Signed documents are relayed; their trust and decryption remain device/server owned.
 use crate::generated::protocol::{
-    ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK, UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET,
+    COMPLETION_RECEIPT_V2_FIXED_LENGTH, ENCRYPTED_UPLOAD_V2_CAP_CONTEXT_REQUIRED_MASK,
+    RECORDING_MARKER_COMPLETION_LENGTH, UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_OFFSET,
     UPLOAD_AUTHORIZATION_V2_AUTH_NONCE_WIDTH,
 };
 use crate::protocol::{LocalWifiCheckpoint, LocalWifiRecovery, OrdinaryRecipientProfile};
@@ -353,6 +354,11 @@ pub enum ManagedUploadEvent {
     HttpResponse {
         status: u16,
         response_json: String,
+    },
+    DeliveryReceipt {
+        receipt: Vec<u8>,
+        original: Option<Vec<u8>>,
+        now_ms: u64,
     },
     Finalize {
         expected_channel: Option<String>,
@@ -1668,6 +1674,21 @@ impl ManagedUploadRequest {
                     "stagingMissing":*status == 409 && code == Some("encrypted_upload_v2_staging_missing"),
                     "recordingDeleted":*status == 410 && code == Some("encrypted_upload_v2_recording_deleted")})
             }
+            ManagedUploadEvent::DeliveryReceipt {
+                receipt,
+                original,
+                now_ms,
+            } => {
+                let marked = input.recording.markers_required == Some(true);
+                let expired = crate::protocol::delivery_receipt_expired(
+                    receipt,
+                    marked,
+                    original.as_deref(),
+                    *now_ms,
+                )
+                .map_err(|_| ManagedUploadError::IdentityConflict)?;
+                json!({"expired": expired, "marked": marked})
+            }
             ManagedUploadEvent::Finalize {
                 expected_channel,
                 entry,
@@ -1695,7 +1716,7 @@ impl ManagedUploadRequest {
                         s.completion_receipt_base64
                             .as_deref()
                             .ok_or(ManagedUploadError::InvalidDocument)?,
-                        336,
+                        COMPLETION_RECEIPT_V2_FIXED_LENGTH,
                         Some(
                             s.completion_receipt_sha256
                                 .as_deref()
@@ -1707,7 +1728,7 @@ impl ManagedUploadRequest {
                             s.marker_completion_receipt_base64
                                 .as_deref()
                                 .ok_or(ManagedUploadError::InvalidDocument)?,
-                            296,
+                            RECORDING_MARKER_COMPLETION_LENGTH,
                             Some(
                                 s.marker_completion_receipt_sha256
                                     .as_deref()

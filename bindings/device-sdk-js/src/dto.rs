@@ -3,7 +3,7 @@ use bota_device_sdk_core::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol as wire,
     model::{
-        AudioCodec, ConnectionType, DeviceConnectionSettings, DeviceModel, EnabledConnections,
+        AudioCodec, ConnectionType, DeviceConnectionSettings, EnabledConnections,
         HeartbeatConnections, IdleTimeout, PowerManagement, RecordingUuid,
     },
     protocol::{
@@ -12,7 +12,7 @@ use bota_device_sdk_core::{
         RecordingControlCommand, ResumeV2, StartV2, TransferCommand, WiFiConfigResult,
         WiFiScanUpdate, WiFiStatus, WindowAckV2, decode_encrypted_upload_v2_signed_blob,
         decode_encrypted_upload_v2_status, decode_encrypted_upload_v2_transfer,
-        encode_connection_settings, encode_device_command, encode_encrypted_upload_v2_signed_blob,
+        encode_device_command, encode_encrypted_upload_v2_signed_blob,
         encode_encrypted_upload_v2_transfer, encode_recording_control_command,
         encode_transfer_command, parse_connection_settings, parse_deprovision_result,
         parse_recording_control_result, parse_recording_list, parse_wifi_config_result,
@@ -454,19 +454,6 @@ pub fn decode_connection_settings_dto(
     })
 }
 
-pub fn encode_connection_settings_dto(
-    settings: WebConnectionSettings,
-    model: &str,
-) -> Result<Vec<u8>, DeviceSdkError> {
-    let model = match model {
-        "pin" => DeviceModel::Pin,
-        "pin_4g" => DeviceModel::Pin4g,
-        "note" => DeviceModel::Note,
-        _ => return Err(invalid_input("unsupported device model")),
-    };
-    encode_connection_settings(&settings_from_web(settings)?, model)
-}
-
 pub fn decode_wifi_config_result_dto(bytes: &[u8]) -> Result<WebResult, DeviceSdkError> {
     let result = parse_wifi_config_result(bytes)?;
     Ok(match result {
@@ -804,7 +791,7 @@ fn settings_to_web(settings: DeviceConnectionSettings) -> WebConnectionSettings 
     }
 }
 
-fn settings_from_web(
+pub(crate) fn settings_from_web(
     settings: WebConnectionSettings,
 ) -> Result<DeviceConnectionSettings, DeviceSdkError> {
     let upload_priority = settings

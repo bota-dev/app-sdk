@@ -2,13 +2,15 @@ import type { JsHostContext, JsPersistencePort, JsValue, OpaqueHostHandle, RawJs
 import { BotaJsHostError } from './executor';
 import { canonical } from './transferCheckpoint';
 
-/** Internal opt-in for managed, unmarked recordings. Acceptance never authorizes a BLE disconnect. */
+/** A registered snapshot alone never authorizes a BLE disconnect. */
 export interface LocalWifiRegistration {
   handoverGrant?(sessionId: string, digest: JsValue, context: JsHostContext): Promise<string>;
+  markedControlGrant?(sessionId:string, digest:JsValue, context:JsHostContext): Promise<string>;
+  admissionRemainingMs?(): number;
   onDispatch?(): void;
   onActive?(): void;
   now(): number;
-  accept(request: JsValue, context: JsHostContext): Promise<JsValue>;
+  accept(request: JsValue, context: JsHostContext, marked?: { descriptor: Uint8Array; controlEnvelope: string }): Promise<JsValue>;
 }
 
 type Fields = Record<string, JsValue>;
@@ -93,6 +95,7 @@ export interface LocalWifiRecoveryOwner extends LocalWifiDeliveryOwner {
   now(): number;
   inspect(length: string, context: JsHostContext): Promise<{ length: string; sha256: JsValue }>;
   status(acceptance: JsValue, context: JsHostContext): Promise<JsValue>;
+  ensureMarkers?(acceptance:JsValue):Promise<void>;
   resumeCloud(acceptance: JsValue, context: JsHostContext): Promise<WriterAck & { expires_in_seconds: number }>;
   append(request: Writer & { sink: OpaqueHostHandle; offset: string; length: number }, context: JsHostContext): Promise<WriterAck>;
   submit(request: Writer & { evidence: JsValue; eof: JsValue }, context: JsHostContext): Promise<void>;
@@ -132,6 +135,10 @@ export async function resumeLocalWifiDelivery(owner: LocalWifiRecoveryOwner,
       }
       // A stale server view must never reopen a published or revoked writer.
       if (saved.phase) throw mismatch();
+      if (action === 'await_publication' && fields(status).state === 'ready' && owner.ensureMarkers) {
+        if (!delivery.eof) throw mismatch();
+        await step(() => owner.ensureMarkers!(acceptance));
+      }
       switch (action) {
         case 'needs_device': case 'await_publication': case 'verify_file': return action;
         default: throw mismatch();

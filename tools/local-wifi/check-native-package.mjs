@@ -59,7 +59,7 @@ try {
   const appInstaller = resolve(consumer, 'app/lib/ble/localWifi.ts');
   if (existsSync(appInstaller)) {
     const ts = require('typescript');
-    let retired = false, preflights = 0;
+    let retired = false, preflights = 0, droppedDiagnostics = 0;
     const native = {
       async preflight() { preflights++; },
       async createLease() { throw new Error('No network lease expected'); },
@@ -72,6 +72,7 @@ try {
     new Function('require', 'module', 'exports', code)(name => {
       if (name === '@bota.dev/react-native-app-sdk/runtime') return runtime;
       if (name === 'react-native') return { Platform: { OS: 'ios' }, TurboModuleRegistry: { get: () => native } };
+      if (name === '../stores/logs') return { Logger: { diagnosticDropped() { droppedDiagnostics++; } } };
       throw new Error(`Unexpected App installer import: ${name}`);
     }, module, module.exports);
     const ble = {}, ports = { ble };
@@ -84,7 +85,8 @@ try {
     assert.equal(preflights, 1);
     retired = true;
     await assert.rejects(ports.localWifi.preflight('device', context), /retired/);
-    console.log('Packed runtime installs through Bota One source and preserves owner retirement and the existing BLE port.');
+    assert.equal(droppedDiagnostics, 0);
+    console.log('Packed runtime installs through the App source and preserves owner retirement and the existing BLE port.');
   }
   console.log('Packed standalone iOS/Android targets resolve independently; default native entry remains unchanged. Actual Expo host configuration requires the consumer checks.');
 } finally { rmSync(work, { recursive: true, force: true }); }

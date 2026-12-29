@@ -19,6 +19,8 @@ pub(crate) struct LocalWifiCodecs {
     next: u32,
     receivers: BTreeMap<u32, LocalWifiTransferReceiver>,
     handovers: BTreeMap<u32, LocalWifiHandover>,
+    marker_snapshots: BTreeMap<u32, LocalWifiMarkerSnapshot>,
+    marker_downloads: BTreeMap<u32, LocalWifiMarkerDownload>,
     controls: BTreeMap<u32, LocalWifiControl>,
 }
 #[derive(Deserialize)]
@@ -28,8 +30,37 @@ enum Request {
         session_id: u64,
         response_json: String,
     },
+    RadioStatus {
+        bytes: [u8; 12],
+    },
+    BatchCapability {
+        bytes: Vec<u8>,
+    },
+    BatchSequence {
+        bytes: Vec<u8>,
+        nonce: [u8; 16],
+        total: u16,
+    },
+    BatchEnvelope {
+        bytes: Vec<u8>,
+        count: u8,
+    },
+    BatchInstall {
+        batch_id: [u8; 16],
+        count: u8,
+        bytes: Vec<u8>,
+        maximum_write_bytes: u16,
+    },
     HandoverCapability {
         bytes: Vec<u8>,
+    },
+    MarkerHttpsCapability {
+        bytes: Vec<u8>,
+    },
+    MarkedHandoverCreate {
+        session_id: u64,
+        owner_revision: u32,
+        response_json: String,
     },
     HandoverCreate {
         session_id: u64,
@@ -148,6 +179,56 @@ enum Request {
         id: u32,
         bytes: Vec<u8>,
     },
+    MarkerHttpsPrepare {
+        prepare: LocalWifiPrepare,
+    },
+    MarkerHttpsCreate {
+        prepare: LocalWifiPrepare,
+        context_digest: [u8; 32],
+        descriptor: Vec<u8>,
+    },
+    MarkerSnapshotCreate {
+        prepare: LocalWifiPrepare,
+        context_digest: [u8; 32],
+        descriptor: Vec<u8>,
+    },
+    MarkerSnapshotReadback {
+        id: u32,
+        bytes: Vec<u8>,
+    },
+    MarkerSnapshotFinish {
+        id: u32,
+    },
+    MarkerSnapshotFree {
+        id: u32,
+    },
+    MarkerHttpsIndex {
+        id: u32,
+        response: LocalWifiHttpResponse,
+        bytes: Vec<u8>,
+    },
+    MarkerHttpsNext {
+        id: u32,
+    },
+    MarkerHttpsResponse {
+        id: u32,
+        response: LocalWifiHttpResponse,
+    },
+    MarkerHttpsVerify {
+        id: u32,
+        bytes: Vec<u8>,
+    },
+    MarkerHttpsReadback {
+        id: u32,
+        bytes: Vec<u8>,
+        restore: bool,
+    },
+    MarkerHttpsFinish {
+        id: u32,
+    },
+    MarkerHttpsFree {
+        id: u32,
+    },
     MarkerSaved {
         id: u32,
         index: u32,
@@ -222,14 +303,24 @@ enum Request {
         session_id: u64,
     },
 }
+// A staged member owns one receiver/control pair. Replacement on resume
+// or conversion to a marked handover briefly needs one more slot.
+const MAX_STAGED_HANDLES: usize = MAX_LOCAL_WIFI_SEQUENCE_MEMBERS as usize + 1;
+
 impl LocalWifiCodecs {
+    pub(crate) fn staged_receivers(&self) -> usize {
+        self.receivers.len()
+    }
+
     fn admit(
         &mut self,
         control: LocalWifiControl,
         envelope: Vec<u8>,
         handover: Option<LocalWifiHandover>,
     ) -> Result<Vec<u8>, DeviceSdkError> {
-        if self.controls.len() >= 16 || (handover.is_some() && self.handovers.len() >= 16) {
+        if self.controls.len() >= MAX_STAGED_HANDLES
+            || (handover.is_some() && self.handovers.len() >= MAX_STAGED_HANDLES)
+        {
             return Err(invalid("control handles exhausted"));
         }
         self.next = self
@@ -262,11 +353,83 @@ impl LocalWifiCodecs {
                 let (control, envelope) = local_wifi_control_grant(&response_json, session_id)?;
                 self.admit(control, envelope, None)
             }
-            Request::HandoverCapability { bytes } => {
-                if bytes != [p::LOCAL_WIFI_HANDOVER_VERSION] {
-                    return Err(invalid("unknown handover capability"));
+            Request::RadioStatus { bytes } => {
+                let [
+                    version,
+                    supported,
+                    available,
+                    transfer,
+                    constraint,
+                    sta,
+                    route,
+                    reserved,
+                    a,
+                    b,
+                    c,
+                    d,
+                ] = bytes;
+                let sequence = u32::from_le_bytes([a, b, c, d]);
+                if version != 1
+                    || supported & !0x3f != 0
+                    || available & !supported != 0
+                    || transfer > 6
+                    || constraint > 5
+                    || sta > 4
+                    || route > 2
+                    || (route != 0 && sta != 2)
+                    || (available & 0x20 != 0 && route != 2)
+                    || reserved != 0
+                    || sequence == 0
+                {
+                    return Err(invalid("invalid radio status"));
+                }
+                public_output(json!({
+                    "supported": supported, "available": available, "transfer": transfer,
+                    "constraint": constraint, "sta": sta, "route": route, "sequence": sequence,
+                }))
+            }
+            Request::BatchCapability { bytes } => {
+                output(&decode_local_wifi_batch_capability(&bytes)?)
+            }
+            Request::BatchSequence {
+                bytes,
+                nonce,
+                total,
+            } => output(&plan_local_wifi_sequence(&bytes, nonce, total)?),
+            Request::BatchEnvelope { bytes, count } => {
+                validate_local_wifi_batch_envelope(&bytes, count)?;
+                output(&true)
+            }
+            Request::BatchInstall {
+                batch_id,
+                count,
+                bytes,
+                maximum_write_bytes,
+            } => output(&encode_local_wifi_batch_install(
+                batch_id,
+                count,
+                &bytes,
+                maximum_write_bytes,
+            )?),
+            Request::HandoverCapability { bytes } => match bytes.as_slice() {
+                [p::LOCAL_WIFI_HANDOVER_LEGACY_CAPABILITY] => output(&false),
+                [p::LOCAL_WIFI_HANDOVER_CAPABILITY] => output(&true),
+                _ => Err(invalid("unknown handover capability")),
+            },
+            Request::MarkerHttpsCapability { bytes } => {
+                if bytes != [p::LOCAL_WIFI_MARKER_HTTPS_CAPABILITY] {
+                    return Err(invalid("unknown marker HTTPS capability"));
                 }
                 output(&true)
+            }
+            Request::MarkedHandoverCreate {
+                session_id,
+                owner_revision,
+                response_json,
+            } => {
+                let (h, control, envelope) =
+                    LocalWifiHandover::parse_marked(&response_json, session_id, owner_revision)?;
+                self.admit(control, envelope, Some(h))
             }
             Request::HandoverCreate {
                 session_id,
@@ -380,7 +543,7 @@ impl LocalWifiCodecs {
                 authorization_sha256,
             } => {
                 v2::validate_request(&request)?;
-                if !request.local_wifi || self.receivers.len() >= 16 {
+                if !request.local_wifi || self.receivers.len() >= MAX_STAGED_HANDLES {
                     return Err(invalid("local WiFi receiver unavailable"));
                 }
                 let prepare = LocalWifiPrepare {
@@ -495,6 +658,97 @@ impl LocalWifiCodecs {
                     manifest: r.manifest_bytes(),
                     delivery,
                 })
+            }
+            Request::MarkerHttpsPrepare { prepare } => {
+                output(&encode_local_wifi_marker_prepare(&prepare)?)
+            }
+            Request::MarkerHttpsCreate {
+                prepare,
+                context_digest,
+                descriptor,
+            } => {
+                if !self.marker_downloads.is_empty() {
+                    return Err(invalid("marker reader already active"));
+                }
+                let reader = LocalWifiMarkerDownload::new(&prepare, context_digest, &descriptor)?;
+                self.next = self
+                    .next
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("marker handles exhausted"))?;
+                let plan = output(&(self.next, reader.index_request()))?;
+                self.marker_downloads.insert(self.next, reader);
+                Ok(plan)
+            }
+            Request::MarkerSnapshotCreate {
+                prepare,
+                context_digest,
+                descriptor,
+            } => {
+                if self.marker_snapshots.len() >= 8 {
+                    return Err(invalid("too many marker snapshots"));
+                }
+                let snapshot = LocalWifiMarkerSnapshot::new(&prepare, context_digest, &descriptor)?;
+                self.next = self
+                    .next
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("marker handles exhausted"))?;
+                let (count, maximum) = snapshot.document_limits();
+                let result = output(&json!({"id": self.next, "count": count, "maximum": maximum}))?;
+                self.marker_snapshots.insert(self.next, snapshot);
+                Ok(result)
+            }
+            Request::MarkerSnapshotReadback { id, bytes } => {
+                self.marker_snapshots
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("invalid marker snapshot"))?
+                    .readback(&bytes)?;
+                output(&true)
+            }
+            Request::MarkerSnapshotFinish { id } => {
+                self.marker_snapshots
+                    .get(&id)
+                    .ok_or_else(|| invalid("invalid marker snapshot"))?
+                    .finish()?;
+                output(&true)
+            }
+            Request::MarkerSnapshotFree { id } => {
+                self.marker_snapshots.remove(&id);
+                output(&true)
+            }
+            Request::MarkerHttpsIndex {
+                id,
+                response,
+                bytes,
+            } => {
+                let reader = self.marker_reader(id)?;
+                reader.index(&response, &bytes)?;
+                output(&reader.next_document())
+            }
+            Request::MarkerHttpsNext { id } => output(&self.marker_reader(id)?.next_request()),
+            Request::MarkerHttpsResponse { id, response } => {
+                self.marker_reader(id)?.response(&response)?;
+                output(&true)
+            }
+            Request::MarkerHttpsVerify { id, bytes } => {
+                self.marker_reader(id)?.verify_document(&bytes)?;
+                output(&true)
+            }
+            Request::MarkerHttpsReadback { id, bytes, restore } => {
+                let reader = self.marker_reader(id)?;
+                if restore {
+                    reader.restore(&bytes)?;
+                } else {
+                    reader.saved(&bytes)?;
+                }
+                output(&reader.next_document())
+            }
+            Request::MarkerHttpsFinish { id } => {
+                self.marker_reader(id)?.finish()?;
+                output(&true)
+            }
+            Request::MarkerHttpsFree { id } => {
+                self.marker_downloads.remove(&id);
+                output(&true)
             }
             Request::Marker { id, bytes } => output(&self.get(id)?.marker(&bytes)?),
             Request::MarkerSaved { id, index } => output(&self.get(id)?.marker_saved(index)?),
@@ -638,6 +892,12 @@ impl LocalWifiCodecs {
             }
         }
     }
+    fn marker_reader(&mut self, id: u32) -> Result<&mut LocalWifiMarkerDownload, DeviceSdkError> {
+        self.marker_downloads
+            .get_mut(&id)
+            .ok_or_else(|| invalid("unknown marker reader"))
+    }
+
     fn get(&mut self, id: u32) -> Result<&mut LocalWifiTransferReceiver, DeviceSdkError> {
         self.receivers
             .get_mut(&id)

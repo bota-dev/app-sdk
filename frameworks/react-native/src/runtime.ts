@@ -89,6 +89,8 @@ export interface BotaReactNativeJsRuntimeOptions {
   /** Supply only after confirming the original account, workspace and binding. */
   preconnection?: JsDeviceAdapterOptions['preconnection'];
   bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
+  /** Trial only. Require a paired firmware build with RADIO_STATUS. */
+  transferRadioControls?: boolean;
   /** Host provides bluetooth-central or a connectedDevice service for the bound session. */
   backgroundBle?: {
     setActive(active: boolean): void;
@@ -121,6 +123,9 @@ export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
   exportFirmwareLogs: ReturnType<typeof createJsDeviceAdapter>['exportFirmwareLogs'];
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
+  writeConnectionSettingsWithSignal: ReturnType<typeof createJsDeviceAdapter>['writeConnectionSettingsWithSignal'];
+  scanWiFiWithSignal: ReturnType<typeof createJsDeviceAdapter>['scanWiFiWithSignal'];
+  transferWiFi: ReturnType<typeof createJsDeviceAdapter>['transferWiFi'];
   /** Check recovery and hotspot profiles before BLE. Does not request OS permissions or a grant. */
   supportsLocalWifiHandoff(target: { id: string; serialNumber: string }, signal: AbortSignal, markersRequired?: boolean): Promise<boolean>;
   readInstalledFirmwareVersion(serialNumber: string): Promise<string>;
@@ -154,6 +159,7 @@ export function createBotaReactNativeJsRuntime(
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
       preconnection: options.preconnection,
       bleDiagnostics: options.bleDiagnostics,
+      transferRadioControls: options.transferRadioControls === true,
       earlyReconnectProbe: options.earlyReconnectProbe,
       isGattConnected: options.backgroundBle?.isGattConnected?.bind(options.backgroundBle),
       backgroundReconnect: () => options.backgroundBle?.isAvailable?.() ?? !!options.backgroundBle,
@@ -176,6 +182,7 @@ export function createBotaReactNativeJsRuntime(
         wifiPrefixResume: backendOptions.wifiPrefixResume,
         localWifiHandover: backendOptions.localWifiHandover === true && !!(scopeCheck || backendScopeCheck),
         requestCredentials: (operationId, signal) => scalarBackend.requestCredentials(operationId, signal),
+        verifyWifiOff: (operationId, grant) => device.verifyWifiOff(operationId, grant),
         readNonce: operationId => device.readNonce(operationId),
         context: (operationId, signal) => device.context(operationId, signal),
         checkOperation: operationId => device.checkOperation(operationId),
@@ -242,6 +249,9 @@ export function createBotaReactNativeJsRuntime(
       openActiveDiagnostics: device.openActiveDiagnostics,
       readDiagnosticModel: device.readDiagnosticModel,
       supportsLocalWifiHandoff: device.supportsLocalWifiHandoff,
+      writeConnectionSettingsWithSignal: device.writeConnectionSettingsWithSignal,
+      scanWiFiWithSignal: device.scanWiFiWithSignal,
+      transferWiFi: device.transferWiFi,
       readInstalledFirmwareVersion: serialNumber => device.readInstalledFirmwareVersion(serialNumber),
       readEncryptedUploadV2AuthNonce: operationId => device.readNonce(operationId),
       registerEncryptedUploadV2Material: (operationId, material) => device.registerMaterial(operationId, material),

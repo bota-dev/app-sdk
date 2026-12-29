@@ -2180,13 +2180,86 @@ test('failed response teardown poisons the executor and prevents reuse with zero
   await assert.rejects(f.adapter.destroy(), error => error === failure);
 });
 
-test('profile nonce reads stay inside the captured exclusive lease and cancellation joins provider draining', { timeout: 5000 }, async () => {
+test('a cancelled STA setting cannot escape the transfer queue or become a normal settings write',
+  { timeout: 5000 }, async t => {
+    const f = fixture({ files: { async flush() {} }, adapterOptions: { transferRadioControls: true } });
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    f.values.set(f.metadata.CHAR_DEVICE_SETTINGS, Uint8Array.of(2, 1, 1, 2, 0, 18, 18, 0, 60, 0, 0, 0));
+    const settings = {
+      enabled_connections: { wifi: false, cellular: false },
+      upload_network_preference: ['wifi', 'ble'], streaming_enabled: false,
+    };
+    const signal = new AbortController();
+    const ready = new Promise(resolve => f.adapter.onEncryptedUploadV2ProfileRequested(resolve));
+    f.values.set(f.metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2,
+      Uint8Array.from([1, 2, 24, 0, 127, 1, 0, 0, 0, 4, 0, 4, 244, 0, 16, 0, 8, 0, 0, 0, 16, 0, 0, 0]));
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+    const write = () => f.adapter.writeConnectionSettingsWithSignal(device, settings, signal.signal);
+    await assert.rejects(write, { code: 'operation_in_progress' });
+    const running = f.adapter.syncEncryptedRecordingV2(device, {
+      uuid: '00112233-4455-6677-8899-aabbccddeeff', generation: 9, ciphertextLength: '330',
+      ciphertextSha256: '33'.repeat(32), storageFormat: 3,
+    }, 'v2-setting');
+    const rejection = assert.rejects(running, { code: 'operation_cancelled' });
+    try {
+      await Promise.race([ready, running]);
+      const read = f.ports.ble.read;
+      let observe, release;
+      const started = new Promise(resolve => { observe = resolve; });
+      const held = new Promise(resolve => { release = resolve; });
+      f.ports.ble.read = async (address, context) => {
+        if (address.characteristicUuid === f.metadata.CHAR_DEVICE_SETTINGS) {
+          observe();
+          await held;
+        }
+        return read(address, context);
+      };
+      const blocker = f.adapter.readConnectionSettings(device);
+      try {
+        await Promise.race([started, blocker]);
+        const superseded = assert.rejects(write(), { code: 'operation_cancelled' });
+        const latest = new AbortController();
+        const pending = f.adapter.writeConnectionSettingsWithSignal(device,
+          { ...settings, enabled_connections:{ wifi:true, cellular:false } }, latest.signal);
+        await superseded;
+        latest.abort();
+        await assert.rejects(pending, { code: 'operation_cancelled' });
+      } finally { release(); await blocker; }
+      assert.equal(writesBeyondTimeSync(f).length, 0);
+      const fresh = new AbortController();
+      await assert.rejects(f.adapter.writeConnectionSettingsWithSignal(
+        { ...device, serialNumber: 'OTHER' }, settings, fresh.signal), { code: 'identity_mismatch' });
+      f.values.set(f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS, Uint8Array.of(1, 5, 5, 4, 0, 2, 2, 0, 2, 0, 0, 0));
+      const submit = f.ports.ble.write;
+      f.ports.ble.write = async (address, bytes, ...rest) => {
+        assert.equal(address.characteristicUuid, f.metadata.CHAR_DEVICE_SETTINGS);
+        f.values.set(address.characteristicUuid, Uint8Array.from(bytes));
+        await submit(address, bytes, ...rest);
+      };
+      await f.adapter.writeConnectionSettingsWithSignal(device, settings, fresh.signal);
+      const status = f.values.get(f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS);
+      f.values.set(f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS, Uint8Array.of(99));
+      await assert.rejects(f.adapter.writeConnectionSettingsWithSignal(device, settings, fresh.signal));
+      f.values.set(f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS, status);
+      await assert.rejects(f.adapter.writeConnectionSettingsWithSignal(device, settings, fresh.signal));
+      assert.deepEqual(writesBeyondTimeSync(f).map(call => call[2]),
+        [[2, 0, 1, 2, 0, 18, 18, 0, 60, 0, 0, 0]]);
+    } finally {
+      await f.adapter.cancelEncryptedRecordingV2('v2-setting');
+      await rejection;
+    }
+  });
+
+for (const paired of [false, true]) test('profile nonce reservation fences concurrent provisioning and joins cancellation, paired=' + paired,
+  { timeout: 5000 }, async () => {
   let resolveRequest, resolveDrain, releaseDrain;
   const requested = new Promise(resolve => { resolveRequest = resolve; });
   const draining = new Promise(resolve => { resolveDrain = resolve; });
   const drainGate = new Promise(resolve => { releaseDrain = resolve; });
   let drainCount = 0;
   const f = fixture({ files: { async flush() {} }, adapterOptions: {
+    transferRadioControls: paired,
     async drainMaterial(operationId, context) {
       drainCount++;
       assert.equal(operationId, 'v2-operation');
@@ -2204,10 +2277,44 @@ test('profile nonce reads stay inside the captured exclusive lease and cancellat
     generation: 9, ciphertextLength: '330', ciphertextSha256: '33'.repeat(32), storageFormat: 3 }, 'v2-operation');
   const rejection = assert.rejects(running, { code: 'operation_cancelled' });
   const request = await Promise.race([requested, running]);
+  const configure = () => f.adapter.configureSecureWiFi(device, 'ssid', 'password',
+    JSON.stringify({ format: 'bota-wifi-config-v2', action: 'set', expiresAt: '2099-01-01T00:00:00Z' }));
+  f.values.set(f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS, Uint8Array.of(1, 9, 0, 1, 2, 0, 0, 0, 1, 0, 0, 0));
+  await assert.rejects(configure, { code: 'operation_in_progress' });
+  assert.equal(f.calls.some(([op, address]) => op === 'read' && address.characteristicUuid === f.metadata.CHAR_LOCAL_WIFI_RADIO_STATUS), paired);
+  await assert.rejects(f.adapter.readAuthNonce(device), { code: 'operation_in_progress' });
+  if (paired) {
+    const {read,write}=f.ports.ble;
+    const feature='B07A000B-000A-1000-8000-00805F9B34FB';
+    const grant=new Uint8Array(16).fill(8);
+    try {
+      for (const mode of ['unsupported','closing','other-grant','stale','off']) {
+        let message;
+        f.ports.ble.write=async(address,bytes,ack)=>{
+          assert.equal(address.characteristicUuid,feature);
+          assert.equal(ack,true);
+          assert.equal(bytes.length,34);
+          assert.deepEqual([...bytes.subarray(0,18)],[1,1,...grant]);
+          message=Uint8Array.of(...bytes,mode==='closing'?4:0);
+          if (mode==='other-grant') message[2]^=1;
+          if (mode==='stale') message[18]^=1;
+        };
+        f.ports.ble.read=async address=>{
+          assert.equal(address.characteristicUuid,feature);
+          return message??Uint8Array.of(1,mode==='unsupported'?2:3);
+        };
+        const result=f.adapter.verifyWifiOff('v2-operation',grant);
+        if (mode==='off') await result;
+        else await assert.rejects(result,{code:'BOTA_UPLOAD_WIFI_CONFIRMATION_REQUIRED'});
+        if (mode==='unsupported') assert.equal(message,undefined);
+      }
+    } finally { Object.assign(f.ports.ble,{read,write}); }
+  }
   assert.equal(await f.adapter.readNonce('v2-operation'), '02'.repeat(16));
   const lease = f.adapter.context('v2-operation');
   assert.equal(f.adapter.profileContext('v2-operation').generation, lease.generation);
   const count = f.calls.length;
+  await assert.rejects(configure, { code: 'operation_in_progress' });
   await assert.rejects(f.adapter.syncTime(device), { code: 'operation_in_progress' });
   assert.equal(f.calls.length, count);
   assert.throws(() => f.adapter.registerMaterial('foreign', {}), { code: 'stale_material_request' });

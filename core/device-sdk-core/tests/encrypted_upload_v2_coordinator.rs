@@ -303,6 +303,7 @@ fn wifi_proposal_can_retry_one_proven_device_point_before_any_save_or_truncate()
         (128, 1, false),
         (129, 2, false),
         (0, 0, false),
+        (0, 0, true),
         (0, 1, false),
         (64, 0, false),
     ] {
@@ -331,6 +332,11 @@ fn wifi_proposal_can_retry_one_proven_device_point_before_any_save_or_truncate()
         let mut point = prefix;
         point.next_ciphertext_offset = offset;
         point.checkpoint_revision = revision;
+        if offset == 0 && accept {
+            point.prefix_sha256 =
+                bota_device_sdk_core::protocol::EncryptedUploadV2ReceiverCheckpoint::initial()
+                    .prefix_sha256;
+        }
         let offer = EncryptedUploadV2BatchEvent::ResumeReconciled {
             checkpoint: point.clone(),
         };
@@ -339,7 +345,7 @@ fn wifi_proposal_can_retry_one_proven_device_point_before_any_save_or_truncate()
             assert_eq!(
                 actions,
                 vec![EncryptedUploadV2Action::StartTransfer {
-                    checkpoint: Some(point),
+                    checkpoint: (offset != 0).then_some(point),
                     authorization_sha256: [0x66; 32]
                 }]
             );

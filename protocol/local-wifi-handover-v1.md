@@ -1,9 +1,15 @@
 # SoftAP handover over HTTPS
 
+A local file, FINISH or a submitted upload stays pending until the cloud confirms publication
+for that recording. Preserve the device source until signed confirmation completes. If a link
+change cannot reuse a checkpoint, retry the whole file from zero after resolving the previous
+owner and verifying fresh authorization. No offline retention period is guaranteed.
+
 **Protocol v1, revision 0.6 · 2026-12-24 · Integration contract**
-Revision 0.6 keeps the 0.5 device wire format and clocks, and specifies durable preacceptance,
-delayed cloud delivery and recovery after prolonged inactivity in §7.
-It defines a negotiated extension. Deployed profile 2 and its BLE requirement are unchanged.
+Revision 0.6 keeps the 0.5 grant and control formats and clocks. The read-only handover
+characteristic now reports revision 2 to distinguish older timing rules. Section 7 specifies
+durable preacceptance, delayed cloud delivery and recovery after prolonged inactivity.
+This negotiated extension preserves profile 2 and its BLE requirement.
 
 ## Transfer sequence
 
@@ -75,10 +81,14 @@ expiry. Never use `local_wifi` (0x08) for BLE RESUME_REQUEST (0x22). Switching r
 authorized replacement for the original recording ID, a new upload UUID and higher owner revision.
 
 **Retain the source** until firmware verifies and persists the kind 2 receipt and accepts matching
-CONFIRM over trusted BLE. Defer this step until reconnection if needed. Separately negotiated
-Highlight (`0004 = 01`) requires kind 5 instead of kind 1 and verified marker documents before
-LINK_OPEN. Require both kind 6 receipts and durable terminal read-back before CONFIRM. Verify
+CONFIRM over trusted BLE. Defer this step until reconnection if needed. The existing `0004` marked
+relay requires kind 5 and verified BLE marker documents before LINK_OPEN. Only the separate
+[Marker HTTPS trial](#marker-https-trial) defers those documents until verified takeover.
+Require both kind 6 receipts and durable terminal read-back before CONFIRM. Verify
 storage `STATUS_V2` on 000A after cleanup under PROTO-001 §§8–9. Hotspot STATUS cannot replace it.
+
+See the [ordinary 0.6 firmware acceptance checks](local-wifi-transfer-extensions.md#ordinary-06-firmware-acceptance).
+STOP and CLOSE both require a 184-byte binary response. A seven-byte ASCII CLOSING body is invalid.
 
 ## Integration decisions
 
@@ -87,12 +97,14 @@ storage `STATUS_V2` on 000A after cleanup under PROTO-001 §§8–9. Hotspot STA
 The SDK alone owns its 240/270 s admission plan. The wire layouts, opcode values, signed envelope
 sizes and BLE history remain unchanged.
 
-**Rollout.** Require firmware with the 0.5 timing rules and SDK, issuer and storage
-services implementing §7. Pre-release 0.4
-builds share the capability byte and have different time semantics. Exclude them in rollout
-configuration before issuance. Require a verified compatible build or keep handover disabled.
-Production requires allocation checks, backend and security review of the longer offline revocation
-window, recovery after cloud expiry and hardware acceptance.
+**Rollout.** Firmware must implement the timing, persistence and teardown checks before reporting
+`0005 = 02`. Older builds including 0.4 shared `01` despite different timing semantics. They stay
+on BLE control. Deploy compatible storage, API and workers before qualifying the new firmware
+with the paired SDK. Finish or drain requests to older issuers first. A mixed fleet can ignore
+the revision header or reject a valid request. A missing capability in a lease cannot grant
+handover. Preserve accepted tasks, history and receipts during rollout and rollback. Verify
+[hardware acceptance and recovery](local-wifi-transfer-extensions.md#ordinary-06-firmware-acceptance)
+on each target build, including the longer offline revocation window.
 
 **A · Cancel the GET first.** On user stop or planned rotation, the SDK disables retries, cancels
 the native GET socket even if a read is blocked, joins the reader and settles in-flight storage
@@ -160,9 +172,9 @@ including a reconnect, with correlated SIGNED_BLOB_V2 RESULT `0x000E` (OWNER_BUS
 replace the owner. Capability reads and unrelated authorized services retain their own rules. After
 release require a fresh kind 7 for local control or history.
 
-Highlight remains phase two and requires separate negotiation. In that phase install kind 5 over BLE
-before kind 7. Verify the manifest, marker seal and all pages over BLE before LINK_OPEN. After
-publication, reconnect over trusted BLE if needed. Deliver kind 6 and verify both receipts and
+Marked handover requires separate negotiation. Install kind 5 over BLE before kind 7. The
+[Marker HTTPS trial](#marker-https-trial) registers the manifest and descriptor before LINK_OPEN.
+It transfers the seal and pages over HTTPS after commit. After publication, restore trusted BLE. Deliver kind 6 and verify both receipts and
 durable terminal state. Subscribe to storage 000A STATUS_V2 before CONFIRM. If no notification
 arrives within 2 s, read once on that same connection. If disconnected, reconcile the original owner
 on reconnect. A stale snapshot cannot prove cleanup. Legacy profile 2 remains unchanged.
@@ -175,13 +187,18 @@ This exception covers offline device reads, FINISH and device control. It convey
 write to cloud storage, publish or delete a recording. Highlight, batch reuse and automatic BLE
 fallback remain outside v1.
 
-Append read-only `B07A000B-0005-1000-8000-00805F9B34FB`. Exactly one byte `01` means the complete v1
-contract, including result recovery. Preserve existing handles, all 16 bytes of 0001 including flags
-0x1F, and Highlight 0004. Probe each physical connection after validating profile 2. Require SDK
-opt-in and explicit backend enablement. Select legacy before issuance only for a known unsupported
-peer or disabled rollout. A confirmed absent 0005 is unsupported. Require the old path to keep BLE
-online through OFF. A read error, malformed capability, authentication failure or uncertain outcome
-cannot authorize silent fallback.
+Read `B07A000B-0005-1000-8000-00805F9B34FB` on the trusted target for each physical connection
+after validating profile 2. Keep the characteristic read-only. Preserve existing handles, all
+16 bytes of 0001 including flags 0x1F, and Highlight 0004. Interpret the entire response.
+
+| Result | Action before new issuance |
+| --- | --- |
+| Exactly `02` | Eligible for v1 handover with §7 support, subject to the SDK, lease and grant checks. Markers and batches need their own capabilities too. |
+| Exactly `01` or confirmed absence on this peer, service and characteristic | Use the original BLE control grant through OFF. Keep marked transfers on 0004. No takeover or batch. A revision 1 device can still return authenticated history for a previous grant. |
+| Any other bytes, wrong peer, timeout, cancellation or ambiguous failure | Stop admission. Never retry with a weaker grant. |
+
+Keep the same rule after reconnect. Neither a cached device version nor another characteristic
+can upgrade this result. Authentication failures and uncertain outcomes require reconciliation.
 
 ## 2 · Online issuance and credential delivery
 
@@ -192,6 +209,18 @@ first-party proxy POST /devices/:id/local-handover-grant injects the authenticat
 gives partner credentials to the phone. The Dashboard pilot posts to
 `/dashboard/projects/{project}/devices/{device}/local-wifi/handover-grant` with a scoped
 user token. Omit `end_user_id` on Dashboard. The server resolves the verified user.
+
+**Client and device compatibility.** On Dashboard lease discovery (prepare, session creation,
+recovery and session status) send `X-Bota-Wifi-Handover: 2` with `X-Bota-Upload-Lease: 1` to
+declare client support. This may precede device discovery. An older client can still query an
+existing acceptance. Require a fresh successful `0005 = 02` read on this connection before
+using the handover capability on any new issuance POST. Send the same revision header on
+`local-wifi/handover-grant` (Dashboard or partner), `marked-control-grant`,
+`preaccept-marked-manifest` and `delivery/batch-grant`. The partner proxy forwards the negotiated
+revision for this request only. Never add it globally. It is a compatibility signal and confers
+no authority. Keep the existing identity, scope, nonce and signature checks. Ordinary
+`preaccept-manifest` uses its prior grant. Legacy BLE control, status of an accepted delivery,
+replay of existing evidence, cloud resume and receipt recovery do not need a new grant.
 
 The JSON request uses the existing control fields
 `end_user_id, binding_generation, session_id, auth_nonce_base64` plus
@@ -415,7 +444,9 @@ ID, owner, outcome and PREPARED or EOF evidence at commit, finish and teardown. 
 Retain the last eight terminal records for at most 24 h from signed issuance, evict oldest first and
 wipe on unbind or factory reset. Use monotonic elapsed time within one boot and a fresh signed
 server time on reconnect. Treat unverifiable age or corrupt data as unknown. Keep required recording
-ownership and receipt state separately.
+ownership and receipt state separately. The eight-entry limit applies to full terminal history.
+Keep the [per-grant OFF records](local-wifi-transfer-extensions.md#scoped-off-on-trusted-ble)
+for the entire installed selection separately.
 
 **Trusted BLE readback.** After release, use fresh online kind 7 on a new transport and confirm the
 key. On 0002/0003 use existing profile-2 AEAD and counters. Reserve `0x13 LOCAL_RESULT_QUERY` with
@@ -441,6 +472,15 @@ from BLE lifetime only. Validate account, device, binding, recording, upload UUI
 and session before dispatch, after each asynchronous result and before durable writes or
 publication. Reject stale callbacks.
 
+For a transient GET interruption in a live committed process, close the reader before any control
+request. Rejoin the same network only if the OS retired its lease. Check the original pinned
+STATUS and require the same ACTIVE owner before restoring a reader. Keep the earlier deadline
+and revalidate the journal, immutable object and local bytes through P. With P equal to the
+entire verified length, proceed to FINISH without an empty Range. Limit the SDK to two recovery
+attempts per download. A certificate error, changed identity or failed local verification cannot
+authorize a new GET. A process restart still requires recovery of the original outcome and fresh
+authority for any further reads.
+
 After commit never send BLE LINK_CLOSE or convert expected BLE loss into cleanup_incomplete. Surface
 real network release failures separately. Persist EOF, pending publication and pending confirmation
 independently. After an App restart, recover evidence and obtain fresh authorization if required.
@@ -459,7 +499,7 @@ The coordinated Dashboard pilot uses the original authenticated recording sessio
 The following application service contract requires coordinated deployment. These operations do
 not allocate any new firmware opcode.
 
-- Require explicit app opt-in, managed renewable upload and server `offline_delivery_v1: true`.
+- Require the host to supply `localWifiHandover` and `checkScope`, managed renewable upload and server `offline_delivery_v1: true`. The Demo supplies this automatically with a capable native host. No user switch is required.
   Actual BLE-independent use additionally requires all discovery and commit checks in §§1–5.
 - `POST /preaccept-manifest` receives JSON with `identity` and `manifest_base64` (standard padded
   Base64 of the exact encrypted manifest). Identity includes canonical `session_id` (the upload
@@ -534,7 +574,7 @@ path supplied by the phone.
 | GET /delivery | Return the authenticated status including committed bytes as defined above. |
 | POST /resume-cloud | Send the original acceptance object. Return a fresh status snapshot in `status`, a positive decimal u64 string `writer_epoch` and an integer `expires_in_seconds` from 1 through 900. |
 | POST /delivery/parts | Send an exact ciphertext slice as octet-stream. Set `X-Bota-Owner-Revision`, `X-Bota-Writer-Epoch` and `X-Bota-Upload-Offset`. Send the smaller of 1 MiB and the remaining bytes. Return `writer_epoch` and the updated `status`. |
-| POST /delivery/abandon | After explicit user confirmation send the exact acceptance. Before submission the server cancels the writer and returns cancelled status. Pause and STOP never call this route. |
+| POST /delivery/abandon | For ordinary recordings only, send the exact acceptance after explicit user confirmation. Before submission the server cancels the writer and returns cancelled status. Marked recordings support pause and resume only. Reject abandonment with HTTP 409 and retain the acceptance, writer and progress. Pause and STOP never call this route. |
 | POST /delivery/submit | Send the original acceptance fields, `writer_epoch` and `eof_base64` of the verified original 128-byte EOF. After an acknowledgment, read GET /delivery. A successful submit alone cannot confirm publication. |
 
 For an unfinished device read, send `X-Bota-Partial-Delivery` with the original 32-character
@@ -564,12 +604,17 @@ and publication uniqueness. No credential or epoch is persisted on the phone.
   same lock and fencing rules. Retain necessary protected materials for active tasks, even if the
   user never joined the hotspot. Limit pending capacity by refusing new admissions. Never evict
   the oldest unpublished recording to free space. Apply mandatory deletion policies separately
-  with explicit deadlines and consequences. Pause and STOP preserve recovery. Explicit abandonment
+  with explicit deadlines and consequences. Pause and STOP preserve recovery. Explicit abandonment of an ordinary recording
   revokes the writer without sending successful device confirmation.
 - After durable publication and a valid receipt, discard only reconstructable phone copies.
   Preserve the pending confirmation. After the ordinary 30-day receipt lifetime, request controlled
-  reissue for the same authenticated publication. Until reissue and firmware idempotency are
-  qualified, remain pending. Never install an expired receipt. Require verified receipt persistence,
+  reissue for the same authenticated publication. For a Dashboard offline delivery POST
+  `delivery/receipts` with owner_revision and original_sha256 of the first signed audio receipt.
+  Revalidate the published artifact, actor and original signatures. Return the same renewal
+  during its validity window. For a marked capture renew both documents atomically with the
+  same interval and the new audio digest. The first publication and its receipts remain unchanged.
+  On rejection, unknown outcome or a conflicting durable firmware receipt, remain pending.
+  Never install an expired receipt. Require verified receipt persistence,
   matching CONFIRM and terminal readback on trusted BLE before reporting source cleanup.
 - If the device is permanently unavailable, allow dismissal of the reminder while retaining an
   unconfirmed outcome. Report unrecoverable loss only after verifying that all usable copies or
@@ -583,3 +628,185 @@ reply and switch Bluetooth off at 10%, 50%, 99% and before FINISH. Keep progress
 clock and monotonic discontinuity. Cover interrupted Range, blocked STOP, lost EOF and CLOSE, App
 restart and legacy peers. Verify one publication, deferred confirmation, no premature deletion,
 actual OFF and a successful next connection.
+
+## Marker HTTPS trial
+
+**Phase two integration baseline.** Use the 0007 UUID, PREPARE 0x32, descriptor 0xB2 and
+BOTAWFM1 for these paired builds. They admit one marked recording. Joint production sign-off
+and board qualification remain open.
+See [§7.6 radio coordination](local-wifi-transfer-extensions.md#sta-controls-during-transfer-and-switching-links)
+and [§7.7 multiple recordings](local-wifi-transfer-extensions.md#multiple-recordings-on-one-ap)
+for separate proposals.
+
+**Change from the earlier proposal.** After a verified takeover, download both the encrypted marker
+documents and audio from the device over HTTPS. Bluetooth can be turned off before the first marker
+GET. Trusted BLE remains necessary for initial authorization, the small registration metadata and
+final device confirmation. This proposal supersedes the BLE-first marker download for phase two
+only. Existing clients retain their original permissions. All new identifiers and signed formats below
+require joint approval, security review, matched vectors and board qualification before rollout.
+
+| Selected mode | Requirements | Marker path |
+| --- | --- | --- |
+| Existing marked relay | Profile 2, 0004 = 01 and marked channel permission | BLE 0x4A seal and all pages before LINK_OPEN. Keep BLE through OFF. No HTTP marker resource. |
+| Ordinary handover v1 | 0005 = 02 and ordinary grant | Ordinary audio only. A marked capture is ineligible. |
+| Marked HTTPS trial | Qualified profile 2 with 0004 = 01, 0005 = 02 and separate read-only B07A000B-0007-1000-8000-00805F9B34FB = 01. Select by default for marked SoftAP transfers. No per-feature switch or App configuration. | Send only the manifest and descriptor on BLE. Retrieve index, marker bundle and audio over the same committed AP lease. No BLE 0x4A burst. |
+
+### M1 · Admission on router A
+
+1. On each trusted physical connection verify profile 2 and single-byte values `0004 = 01`,
+   `0005 = 02` and `0007 = 01`. For a marked SoftAP transfer automatically request the dedicated grant. No App, SDK,
+   firmware or backend toggle is required. The ordinary v1 opt-in does not gate this route.
+   Capability discovery cannot replace authorization. With 0004 present, a confirmed absence of
+   0005 or 0007 or a legacy `0005 = 01` selects the existing relay before issuance. Do not probe
+   0007 on a legacy peer. Without 0004, use only an authorized marked BLE path.
+   Never relabel completion_state=2 as ordinary audio. After an authorization failure, malformed
+   capability or unknown result, reconcile or stop. Never attempt a weaker grant.
+2. Install kind 5 (864 bytes, local_wifi bit 0x08). Wait for matching success. Obtain fresh N2 and
+  the separately authorized kind 7 control grant, then install kind 7. The trial uses the existing
+  control envelope format. Under the Dashboard session root POST /marked-control-grant with
+  session_id (decimal transport ID), binding_generation, auth_nonce_base64, owner_revision and
+  authorization_sha256 (lowercase SHA-256 of the 408-byte audio prefix). The service rechecks the
+  actor, signed marked owner, binding and lease. It returns a no-store control grant and binds its
+  envelope digest and issue time to this owner. The preacceptance must
+  match kind 7 and use its issued_at. Do not issue an ordinary handover grant. Keep the 408-byte
+  audio authorization prefix hash where §9 requires it.
+3. Under the current protected LOCAL_WIFI control key use PREPARE_MARKER_HTTPS 0x32, same
+  84 bytes as 0x30 except the operation. A legacy 0x30 must retain legacy behavior. Freeze the
+  immutable marker snapshot at admission. Check its actual size and page count against the
+  applicable limits before acknowledging the 0002 write. For a capacity overflow return ATT
+  application error `0x82` on the 0x32 Write Request. Preserve the original and every marker.
+  Do not send successful PREPARED or 0xB2, preaccept, downgrade or start the AP. The SDK handles
+  a failed write. An acknowledged write cannot receive a later ATT rejection.
+  On success send PREPARED, the complete 580-byte audio manifest, then one separate protected
+  MARKER_DESCRIPTOR 0xB2 on 0003 EVENT, all on the same transport. The 116-byte plaintext
+  descriptor (136 bytes protected) commits to the documents without carrying their bytes.
+4. Use the original scoped session. Under the §7.1 session root, POST
+  /preaccept-marked-manifest carries the ordinary identity, manifest_base64, descriptor_base64,
+  control_envelope_base64 (the 509-byte kind 7 envelope) and bundle_authorization_sha256
+  (lowercase SHA-256 of the exact 408 + 176 + 280 byte kind 5 bundle). Revalidate device, binding, user,
+  project, recording UUID and generation, session, owner, authoritative marker authorization and
+  context, lease and expiry. Lock the exact snapshot and both component identities under one
+  delivery_id. Return accepted, the matched identity, descriptor digest and a distinct no-store
+  marked grant with format bota-local-wifi-handover-marked-v1 and the §2 handover fields.
+  The grant appears only on the first successful registration. Save and read back the acceptance,
+  descriptor and context digest before LINK_OPEN. GET
+  on that same registration reconciles a lost reply without returning secrets. Recover uncertain
+  credentials only through fresh online admission.
+
+### M2 · Descriptor, authority and takeover
+
+| Offset | Bytes | Little-endian fields and validation |
+| --- | --- | --- |
+| 0 | 12 | Common header. Type 0xB2, version 2, flags zero, nonzero transport session matching PREPARE. |
+| 12 | 4 | Document count N, including one seal followed by 1–4096 pages. N is 2–4097 even for a valid zero-marker snapshot. |
+| 16 | 4 | Bundle byte length Lm, equal to the sum of indexed lengths. Maximum 1,646,792. |
+| 20 | 32 | Capture context digest from the validated kind 5 marker authorization. |
+| 52 | 32 | SHA-256 of the exact binary index. |
+| 84 | 32 | SHA-256 of the exact concatenation of the seal and pages. |
+
+For the 16-data-page trial, each page holds up to 186 useful bytes. One physical segment with
+54 markers uses 128 + 52 × 54 = 2,936 bytes. With the seal this yields N = 17. The fixed sample
+has a 612-byte index and Lm = 6,592 bytes. With 55 markers the 2,988 bytes exceed 2,976.
+Recalculate for multiple segments. The wire maximum above does not require larger device storage.
+
+The paired marked grant format `bota-local-wifi-handover-marked-v1` uses a distinct signed purpose,
+magic BOTAWFM1 and HPKE info bota-local-wifi-handover-marked-v1. Retain the §3 suite, byte lengths
+and signing trust root. In this new format only, bind payload offset 80 to SHA-256 of the
+concatenation of ASCII bota/local-wifi/marked/v1, the 32-byte digest of kind 5, the 32-byte
+manifest digest and the 32-byte descriptor digest, with no delimiters or NUL. Retain the exact kind
+7 hash at 112 and a fresh grant_id and K. Enforce both authorities. Bound the signed recording
+expiry by the earlier of the audio and marker expiries. Keep §5 clocks and idle rules, including
+the original N2 anchor. Recompute from the frozen device evidence before commit. An ordinary grant
+must never open either marker resource.
+
+Keep the five §4 POST paths. For this extension only, set H[0] to 2 and use the request
+authentication domain bota/local-wifi/marked/v1/request. The 184-byte success response echoes that
+same H over pinned TLS. Preserve operation bytes, payload sizes, request replay, disconnect race,
+STOP and OFF history rules. Validate ACTIVE for the same grant, hand the network lease to the
+native reader, persist active and read it back before notifying the user or opening a GET. Persist
+the descriptor alongside the original evidence, never K or a bearer. An unknown commit blocks all
+reads.
+
+### M3 · Immutable HTTPS resources
+
+Use pinned TLS on the READY endpoint, with the existing bearer restricted to the marked grant,
+transport, owner and exact object. Only ACTIVE permits reading. One reader covers all three
+resources. No directory listing, arbitrary paths, query, redirects or transparent decompression.
+Let R be `/recordings/{recording_uuid}/{generation}` using the same canonical path as audio.
+Require strong ETags made of the quoted lowercase SHA-256 of each resource's exact bytes. Close and
+join every reader before starting the next.
+
+| GET path | Response and identity |
+| --- | --- |
+| R/markers/index | 200, exactly 36 × N bytes. One row per document in order. Each row is length u32LE then SHA-256[32]. Row 0 is the 200-byte BOTAMRK1 seal, kind 0x0002. Rows 1 through N−1 are 217–402 byte pages, kind 0x0003, under the current BATCH bounds. Verify index digest and total length before accepting any document. |
+| R/markers | Original encrypted seal followed by pages in index order, without BLE framing or separators. Preserve the exact request UUID and ciphertext of every document. Verify each index digest, BOTAMRK1 header, length, kind, distinct nonzero request UUID and capture context. Verify the final aggregate digest and exact EOF. |
+| R | Original audio GET, unchanged verified prefix P and strong ETag under rule F. The audio-only 124-byte FINISH and 128-byte EOF retain their existing meanings. |
+
+### M4 · Interrupted reads and completion
+
+M is the sum of complete consecutive documents flushed, read back and verified by the phone. Store
+the scoped descriptor and document evidence separately from audio P, the BLE checkpoint and cloud
+C. On restart validate the owner and snapshot first. Re-read the index and replay retained complete
+documents against it. Never trust a stored offset alone. Discard an incomplete temporary document.
+An invalid saved document stops replay, preserving prior verified data. A changed owner or
+descriptor requires explicit revalidation, never blind reuse.
+
+For M = 0 issue a full GET and require 200. For a nonzero M below Lm send `Range: bytes=M-` and
+strong If-Match. Require 206 with Content-Range exactly from M to Lm−1 of Lm and Content-Length
+Lm−M. Never append a 200 response. A complete verified bundle needs no GET. With a 200-byte seal
+and pages of 402 and 217 bytes, Lm = 819. If page 1 breaks halfway, M = 200. Expect `bytes
+200-818/819` and 619 bytes. After page 1 is durable, M = 602. Neither point moves P or the device
+BLE checkpoint.
+
+Validate authorization before disclosing resources. Reject an invalid bearer with 401, foreign
+scope with 403, an inactive or concurrent reader with 409, expiry with 410, a stale ETag with 412
+and invalid ranges with 416. An authenticated socket interruption alone does not stop the task.
+Recheck STATUS, scope, deadline, pin and snapshot before a serial retry. Only newly verified
+forward progress counts. User STOP cancels and joins the current index, bundle or audio GET.
+Preserve verified evidence. Do not send FINISH until both local objects are complete. A lost key
+requires fresh authorization. A FINISHED result can recover the original EOF only.
+
+A complete local file without an EOF after response loss is ambiguous. Before rotating the
+owner or starting another reader, query authenticated history for the exact saved grant and
+verify the original file and identity. Never submit a fresh upload from this lookup. Missing
+history or conflicting evidence leaves the task pending. A publication-only wake on trusted
+BLE must not start a hotspot, create a session, rotate a nonce or clear explicit pause.
+Require the same account, device, binding and recording generation before confirming.
+
+Use one retry budget across index, marker pages and audio for a single transfer. The paired
+host allows at most two recoveries. Close the old reader first. Rejoin a lost network only
+within the original lease and validate STATUS and the pinned identity before resuming.
+Neither signature errors nor user cancellation authorize a rejoin. Keep the last verified
+page boundary independently of the audio offset. For a missing EOF use
+[scoped OFF and whole-file retry](local-wifi-transfer-extensions.md#expired-marked-grant-before-eof).
+The phone remains the only uploader for this delivery. Never drop the marker requirement.
+
+### M5 · Router B and device cleanup
+
+Resume the scoped cloud writer and submit the exact audio and manifest evidence. Audio READY
+alone cannot publish a marked recording. GET /delivery/markers returns the original acceptance,
+descriptor_sha256 and markers_verified. Validate these fields before replay. If false, POST
+/delivery/markers with identity, state=accepted, delivery_id, seal_base64 and pages_base64 in
+original wire order. The service validates the exact descriptor and every original document under
+the accepted owner before scheduling publication. A replay can return the existing revision.
+Neither the ordinary grant nor /markers/batch can complete this marked delivery.
+Preserve separate audio and marker states. On
+uncertain replies query both outcomes and replay only missing work. Identical document UUID and
+digest reuse the original result. Conflicting content fails. An audio-only publication remains
+pending for this recording. For a lost connection before or during FINISH, recover both local
+components, then resolve the original operation before starting another grant. Never use ordinary
+/delivery/submit as evidence for the marker component.
+
+On trusted BLE reconnect install kind 6 (336-byte audio receipt and 296-byte marker receipt).
+Require firmware verification, durable storage and readback for both. Subscribe to 000A STATUS_V2
+and errors before CONFIRM. Preserve the audio receipt prefix hash. Require phase 9, result 0,
+profile 3, matching transport, 100% and exact durable audio length. If no notification arrives
+within 2 s, read once on that connection. Otherwise retain evidence for reconciliation. Missing
+documents, OFF, EOF or a single receipt cannot authorize deletion.
+
+**Required qualification before release.** Test automatic selection without configuration and legacy discovery.
+Exercise the three modes separately. Turn Bluetooth off immediately
+after durable ACTIVE and before the first index GET. Interrupt the index, a marker page and the
+audio independently. Test a valid zero-marker snapshot, mixed-owner data, short or trailing bodies,
+wrong range, stale ETag, cross-grant access, STOP, expired credentials and restart between the two
+publications. Qualify issuance, firmware, SDK and App together before shipping compatible versions.

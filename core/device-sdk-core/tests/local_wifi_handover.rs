@@ -51,6 +51,60 @@ fn five_exact_posts_and_pinned_response_scope() {
     }
 }
 #[test]
+fn marked_posts_use_their_own_grant_and_domain() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+
+    let mut v = vector();
+    let original = v["grant_response"].to_string();
+    assert!(LocalWifiHandover::parse_marked(&original, 7, 2).is_err());
+    let g = &mut v["grant_response"];
+    g["format"] = Value::from("bota-local-wifi-handover-marked-v1");
+    assert!(LocalWifiHandover::parse_marked(&g.to_string(), 7, 2).is_err());
+    let mut envelope = STANDARD
+        .decode(g["handover_envelope_base64"].as_str().unwrap())
+        .unwrap();
+    envelope[..8].copy_from_slice(b"BOTAWFM1");
+    g["handover_envelope_base64"] = Value::from(STANDARD.encode(envelope));
+    let key = STANDARD
+        .decode(g["handover_key_base64"].as_str().unwrap())
+        .unwrap();
+    assert!(LocalWifiHandover::parse(&g.to_string(), 7, 2).is_err());
+    let mut h = LocalWifiHandover::parse_marked(&g.to_string(), 7, 2)
+        .unwrap()
+        .0;
+    for op in v["operations"].as_object().unwrap().values() {
+        let old = bytes(&op["request_hex"]);
+        let name = op["path"].as_str().unwrap().rsplit('/').next().unwrap();
+        let finish = if name == "finish" {
+            &old[48..172]
+        } else {
+            &[][..]
+        };
+        let post = h
+            .request(
+                name,
+                old[32..48].try_into().unwrap(),
+                &bytes(&v["prepared_hex"]),
+                finish,
+            )
+            .unwrap();
+        assert_eq!(post.body[0], 2);
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+        mac.update(b"bota/local-wifi/marked/v1/request");
+        let (message, tag) = post.body.split_at(post.body.len() - 32);
+        mac.update(message);
+        mac.verify_slice(tag).unwrap();
+        let mut response = bytes(&op["response_hex"]);
+        let status = op["http_status"].as_u64().unwrap() as u16;
+        assert!(h.response(&post.body, status, &response).is_err());
+        response[0] = 2;
+        assert!(h.response(&post.body, status, &response).is_ok());
+    }
+}
+
+#[test]
 fn rejects_mismatched_grants_owners_and_conflicting_request_ids() {
     let v = vector();
     for (key, bad) in [

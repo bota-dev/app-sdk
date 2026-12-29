@@ -105,9 +105,10 @@ function fixture(overrides = {}, scope = {}, gatt = (_context, body) => body()) 
     },
   };
   const controls = new JsDeviceControls({ core, ports: { ble, persistence: { namespace: 'test/customer' }, ...scope }, connection: () => current,
-    emit: (event, value) => events.push({ event, value }), gatt,
+    emit: (event, value) => events.push({ event, value }), gatt: (...args) => gatt(...args),
     onCleanupFailure(error, context) { cleanupFailures.push({ error, context }); cleanupFailed.resolve(error); } });
   return { controls, core, ble, calls, codecCalls, context, controller, subscribers, events, cleanupFailures, cleanupFailed,
+    setGatt(next) { gatt = next; },
     setConnection(next) { current = next; } };
 }
 
@@ -237,6 +238,186 @@ test('WiFi requires configuration authorization and subscribes before ordered gr
   assert.deepEqual(await f.controls.execute('scanWiFiNetworks', [device], f.context),
     { networks: [{ ssid: 'rust-wifi', quality: 80, isCurrent: true, isOpen: false }] });
   await f.controls.close();
+});
+
+function radioFixture(...frames) {
+  const f = fixture({ SERVICE_BOTA_LOCAL_WIFI: 'LOCAL_WIFI', CHAR_LOCAL_WIFI_RADIO_STATUS: 'RADIO_STATUS' });
+  const codec = f.core.codec;
+  const { createGeneratedJsCore } = loadSource('core.ts');
+  const core = createGeneratedJsCore();
+  f.core.codec = (name, request) => ['localWifiTransfer', 'planTransferToggle', 'encodeConnectionSettings', 'decodeConnectionSettings'].includes(name)
+    ? core.codec(name, request) : codec(name, request);
+  const read = f.ble.read;
+  f.ble.read = async (address, context) => {
+    const data = await read(address, context);
+    return address.characteristicUuid === 'RADIO_STATUS' ? Uint8Array.from(frames.shift() ?? []) : data;
+  };
+  const execute = (op, ...args) => f.controls.execute(op, [device, ...args], f.context, undefined, true);
+  const close = async () => { await f.controls.close(); core.dispose(); };
+  return { ...f, execute, close, generated: core };
+}
+
+const radioStatus = (mask, phase = 4, seq = 1) => [1, 15, mask, phase, 0, 2, 2, 0, seq, 0, 0, 0];
+
+test('transfer provisioning needs an independent grant, coexistence and current provisioning readiness', async () => {
+  const grant = { format: 'bota-wifi-config-v2', action: 'set', expiresAt: '2099-01-01T00:00:00Z' };
+  for (const frame of [[], radioStatus(8), radioStatus(1), radioStatus(7), radioStatus(9, 1), radioStatus(9, 5)]) {
+    const f = radioFixture(frame);
+    try {
+      await assert.rejects(f.execute('configureSecureWiFi', 'ssid', 'password', grant));
+      assert.equal(f.calls.some(([op, name]) => op === 'write' || name === 'AUTH_NONCE'), false);
+    } finally { await f.close(); }
+  }
+  for (const action of ['set', 'saved', 'disconnect']) {
+    const f = radioFixture(radioStatus(9), radioStatus(9));
+    try {
+      const result = action === 'saved' ? await f.execute('connectSavedWiFi', 'ssid', grant)
+        : await f.execute('configureSecureWiFi', action === 'set' ? 'ssid' : '', action === 'set' ? 'password' : '', { ...grant, action });
+      assert.deepEqual(result, { success: true });
+      assert.deepEqual(f.calls.filter(([op]) => op === 'write').map(([, name]) => name), ['WIFI_GRANT', 'WIFI_CREDENTIAL']);
+      assert.equal(f.calls.filter(([op, name]) => op === 'read' && name === 'RADIO_STATUS').length, 2);
+      assert.equal(f.subscribers.size, 0);
+    } finally { await f.close(); }
+  }
+});
+
+test('one transfer command holds the nonce through online authorization, fences late replies and handles ATT conflicts', async () => {
+  for (const mode of ['ok', 'rebind', 'wrong_nonce', 'expired', 'conflict', 'lost']) {
+    const f = radioFixture(radioStatus(9), radioStatus(9));
+    const nonce = '0a'.repeat(16);
+    const codec = f.core.codec;
+    f.core.codec = (op, query) => op === 'decodeHex' ? nonce : codec(op, query);
+    let usable = true;
+    const check = () => { if (!usable) throw Error('stale transfer'); };
+    const authorize = async (version, observed, signal) => {
+      assert.equal(version, 2);
+      assert.equal(observed, nonce);
+      assert.ok(!signal.aborted);
+      if (mode === 'lost') usable = false;
+      return { action: 'set', authNonce: mode === 'wrong_nonce' ? '00'.repeat(16) : nonce,
+        bindingGeneration: mode === 'rebind' ? 4 : 3, serialNumber: device.serialNumber, format: 'bota-wifi-config-v2',
+        expiresAt: new Date(mode === 'expired' ? 0 : Date.now() + 60000) };
+    };
+    const write = f.ble.write;
+    f.ble.write = async (...args) => {
+      if (mode === 'conflict') throw Object.assign(Error('busy'), { attErrorCode: 0x81 });
+      return write(...args);
+    };
+    try {
+      const run = () => f.execute('transferWiFi', { action: 'set', ssid: 'router', password: 'pw', bindingGeneration: 3 }, authorize, check);
+      if (mode === 'ok') assert.deepEqual(await run(), { success: true });
+      else if (mode === 'conflict') await assert.rejects(run, { code: 'wifi_radio_conflict' });
+      else await assert.rejects(run);
+      assert.equal(f.calls.filter(([op, name]) => op === 'read' && name === 'AUTH_NONCE').length, 1);
+      assert.deepEqual(f.calls.filter(([op]) => op === 'write').map(([, name]) => name),
+        mode === 'ok' ? ['WIFI_GRANT', 'WIFI_CREDENTIAL'] : []);
+      assert.equal(f.subscribers.size, 0);
+    } finally { await f.close(); }
+  }
+});
+
+test('cancelling stalled Wi-Fi authorization releases the transfer queue before a late grant arrives', async () => {
+  const f = radioFixture(radioStatus(9), radioStatus(9));
+  const nonce = '0a'.repeat(16);
+  const codec = f.core.codec;
+  f.core.codec = (op, query) => op === 'decodeHex' ? nonce : codec(op, query);
+  const entered = deferred(), grant = deferred();
+  const authorize = (_version, _nonce, signal) => {
+    entered.resolve(signal);
+    return grant.promise; // Token refresh can ignore cancellation.
+  };
+  const result = f.execute('transferWiFi', { action: 'set', ssid: 'router', password: 'pw', bindingGeneration: 3 },
+    authorize, () => {}).then(() => 'accepted', error => error.code);
+  try {
+    const signal = await Promise.race([entered.promise, result]);
+    assert.equal(signal.aborted, false);
+    f.controller.abort();
+    assert.equal(signal.aborted, true);
+    assert.equal(await Promise.race([result, new Promise(resolve => setImmediate(() => resolve('pending')))]), 'cancelled');
+    const next = { ...f.context, signal: new AbortController().signal };
+    assert.equal((await f.controls.execute('readWiFiStatus', [device], next)).status, 'connected');
+  } finally {
+    grant.resolve({ action: 'set', authNonce: nonce, bindingGeneration: 3, serialNumber: device.serialNumber,
+      format: 'bota-wifi-config-v2', expiresAt: new Date(Date.now() + 60000) });
+    await result;
+    await f.close();
+  }
+  assert.equal(f.calls.some(([op]) => op === 'write'), false);
+  assert.equal(f.subscribers.size, 0);
+});
+
+test('a late conflict before the first provisioning write leaves the GET and settings alone', async () => {
+  const f = radioFixture(radioStatus(9), radioStatus(1, 4, 2));
+  try {
+    await assert.rejects(f.execute('configureSecureWiFi', 'ssid', 'password',
+      { format: 'bota-wifi-config-v2', action: 'set', expiresAt: '2099-01-01T00:00:00Z' }), { code: 'operation_in_progress' });
+    assert.equal(f.calls.some(([op]) => op === 'write'), false);
+    assert.equal(f.subscribers.size, 0);
+    assert.ok(f.codecCalls.some(entry => entry.input?.Free));
+  } finally { await f.close(); }
+});
+
+test('an active AP requires coexistence and a verified STA toggle without modifying other settings', async () => {
+  for (const scenario of ['off', 'on', 'conflict', 'stale', 'readback', 'ack lost', 'unchanged after loss', 'implicit heartbeat']) {
+    const f = radioFixture(radioStatus(scenario === 'conflict' ? 4 : 5));
+    const heartbeat = scenario === 'implicit heartbeat' ? 0 : 0x83;
+    const initial = [2, scenario === 'on' ? 2 : 3, 1, 2, 3, 18, 18, 0, 60, heartbeat, 0, 1];
+    const desired = [...initial];
+    desired[1] ^= 1;
+    desired[11] = 0;
+    if (scenario === 'stale') desired[8] = 30;
+    const read = f.ble.read;
+    const writes = () => f.calls.filter(([op]) => op === 'write');
+    const write = f.ble.write;
+    let readbacks = 0;
+    f.ble.write = async (...args) => {
+      await write(...args);
+      if (scenario === 'ack lost' || scenario === 'unchanged after loss') throw Error('ATT timeout');
+    };
+    f.ble.read = async (address, context) => {
+      if (address.characteristicUuid !== 'DEVICE_SETTINGS') return read(address, context);
+      if (writes().length) readbacks++;
+      return Uint8Array.from(['readback', 'unchanged after loss'].includes(scenario) ? initial : writes().at(-1)?.[2] ?? initial);
+    };
+    try {
+      const settings = f.core.codec('decodeConnectionSettings', { bytes: desired });
+      const run = () => f.execute('writeConnectionSettings', settings);
+      if (scenario === 'conflict' || scenario === 'stale') {
+        await assert.rejects(run, { code: 'operation_in_progress' });
+        assert.deepEqual(writes(), []);
+      } else {
+        if (scenario === 'readback' || scenario === 'unchanged after loss') await assert.rejects(run, { code: 'invalid_response' });
+        else await run();
+        assert.equal(readbacks, 1);
+        assert.equal(f.calls.filter(([op, name]) => op === 'read' && name === 'WIFI_STATUS').length,
+          scenario === 'ack lost' || scenario === 'unchanged after loss' ? 1 : 0);
+        const expected = [...initial];
+        expected[1] ^= 1;
+        assert.deepEqual(writes().map(([, name, data]) => [name, data]), [['DEVICE_SETTINGS', expected]]);
+      }
+    } finally { await f.close(); }
+  }
+});
+
+for (const [reason, frame] of [['empty', []], ['unknown version', [2, ...radioStatus(2).slice(1)]]]) {
+  test(`a transfer scan treats an invalid RADIO_STATUS as busy (${reason})`, async () => {
+    const f = radioFixture(frame);
+    try {
+      await assert.rejects(f.execute('scanWiFiNetworks'), { code: 'operation_in_progress' });
+      assert.equal(f.calls.some(([op, name]) => op === 'write' || name === 'WIFI_SCAN'), false);
+      assert.equal(f.subscribers.size, 0);
+    } finally { await f.close(); }
+  });
+}
+
+test('a scan-only radio permits a concurrent scan without enabling router configuration', async () => {
+  const f = radioFixture(radioStatus(2), radioStatus(2));
+  try {
+    assert.equal((await f.execute('scanWiFiNetworks')).networks.length, 1);
+    await assert.rejects(f.execute('connectSavedWiFi', 'ssid',
+      { format: 'bota-wifi-config-v2', action: 'set', expiresAt: '2099-01-01T00:00:00Z' }), { code: 'operation_in_progress' });
+    assert.deepEqual(f.calls.filter(([op]) => op === 'write').map(([,name]) => name), ['WIFI_SCAN']);
+  } finally { await f.close(); }
 });
 
 test('certificate chunks are written sequentially without handwritten framing', async () => {
@@ -758,4 +939,100 @@ test('only a missing receipt after a completed Stop write identifies a Stop rece
     assert.equal(writes, 1);
     await f.controls.close();
   }
+});
+
+test('a retired scan fences late notifications until a new physical connection', async () => {
+  const f = radioFixture(radioStatus(2), radioStatus(2, 4, 2));
+  const codec = f.core.codec;
+  f.core.codec = (name, input) => ['encodeWiFiScanCommand', 'decodeWiFiScanUpdate'].includes(name)
+    ? f.generated.codec(name, input) : codec(name, input);
+  const dispatched = deferred();
+  let writes = 0;
+  f.ble.write = async () => {
+    const notify = f.subscribers.get('WIFI_SCAN');
+    if (++writes === 1) dispatched.resolve(notify);
+    else notify(Uint8Array.of(2, 1, 1, 66, 80, 1));
+  };
+  const next = () => f.controls.execute('scanWiFiNetworks', [device],
+    { ...f.context, operationId: 'control-2', signal: new AbortController().signal }, undefined, true);
+  try {
+    const first = f.execute('scanWiFiNetworks');
+    const late = await dispatched.promise;
+    f.controller.abort();
+    await assert.rejects(first);
+    const retry = next();
+    late(Uint8Array.of(2, 1, 1, 65, 80, 1));
+    await assert.rejects(retry, { code: 'unconfirmed_transition' });
+    assert.equal(writes, 1);
+    assert.equal(f.subscribers.size, 0);
+    f.setConnection({ device, generation: 'connection-2' });
+    assert.equal((await next()).networks[0].ssid, 'B');
+    assert.equal(writes, 2);
+  } finally { await f.close(); }
+});
+
+test('STA toggles recheck cancellation and physical generation when a queued GATT write starts', async () => {
+  for (const cancel of [true, false]) {
+    const f = radioFixture(radioStatus(5));
+    const initial = [2, 3, 1, 2, 3, 18, 18, 0, 60, 0x83, 0, 1];
+    const read = f.ble.read;
+    f.ble.read = async (address, context) => address.characteristicUuid === 'DEVICE_SETTINGS'
+      ? Uint8Array.from(initial) : read(address, context);
+    f.setGatt((_context, body) => {
+      if (f.calls.some(([op, name]) => op === 'remove' && name === 'RADIO_STATUS')) {
+        if (cancel) f.controller.abort();
+        else f.setConnection({ device, generation: 'replacement' });
+      }
+      return body();
+    });
+    try {
+      const desired = [...initial];
+      desired[1] ^= 1;
+      desired[11] = 0;
+      const settings = f.core.codec('decodeConnectionSettings', { bytes: desired });
+      await assert.rejects(f.execute('writeConnectionSettings', settings), { code: cancel ? 'cancelled' : 'identity_mismatch' });
+      assert.equal(f.calls.some(([op]) => op === 'write'), false);
+    } finally { await f.close(); }
+  }
+});
+
+test('a terminal scan rejection or ATT conflict permits a fresh scan on the same connection', async () => {
+  for (const conflict of [true, false]) {
+    const f = radioFixture(radioStatus(2), radioStatus(2, 4, 2));
+    const codec = f.core.codec;
+    f.core.codec = (name, input) => name === 'decodeWiFiScanUpdate'
+      ? f.generated.codec(name, input) : codec(name, input);
+    let writes = 0;
+    f.ble.write = async () => {
+      if (++writes === 1 && conflict) throw Object.assign(new Error('busy'), { attErrorCode: 0x81 });
+      f.subscribers.get('WIFI_SCAN')(writes === 1 ? Uint8Array.of(3, 0) : Uint8Array.of(2, 0));
+    };
+    try {
+      await assert.rejects(f.execute('scanWiFiNetworks'), { code: conflict ? 'wifi_radio_conflict' : 'protocol_rejected' });
+      assert.deepEqual((await f.execute('scanWiFiNetworks')).networks, []);
+      assert.equal(writes, 2);
+    } finally { await f.close(); }
+  }
+});
+
+test('an ATT conflict refreshes STA availability without retrying the rejected mutation', async () => {
+  const f = radioFixture(radioStatus(5), radioStatus(1, 4, 2));
+  const initial = [2, 3, 1, 2, 3, 18, 18, 0, 60, 0x83, 0, 1];
+  const read = f.ble.read;
+  let writes = 0;
+  f.ble.read = async (address, context) => address.characteristicUuid === 'DEVICE_SETTINGS'
+    ? Uint8Array.from(initial) : read(address, context);
+  f.ble.write = async () => {
+    writes++;
+    throw Object.assign(new Error('busy'), { attErrorCode: 0x81 });
+  };
+  try {
+    const desired = [...initial];
+    desired[1] ^= 1;
+    desired[11] = 0;
+    const settings = f.core.codec('decodeConnectionSettings', { bytes: desired });
+    await assert.rejects(f.execute('writeConnectionSettings', settings), { code: 'wifi_radio_conflict' });
+    assert.equal(writes, 1);
+    assert.equal(f.calls.filter(([op, name]) => op === 'read' && name === 'RADIO_STATUS').length, 2);
+  } finally { await f.close(); }
 });

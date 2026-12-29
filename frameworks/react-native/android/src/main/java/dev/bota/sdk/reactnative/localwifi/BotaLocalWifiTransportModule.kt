@@ -40,6 +40,7 @@ import org.json.JSONObject
 
 internal class PhoneWifiDisabled : IllegalStateException()
 internal class WifiTransferInterrupted : IllegalStateException()
+internal class WifiLeaseLost : IllegalStateException()
 
 internal fun checkPhoneWifi(state: Int?) {
     // isWifiEnabled also returns false while enabling or when the state is unknown.
@@ -68,6 +69,7 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
     // A system callback may finish native cleanup before the next JS read. Keep only
     // the interrupted lease ID, never its network, credentials or an old service.
     private var interruptedId: String? = null
+    private var interruptedHandover = false
     @Volatile private var destroyed = false
     @Volatile private var resumed = context.lifecycleState == LifecycleState.RESUMED
 
@@ -255,6 +257,8 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
     private fun invoke(promise: Promise, action: () -> Any?) {
         try { workers.execute {
             try { promise.resolve(action()) }
+            catch (_: SSLException) { promise.reject("invalid_certificate", "Local WiFi TLS verification failed.") }
+            catch (_: WifiLeaseLost) { promise.reject("local_wifi_lease_lost", "Local WiFi association lost.") }
             catch (_: WifiTransferInterrupted) { promise.reject("local_wifi_interrupted", "The connected Wi-Fi transfer was interrupted.") }
             catch (_: PhoneWifiDisabled) { promise.reject("local_wifi_disabled", "Turn on Wi-Fi on your phone and try again.") }
             catch (_: Exception) { promise.reject("local_wifi_unavailable", "Local WiFi operation failed") }
@@ -263,15 +267,25 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
     private fun entry(id: String): Entry = synchronized(registry) { checkNotNull(current?.takeIf { it.id == id }) }
     private fun connected(handle: String, promise: Promise, action: (Entry) -> Any?) = invoke(promise) {
         val owner = synchronized(registry) {
-            if (interruptedId == handle) throw WifiTransferInterrupted()
+            if (interruptedId == handle) {
+                if (interruptedHandover) throw WifiLeaseLost()
+                throw WifiTransferInterrupted()
+            }
             checkNotNull(current?.takeIf { it.id == handle })
         }
         try {
             checkTransfer(owner)
             action(owner)
         } catch (error: Exception) {
-            if (!owner.interruptedDuring(error, SystemClock.elapsedRealtime())) throw error
+            val handover = owner.lock.withLock { owner.handover }
+            if (!owner.interruptedDuring(error, SystemClock.elapsedRealtime())) {
+                if (handover && error is IOException && error !is SSLException && error !is ProtocolException) {
+                    throw WifiTransferInterrupted()
+                }
+                throw error
+            }
             retire(owner, systemInterruption = true)
+            if (handover) throw WifiLeaseLost()
             throw WifiTransferInterrupted()
         }
     }
@@ -399,7 +413,10 @@ internal class BotaLocalWifiTransportModule(private val context: ReactApplicatio
         // Keep retirement and submission atomic with respect to invalidate()/shutdown.
         synchronized(registry) {
             if (current !== captured || !captured.retire(keepPendingJoin, keepProtected, systemInterruption)) return
-            if (captured.interrupted) interruptedId = captured.id
+            if (captured.interrupted) {
+                interruptedId = captured.id
+                interruptedHandover = captured.handover
+            }
             workers.execute {
                 try { close(captured.id) } catch (_: Exception) { /* Retain the handle for explicit cleanup retry. */ }
             }

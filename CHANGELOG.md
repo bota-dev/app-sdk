@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Close an ordered Wi-Fi batch with the latest valid completed recording when the tail expires during a read. Keep uncertain FINISH results pending.
+
+- Keep marked Wi-Fi uploads recoverable after a pause. Allow permanent abandonment only for ordinary recordings and expose a local eligibility check for the current binding.
+
+- Keep one Local Wi-Fi hotspot across ordered authorization pages for more than eight recordings on paired 000B firmware and Dashboard. Expose `supportsLocalWifiSequence` separately from single-page support. Keep verified EOFs and the leader result when a sibling expires.
+
+- Reserve hotspot cleanup time once per Local Wi-Fi batch so a short recording can still finish after a long one. Keep individual grant deadlines and cloud confirmation requirements.
+
+- Require Local Wi-Fi `0005 = 02` for new SoftAP handovers. Keep BLE control for older devices, preserve prior grant history, and recover incomplete marked deliveries after staging data expires.
+
+- Preserve device settings during STA toggles and check receipt expiry and renewal in the shared Rust core. Use the same marked HTTPS capability checks for individual recordings and mixed batches.
+
+- Add capability-gated React Native SoftAP batch transfers, marked HTTPS delivery, radio controls during transfer, and whole-file retry when a checkpoint cannot be reused. Retry device confirmation separately and let the original owner abandon eligible pending deliveries.
+
 ## 2.0.0-beta.28 (candidate)
 
 - React Native apps can start one foreground Bluetooth connection from a

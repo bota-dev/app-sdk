@@ -634,7 +634,7 @@ const mapPendingRecording = (value: NativePendingRecording): DeviceRecording | B
 const bytesToHex = (value: Uint8Array): string =>
   Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-const toNativeConnectionSettings = (settings: DeviceConnectionSettings) => ({
+export const toNativeConnectionSettings = (settings: DeviceConnectionSettings) => ({
   enabledConnections: settings.enabled_connections,
   heartbeatEnabledConnections:
     settings.heartbeat_enabled_connections ?? { wifi: true, cellular: true },

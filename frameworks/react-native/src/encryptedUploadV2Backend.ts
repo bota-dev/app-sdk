@@ -74,8 +74,19 @@ export type EncryptedUploadV2PendingCreate =
   | { phase: 'recording_create_unknown' }
   | { phase: 'session_create_unknown'; recordingId: string };
 export interface EncryptedUploadV2SyncTarget {
+  /** Ordered, fresh or resumable captures following the head. Admission is conditional on B1 discovery. */
+  batch?: {
+    recordings: readonly BotaEncryptedUploadV2Recording[];
+    resumeOnly?: readonly boolean[];
+    onState(index: number, state: EncryptedUploadV2RecoveryState): Promise<void>;
+    onAccepted(index: number): Promise<void>;
+    onStored(index: number): Promise<void>;
+    onProgress?(index: number, completed: string, total: string): void;
+  };
   /** Set false when app evidence rules out creation even without a local session pointer. */
   allowCreate?: boolean;
+  /** Require the original local Wi-Fi publication, its saved EOF and a terminal confirmation. */
+  confirmationOnly?: boolean;
   /** Optional evidence from the same private legacy session journal. Never log these fields. */
   priorAuthorizationNonceSha256?: string;
   priorRecoveryNonceBase64?: string;
@@ -96,8 +107,15 @@ export interface EncryptedUploadV2SyncTarget {
 }
 
 export interface EncryptedUploadV2Backend {
+  readonly supportsLocalWifiBatch?: boolean;
+  /** This runtime preserves the full ordered selection across signed pages. */
+  readonly supportsLocalWifiSequence?: boolean;
+  readonly supportsLocalWifiAbandon?: boolean;
+  /** Inspect the bound local index only. The server checks eligibility again. */
+  canAbandonLocalWifiDelivery?(target: { deviceId: string; serialNumber: string; bindingGeneration: number; captureKey: string }): Promise<boolean>;
+  readonly supportsConfirmationOnly?: boolean;
   /** One cloud-only pass for an authenticated binding. Use wake on network or user events. */
-  resumeLocalWifiDeliveries?(target: { deviceId: string; bindingGeneration: number; wake: boolean; signal?: AbortSignal;
+  resumeLocalWifiDeliveries?(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
       shouldResume?: (captureKey: string) => Promise<boolean> }):
     Promise<Array<{ captureKey: string; uuid: string; generation: number; state: import('./jsHost/localWifiDelivery').LocalWifiRecoveryResult }>>;
   /** Local route hint only. Older adapters or journals without a known route return undefined. */
@@ -146,6 +164,10 @@ export function createManagedEncryptedUploadV2Backend(
     if (disposed || config.signal.aborted || target.signal?.aborted) throw new Error('Encrypted upload cancelled');
     const pending = target.pendingCreate && { ...target.pendingCreate };
     const { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64 } = target;
+    if (target.confirmationOnly && (native.supportsConfirmationOnly !== true || !native.prepareWithRecovery ||
+        target.transport !== 'local_wifi' || allowCreate !== false || pending || target.batch)) {
+      throw new Error('Confirmation-only recovery is unavailable');
+    }
     const importedNonce = priorAuthorizationNonceSha256 !== undefined || priorRecoveryNonceBase64 !== undefined;
     if ((allowCreate !== undefined && typeof allowCreate !== 'boolean')
       || (importedNonce && (!target.priorUpload?.sessionId || !target.priorUpload.ownerRevision || pending))) {
@@ -236,6 +258,10 @@ export function createManagedEncryptedUploadV2Backend(
           prepared = native.prepareWithRecovery
             ? await native.prepareWithRecovery(input, pending?.phase, target.onRecoveryState,
               { allowCreate, priorAuthorizationNonceSha256, priorRecoveryNonceBase64,
+                ...(target.confirmationOnly ? { confirmationOnly: true } : {}),
+                ...(target.transport === 'local_wifi' && target.batch?.recordings.length ? {
+                  batch: { ...target.batch, recordings: target.batch.recordings.map(r => capture(device,r,target).recording) }
+                } : {}),
                 ...(target.onHandoverState ? { onHandoverState: target.onHandoverState } : {}) })
             : await native.prepare(input);
         } catch (error) {
@@ -318,14 +344,35 @@ export function createManagedEncryptedUploadV2Backend(
       }
     }
   }
+  const deliveryScope = (target: { deviceId: string; bindingGeneration: number }) => ({
+    apiOrigin, apiBasePath: path, scopeKey: config.scopeKey, accountId: config.accountId,
+    projectId: config.projectId, endUserId: config.endUserId, organizationId: config.organizationId ?? '',
+    environment: config.environment, deviceId: target.deviceId, bindingGeneration: target.bindingGeneration,
+  });
   const backend: EncryptedUploadV2Backend = {
     ...(native?.listOfflineDeliveries && native.resumeOfflineDelivery ? {
-      async resumeLocalWifiDeliveries(target: { deviceId: string; bindingGeneration: number; wake: boolean; signal?: AbortSignal;
+      supportsConfirmationOnly: native.supportsConfirmationOnly === true,
+      supportsLocalWifiBatch: typeof native.downloadAcceptedBatch === 'function',
+      supportsLocalWifiSequence: native.supportsLocalWifiSequence === true && typeof native.downloadAcceptedBatch === 'function',
+      supportsLocalWifiAbandon: !!native.abandonOfflineDelivery,
+      async canAbandonLocalWifiDelivery({deviceId, bindingGeneration, serialNumber, captureKey}) {
+        if (disposed || config.signal.aborted || !native.abandonOfflineDelivery || !serialNumber ||
+            !/^[0-9a-f]{64}$/.test(captureKey)) return false;
+        const scope = deliveryScope({deviceId, bindingGeneration});
+        const rows = await native.listOfflineDeliveries!(JSON.stringify(scope), config.signal);
+        return !disposed && !config.signal.aborted && rows.some(row => {
+          const {input, key} = JSON.parse(row);
+          return key === captureKey && input.scope.serialNumber === serialNumber &&
+            (input.recording.markersRequired === undefined || input.recording.markersRequired === false);
+        });
+      },
+      async resumeLocalWifiDeliveries(target: { deviceId: string; serialNumber?: string; bindingGeneration: number; wake: boolean; abandonCaptureKey?: string; signal?: AbortSignal;
       shouldResume?: (captureKey: string) => Promise<boolean> }) {
         target = { ...target };
-        const scope = { apiOrigin, apiBasePath: path, scopeKey: config.scopeKey, accountId: config.accountId,
-          projectId: config.projectId, endUserId: config.endUserId, organizationId: config.organizationId ?? '',
-          environment: config.environment, deviceId: target.deviceId, bindingGeneration: target.bindingGeneration };
+        const abandon = target.abandonCaptureKey;
+        if (abandon !== undefined && (!native.abandonOfflineDelivery || !target.serialNumber || !target.wake ||
+            !/^[0-9a-f]{64}$/.test(abandon))) throw new Error('Invalid cancellation scope');
+        const scope = deliveryScope(target);
         const controller = new AbortController();
         let id: string | undefined;
         let settle!: () => void;
@@ -358,17 +405,21 @@ export function createManagedEncryptedUploadV2Backend(
           for (const row of rows) {
             check();
             const { input, key } = JSON.parse(row);
+            if (target.serialNumber !== undefined && input.scope.serialNumber !== target.serialNumber) continue;
+            if (abandon !== undefined && abandon !== key) continue;
             if (target.shouldResume && !await target.shouldResume(key)) continue;
             check();
             id = 'offline-wifi-' + (++nextDelivery);
             try {
-              const state = await native.resumeOfflineDelivery!(JSON.stringify({ ...input, operationId: id }), target.wake);
+              const request = JSON.stringify({ ...input, operationId: id });
+              const state = abandon !== undefined
+                ? await native.abandonOfflineDelivery!(request) : await native.resumeOfflineDelivery!(request, target.wake);
               results.push({ captureKey: key as string, uuid: input.recording.uuid as string, generation: input.recording.generation as number, state });
             } catch (error) { failure ??= error; }
             finally { id = undefined; }
           }
           check();
-          if (failure) throw failure;
+          if (failure && (!results.length || abandon !== undefined)) throw failure;
           return results;
         } finally {
           subscription.remove();

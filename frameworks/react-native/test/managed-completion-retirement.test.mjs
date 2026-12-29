@@ -12,6 +12,11 @@ const OP = '00112233-4455-6677-8899-aabbccddeeff', SESSION = '11112233-4455-6677
 const hash = value => createHash('sha256').update(value).digest();
 const hex = value => hash(value).toString('hex');
 const authorization = Buffer.alloc(408, 7), receipt = Buffer.alloc(336, 8), manifest = Buffer.alloc(580, 9), ciphertext = Buffer.alloc(900, 10);
+receipt.write('BOTARCPT');
+receipt.writeUInt16LE(2, 8);
+receipt.writeUInt16LE(receipt.length, 10);
+receipt.writeBigUInt64LE(1704067100n, 32);
+receipt.writeBigUInt64LE(1704067100n + 30n * 86400n, 40);
 const recording = { uuid: '22112233-4455-6677-8899-aabbccddeeff', generation: 3, storageFormat: 3,
   ciphertextLength: '900', ciphertextSha256: hex(ciphertext), startedAtMs: '1704067200123', durationMs: '1000', plaintextLength: '608' };
 const evidence = { ciphertext_length: '900', ciphertext_sha256: [...hash(ciphertext)], manifest_length: 580, manifest_sha256: [...hash(manifest)] };

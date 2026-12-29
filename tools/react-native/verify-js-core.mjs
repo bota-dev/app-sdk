@@ -36,6 +36,9 @@ runBoundModelConformance(codec, (response, label) => {
 (actual, expected, message) => assert.deepEqual(actual, expected, message));
 call({ version: 1, action: 'status' });
 codec('protocolMetadata', {});
+for (const bytes of [[1, 8, 0], [2, 8, 0, 64], [1, 7, 0, 64], [1, 8, 0, 8], [1, 8, 2, 1]]) {
+  assert.equal(codec('localWifiTransfer', { op: 'BatchSequence', bytes, total: 9, nonce: Array(16).fill(7) }).ok, false);
+}
 {
   const fixture = JSON.parse(readFileSync(resolve(root, 'protocol/vectors/firmware-logs-v1.json'), 'utf8'));
   const frames = fixture.frames.map(hex => Array.from(Buffer.from(hex, 'hex')));
@@ -152,6 +155,12 @@ const extendedCapability = codec('decodeEncryptedUploadV2Capabilities', {
 assert.equal(extendedCapability.ok, true);
 assert.equal(extendedCapability.result.flags, 0x77f);
 const uploadDiscovery = codec('protocolMetadata', {});
+for (const total of [9, 16, 17, 64, 65]) {
+  const pages = codec('localWifiTransfer', { op: 'BatchSequence', bytes: [1, 8, 0, 64],
+    total, nonce: Array(16).fill(7) });
+  assert.equal(pages.ok, total <= 64);
+  if (total === 17) assert.deepEqual(pages.result.map(page => page.count), [8, 7, 2]);
+}
 assert.equal(uploadDiscovery.result.SERVICE_BOTA_UPLOAD_EXTENSIONS, 'B07A000D-0000-1000-8000-00805F9B34FB');
 assert.equal(uploadDiscovery.result.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, 'B07A000D-0001-1000-8000-00805F9B34FB');
 const localCapabilities = [2, 2, 16, 0, 31, 0, 0, 0, 3, 0, 185, 0, 182, 0, 182, 0];
@@ -175,7 +184,11 @@ assert.equal(codec('acceptEncryptedUploadV2SignedBlobResult', { blobKind: 8, wri
 const handover = JSON.parse(readFileSync(resolve(root, 'core/device-sdk-core/tests/fixtures/local-wifi-handover.json'), 'utf8'));
 const localRpc = input => codec('localWifiTransfer', input).result;
 const handoverBytes = hex => [...Buffer.from(hex, 'hex')];
-assert.equal(localRpc({ op: 'HandoverCapability', bytes: [1] }), true);
+assert.equal(localRpc({ op: 'HandoverCapability', bytes: [1] }), false);
+assert.equal(localRpc({ op: 'HandoverCapability', bytes: [2] }), true);
+assert.equal(codec('localWifiTransfer', { op: 'HandoverCapability', bytes: [3] }).ok, false);
+assert.equal(localRpc({ op: 'MarkerHttpsCapability', bytes: [1] }), true);
+assert.equal(codec('localWifiTransfer', { op: 'MarkerHttpsCapability', bytes: [2] }).ok, false);
 const pair = localRpc({ op: 'HandoverCreate', session_id: '7', owner_revision: 2,
   response_json: JSON.stringify(handover.grant_response) });
 for (const [name, vector] of Object.entries(handover.operations)) {
