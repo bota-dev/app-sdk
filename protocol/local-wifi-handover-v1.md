@@ -444,7 +444,9 @@ ID, owner, outcome and PREPARED or EOF evidence at commit, finish and teardown. 
 Retain the last eight terminal records for at most 24 h from signed issuance, evict oldest first and
 wipe on unbind or factory reset. Use monotonic elapsed time within one boot and a fresh signed
 server time on reconnect. Treat unverifiable age or corrupt data as unknown. Keep required recording
-ownership and receipt state separately.
+ownership and receipt state separately. The eight-entry limit applies to full terminal history.
+Keep the [per-grant OFF records](local-wifi-transfer-extensions.md#scoped-off-on-trusted-ble)
+for the entire installed selection separately.
 
 **Trusted BLE readback.** After release, use fresh online kind 7 on a new transport and confirm the
 key. On 0002/0003 use existing profile-2 AEAD and counters. Reserve `0x13 LOCAL_RESULT_QUERY` with
@@ -670,9 +672,14 @@ require joint approval, security review, matched vectors and board qualification
   audio authorization prefix hash where §9 requires it.
 3. Under the current protected LOCAL_WIFI control key use PREPARE_MARKER_HTTPS 0x32, same
   84 bytes as 0x30 except the operation. A legacy 0x30 must retain legacy behavior. Freeze the
-  immutable marker snapshot at admission. Correlate PREPARED, the original 580-byte audio manifest
-  and a protected MARKER_DESCRIPTOR 0xB2 to the same transport. The 116-byte descriptor is a
-  commitment. It contains no marker document bytes.
+  immutable marker snapshot at admission. Check its actual size and page count against the
+  applicable limits before acknowledging the 0002 write. For a capacity overflow return ATT
+  application error `0x82` on the 0x32 Write Request. Preserve the original and every marker.
+  Do not send successful PREPARED or 0xB2, preaccept, downgrade or start the AP. The SDK handles
+  a failed write. An acknowledged write cannot receive a later ATT rejection.
+  On success send PREPARED, the complete 580-byte audio manifest, then one separate protected
+  MARKER_DESCRIPTOR 0xB2 on 0003 EVENT, all on the same transport. The 116-byte plaintext
+  descriptor (136 bytes protected) commits to the documents without carrying their bytes.
 4. Use the original scoped session. Under the §7.1 session root, POST
   /preaccept-marked-manifest carries the ordinary identity, manifest_base64, descriptor_base64,
   control_envelope_base64 (the 509-byte kind 7 envelope) and bundle_authorization_sha256
@@ -696,6 +703,11 @@ require joint approval, security review, matched vectors and board qualification
 | 20 | 32 | Capture context digest from the validated kind 5 marker authorization. |
 | 52 | 32 | SHA-256 of the exact binary index. |
 | 84 | 32 | SHA-256 of the exact concatenation of the seal and pages. |
+
+For the 16-data-page trial, each page holds up to 186 useful bytes. One physical segment with
+54 markers uses 128 + 52 × 54 = 2,936 bytes. With the seal this yields N = 17. The fixed sample
+has a 612-byte index and Lm = 6,592 bytes. With 55 markers the 2,988 bytes exceed 2,976.
+Recalculate for multiple segments. The wire maximum above does not require larger device storage.
 
 The paired marked grant format `bota-local-wifi-handover-marked-v1` uses a distinct signed purpose,
 magic BOTAWFM1 and HPKE info bota-local-wifi-handover-marked-v1. Retain the §3 suite, byte lengths

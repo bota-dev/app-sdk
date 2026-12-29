@@ -266,9 +266,11 @@ the earliest admission cutoff or on BLE disconnect before commit.
 
 Write the signed BOTAWFB1 envelope to 0008 with ATT response in contiguous fragments.
 Limit each write to the lesser of MTU minus three and 512 bytes. Each starts with version 01, flags (bit 0 first, bit 1 last, all others zero), total u16 BE,
-offset u16 BE, followed by payload. First starts at zero. On final response require a
-readback of 01, count, batch ID (16), SHA-256 of the entire signed envelope (32).
-The acknowledgement is single-use. Validate all entries and pin the ordered list and its
+offset u16 BE, followed by payload. First starts at zero.
+After the last successful write of each page, read 50 bytes once on the same characteristic
+(0008 for a single page, 000B for each ordered page). Do not wait for a notification.
+The single-use readback contains 01, count, batch ID (16) and SHA-256 of the entire signed
+envelope (32). Validate all entries and pin the ordered list and its
 unique grants atomically. Refuse context reuse across lists. Retain the binding through
 OFF. Never downgrade a failed installation.
 
@@ -380,7 +382,9 @@ A missing phone record alone cannot establish whether firmware replied.
    The phone sends X-Bota-Partial-Delivery and X-Bota-Off-Grant on the original /recover
    request. Obtain a fresh nonce and signed successor with the original marker requirement.
    Replay a lost response with the same nonce. Keep only one active writer.
-4. Qualify the [0009 prefix proposal](../FIRMWARE_PROTOCOL.md#local-wi-fi-prefix-proposal-on-bes).
+4. For this round return `01 01` on [0009](../FIRMWARE_PROTOCOL.md#local-wi-fi-prefix-proposal-on-bes).
+   Only a verified BLE checkpoint can be reused. Keep the BLE 0x22 / 0x46 / 0x45 exchange.
+   Qualify `01 03` and proposals using a Wi-Fi prefix in the next round.
    For a valid shorter or zero checkpoint use the existing 0x46 reconciliation rules.
    Without prefix support, start at zero under the new owner. Re-read the manifest, markers
    and EOF. Invalid evidence, an unknown OFF result or an authorization failure must stop
@@ -396,8 +400,15 @@ Bit 1 grants no additional authority. Reject unknown bits. Require ATT MTU at le
 Write 01 01, the exact 16-byte grant ID and a fresh 16-byte challenge with response.
 The next read returns the exact 34-byte request followed by 00 only after all resources
 for this grant are released. Scope the reply to the connection and consume it once.
-Retain grant identity across reboot. Unknown IDs, disconnect, CLOSING and timeouts
-cannot prove OFF. Storage STATUS_V2 is on a separate service.
+Persist compact grant identities and release results across reboot for the entire installed
+selection. Keep unresolved entries until confirmed terminal or legitimately replaced. Do not
+evict them with the eight-entry, 24-hour terminal history. Refuse new work if space is insufficient.
+This does not extend grant validity. Clear records on unbind or factory reset. Unknown IDs,
+mismatched echoes, disconnect, CLOSING and timeouts cannot prove OFF. Storage STATUS_V2 is separate.
+
+For this round qualify 64 entries on one AP with 000B = `01 08 00 40`. After release and again
+after reboot, query entries 1, 8, 9 and 64 with fresh challenges and test an unknown grant.
+This does not require 64 full EOF histories.
 
 Test ordinary A, marked B and ordinary C with one LINK_OPEN, one join and one CLOSE.
 Leave 20 seconds on B with several minutes on the batch and enough time to finish B.
