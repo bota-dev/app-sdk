@@ -1,0 +1,44 @@
+{
+  "protocolVersion": 1,
+  "revision": "2026-12-15-rc1",
+  "status": "interop-only",
+  "gatt": {
+    "service": "B07A0005-0000-1000-8000-00805F9B34FB",
+    "discovery": { "uuid": "B07A0005-0009-1000-8000-00805F9B34FB", "access": ["read"] },
+    "control": { "uuid": "B07A0005-000A-1000-8000-00805F9B34FB", "access": ["writeWithResponse", "indicate"] }
+  },
+  "discoveryFields": ["local_version:u8", "binding_type:u8", "phase:u8", "reason:u8", "local_flags:u16le"],
+  "types": { "none": 0, "online": 1, "local": 2 },
+  "phases": { "clean": 0, "claiming": 1, "occupied": 2, "protected": 3 },
+  "reasons": { "none": 0, "revoked": 1, "erasing": 2, "eraseFailed": 3, "inconsistent": 4 },
+  "flags": { "bindAuth": 1, "catalog": 2, "markers": 4, "localOta": 8, "verifiedRetirement": 16 },
+  "commands": {
+    "factory_cert": 2, "bind_begin": 3, "bind_reveal": 4, "bind_poll": 5, "bind_confirm": 6, "bind_cancel": 7,
+    "auth_begin": 17, "auth_finish": 18, "get_state": 19, "list": 48, "catalog_event": 112
+  },
+  "reservations": {
+    "open": 49, "window_ack": 50, "finish": 51, "marker_page": 52, "local_delete": 53,
+    "delete_status": 54, "abort": 55, "window_end": 113,
+    "ota_start": 80, "ota_commit": 81, "ota_cancel": 82, "ota_status": 83,
+    "retirement_submit": 84, "retirement_query": 85
+  },
+  "unavailable": [8, 96, 97],
+  "statuses": {
+    "ok": 0, "storage": 2, "fragment": 3, "already_paired": 4,
+    "busy": 16, "wait": 17, "timeout": 18, "mismatch": 19, "protected": 20, "auth": 21,
+    "invalid": 22, "unsupported": 23, "state": 24, "not_found": 25, "integrity": 26,
+    "checkpoint": 27, "no_space": 28, "policy": 29, "internal": 30, "unknown": 31
+  },
+  "certificate": { "maxCount": 4, "maxDerBytes": 4096, "maxChainBytes": 8192, "maxReplyBytes": 8194 },
+  "examples": {
+    "clean": "010000000300",
+    "local": "010202000300",
+    "inconsistent": "010003040300",
+    "pollWait": "0511",
+    "finishFailure": "1215",
+    "testD2C": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "testTranscriptHash": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "testBindingId": "404142434445464748494a4b4c4d4e4f",
+    "finishSuccess": "011200000000000000001200000018ba0270efa5e29455261428e508026ab6fe948802cbbcc421853b503cd61b191fa0"
+  }
+}

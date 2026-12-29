@@ -160,10 +160,14 @@ back from the exact device. BLE delivery always restarts at offset zero.
 
 ### Factory reset
 
-Reset is a closed loop: grant, `0x06` with the binding generation, exact device
-result, durable save, receipt `0x0A`, then removal of the saved result. Recovery
-can send only the receipt. Deprovision is a separate command that keeps
-recordings.
+[FactoryReset](core/device-sdk-core/src/workflow/reset.rs) separates an explicit
+request from receipt recovery. Select the target from the original binding.
+Online uses the device's TLS stream and a matching authenticated cloud command.
+Opt-in Local uses the installation's protected slot and a signed device result.
+The [integration guide](docs/parity/factory-reset-modes.md) describes both.
+
+The existing legacy path still saves the exact result of `0x06` before sending
+receipt `0x0A`. Deprovision is a separate command that keeps recordings.
 
 ## Repository Shape
 
@@ -205,7 +209,7 @@ revisions and the rules for changing them are in
 
 The host application owns accounts and authorization, the device enforces grants
 and signatures, and the backend holds the decryption private keys. The SDK never
-receives those keys. A factory reset ends only when the backend has the
+receives those keys. An Online reset ends only when the backend has the
 authenticated receipt from the physical device. The rules are in
 [AGENTS.md](AGENTS.md#security-and-device-safety) and
 [Device security](docs/architecture/device-security.md).

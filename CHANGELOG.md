@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rust integrations can start a confirmed factory reset and recover its receipt
+  through the same interface for Online and opt-in Local devices. Recovery
+  cannot resubmit a reset. Local support requires a qualified board profile and
+  remains disabled in published packages.
+
 - On the React Native JavaScript runtime, client presence reports a session ID
   the API accepts. Before, the API rejected the ID, and a device could show
   Offline while the app relayed its heartbeats.

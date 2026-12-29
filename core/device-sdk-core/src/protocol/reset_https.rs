@@ -21,6 +21,18 @@ pub fn reset_https_state(cap: &[u8]) -> Result<u8, DeviceSdkError> {
     }
 }
 
+pub(crate) fn validate_reset_command_id(id: &str) -> Result<(), DeviceSdkError> {
+    let suffix = id.strip_prefix("cmd_").ok_or_else(rejected)?;
+    if !(1..=60).contains(&suffix.len())
+        || !suffix
+            .bytes()
+            .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'-'))
+    {
+        return Err(rejected());
+    }
+    Ok(())
+}
+
 pub struct ResetHttps {
     sid: u32,
     mode: u8,
@@ -65,14 +77,7 @@ impl ResetHttps {
         };
         let mut bytes = stream.frame(wire::RESET_HTTPS_OPEN, 0, &stream.echo());
         if let Some((id, session)) = claim {
-            let suffix = id.strip_prefix("cmd_").ok_or_else(rejected)?;
-            if !(1..=60).contains(&suffix.len())
-                || !suffix
-                    .bytes()
-                    .all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'-'))
-            {
-                return Err(rejected());
-            }
+            validate_reset_command_id(id)?;
             bytes.extend_from_slice(session);
             bytes.extend_from_slice(&Sha256::digest(id.as_bytes()));
         }

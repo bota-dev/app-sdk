@@ -1,6 +1,7 @@
 //! Opt-in Local pairing on an exclusive BLE connection. Run on a worker.
 //! Host calls must obey their absolute deadlines, including queued operations.
-//! No online fallback, retry of an ambiguous write, reset or credential deletion.
+//! No online fallback or automatic retry of an ambiguous write.
+//! Retirement requires an explicit, separately qualified profile.
 
 use super::{
     BindStart, DeviceSdkError, ErrorCode, LocalSession, Operation, Reconnect,
@@ -10,6 +11,7 @@ use super::{
 use zeroize::Zeroizing;
 
 mod catalog;
+pub(super) mod retirement;
 
 #[cfg(test)]
 mod tests;
@@ -259,13 +261,26 @@ impl<C: Channel> Link<'_, C> {
         }
         Ok(())
     }
-    fn discover(&mut self, intent: Intent<'_>) -> Result<Discovery, DeviceSdkError> {
+    fn discovery(&mut self) -> Result<Discovery, DeviceSdkError> {
         let end = self.after(IO_MS);
         self.check(end)?;
         let d = self.io.discover(self.generation, end)?;
         self.check(end)?;
+        Ok(d)
+    }
+    fn discover(&mut self, intent: Intent<'_>) -> Result<Discovery, DeviceSdkError> {
+        let d = self.discovery()?;
         check_state(&d, intent)?;
         Ok(d)
+    }
+    fn identity(
+        &mut self,
+        serial: &str,
+        policy: &FactoryPolicy<'_>,
+    ) -> Result<identity::VerifiedIdentity, DeviceSdkError> {
+        let kind = self.commands.factory_cert;
+        let reply = self.raw(&[kind], 8194, self.after(CHAIN_MS))?;
+        identity::verify(serial, &chain(plain_result(kind, &reply)?)?, policy)
     }
     fn raw(&mut self, msg: &[u8], max: usize, end: u64) -> Result<Vec<u8>, DeviceSdkError> {
         self.check(end)?;
@@ -410,9 +425,7 @@ pub fn connect<'a, C: Channel>(
     commands.validate()?;
     link.check(link.after(PAIR_MS))?;
     let discovery = link.discover(intent)?;
-    let reply = link.raw(&[commands.factory_cert], 8194, link.after(CHAIN_MS))?;
-    let wire = plain_result(commands.factory_cert, &reply)?;
-    let identity = identity::verify(&discovery.serial, &chain(wire)?, policy)?;
+    let identity = link.identity(&discovery.serial, policy)?;
     let serial = identity.serial();
     let leaf = identity.leaf_hash();
     let previous = store.load(serial, leaf)?;
@@ -439,7 +452,7 @@ pub fn connect<'a, C: Channel>(
     }
     link.check(expires)?;
     Ok(Authenticated {
-        serial: serial.to_owned(),
+        identity,
         active: Some((link, session)),
         expires,
         binding_id,
@@ -449,7 +462,7 @@ pub fn connect<'a, C: Channel>(
 /// Owns the live authenticated channel. Drop closes this exact generation.
 /// Use the typed operations on this handle. Traffic keys stay inside the SDK.
 pub struct Authenticated<'a, C: Channel> {
-    serial: String,
+    identity: identity::VerifiedIdentity,
     active: Option<(Link<'a, C>, LocalSession)>,
     expires: u64,
     binding_id: [u8; 16],
@@ -459,7 +472,7 @@ impl<C: Channel> Authenticated<'_, C> {
         self.binding_id
     }
     pub fn serial(&self) -> &str {
-        &self.serial
+        self.identity.serial()
     }
     /// Last authenticated capabilities. Zero once the handle is retired.
     pub fn features(&self) -> u16 {

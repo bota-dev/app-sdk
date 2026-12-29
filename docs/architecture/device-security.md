@@ -74,6 +74,20 @@ physical acceptance. See [BLE link security](../parity/ble-link-security.md).
 
 ## Factory reset
 
+Choose the mode from the verified binding. An outage cannot change who may
+authorize a reset. See the [Rust host contract](../parity/factory-reset-modes.md)
+for recovery and the evidence required to report erasure.
+
+- For enrolled Online devices, only the device can accept the signed action
+  and send the authenticated completion. A phone may transport the device's
+  TLS stream. The SDK never converts a lifecycle refusal into a legacy grant.
+- The experimental Local profile requires proof of ownership, an atomic
+  operation record and a signed result for the original binding. A revoked
+  owner can leave data on the device. Never derive erasure from revocation.
+- Keep lost or unverified results unresolved. Never recover by resubmitting.
+
+### Legacy Online grant and receipt
+
 - Only a 179-byte dedicated envelope with the exact requested generation may
   start reset. Reject 171-byte deprovision grants, without fallback.
 - Core writes `0x06` followed by the u32BE generation. Receipt recovery sends no
