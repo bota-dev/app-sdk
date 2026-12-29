@@ -74,12 +74,6 @@ physical acceptance. See [BLE link security](../parity/ble-link-security.md).
 
 ## Factory reset
 
-- On enrolled devices use the [signed lifecycle relay](../../protocol/manifest/ble-reset-v1.md)
-  only with compatible firmware. The App carries opaque evidence and sealed
-  replies. A transfer result cannot authorize a wipe or confirm completion.
-
-### Legacy factory reset
-
 - Only a 179-byte dedicated envelope with the exact requested generation may
   start reset. Reject 171-byte deprovision grants, without fallback.
 - Core writes `0x06` followed by the u32BE generation. Receipt recovery sends no

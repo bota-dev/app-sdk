@@ -809,14 +809,6 @@ for release and verification boundaries.
 
 ## Authenticated Factory Reset
 
-For lifecycle-enrolled devices, see the proposed
-[phone relay contract](protocol/manifest/ble-reset-v1.md). The JS runtime
-offers `devices.readFactoryResetEvidence(device)` for opaque evidence and
-`relayCloudCommand` for the sealed response. Require companion firmware
-before enabling this path. Never fall back from signed lifecycle admission.
-
-### Legacy reset grant
-
 Remove-only deprovision (`05`) is not destructive-reset authorization.
 Use the current nonce, exact backend reset command and binding generation to
 obtain the dedicated 179-byte reset envelope. It contains a generation u32BE
