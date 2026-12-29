@@ -28,6 +28,37 @@ import org.junit.Test
 
 class NetworkHostTest {
     @Test
+    fun onlyAnExactForcedFirmwareBlobCanAuthorizeTransfer() = kotlinx.coroutines.runBlocking {
+        val payload = "firmware".encodeToByteArray()
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+        val server = MockWebServer()
+        server.start()
+        try {
+            val destination = Files.createTempFile("bota-release", ".ufw")
+            var writes = 0
+            for (size in listOf(9L, 7L, 8L, 8L, 8L)) {
+                server.enqueue(MockResponse().setBody("firmware"))
+                OkHttpNetworkHost().use { host ->
+                    val validHash = server.requestCount != 2
+                    val validCRC = server.requestCount != 3
+                    val expected = size == 8L && validHash && validCRC
+                    val crc = java.util.zip.CRC32().apply { update(payload) }.value.toUInt()
+                    host.registerDownload(7u, Request.Builder().url(server.url("/image")).build(), destination,
+                        FirmwareAdmission(size, if (validHash) sha else ByteArray(32), if (validCRC) crc else 0u) {
+                            assertArrayEquals(payload, Files.readAllBytes(destination))
+                            writes++
+                        })
+                    val result = runCatching { host.execute(
+                        hostEffect(CoreEffectKind.NetworkDownload, CoreField.Unsigned(21, 7u)),
+                    ).toList() }
+                    assertEquals(expected, result.isSuccess)
+                    assertEquals(if (expected) 1 else 0, writes)
+                }
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test
     fun downloadStreamsProgressClosesBodyAndConsumesRegistration() = runTest {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("firmware"))

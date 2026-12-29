@@ -4,6 +4,17 @@ Read this before you change `@bota.dev/react-native-app-sdk/runtime`, its OS
 ports, or the generated JavaScript core. The dated reviews and test evidence are
 in [the runtime review](../parity/react-native-runtime.md).
 
+## Wi-Fi setup sessions
+
+`createWiFiSetupSession` in the runtime subpath owns one connected device
+and binding. It serializes the country and grant sequence, fences asynchronous
+callbacks and limits HTTP waits. The host owns authenticated requests, session
+invalidation and BLE lifecycle. The SDK keeps only short-lived consumed request
+IDs and a pending observation in memory. Existing Rust-generated codecs remain
+responsible for wire validation. Firmware authenticates the document and
+checks its target. A host with a presence queue can instead use the shared
+`createCountrySession` component. See [secure Wi-Fi](../secure-wifi.md).
+
 ## Shape
 
 - `createBotaReactNativeJsRuntime` runs the shared Rust codecs and workflows as

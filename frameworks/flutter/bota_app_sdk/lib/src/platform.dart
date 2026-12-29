@@ -1,6 +1,7 @@
 import 'client.dart';
 import 'client_presence.dart';
 import 'models/device.dart';
+import 'models/device_operations.dart';
 import 'models/ota.dart';
 import 'models/recording.dart';
 import 'models/security.dart';
@@ -9,6 +10,60 @@ import 'models/wifi.dart';
 
 /// Internal typed boundary implemented by the generated bridge runtime.
 abstract interface class BotaPlatform {
+  Future<BotaPairingState> readPairingState(BotaConnectedDevice device);
+  Future<BotaRecordingActivity?> readRecordingActivity(
+    BotaConnectedDevice device,
+  );
+  Future<BotaDeprovisionResult> deprovisionAuthorized(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  });
+  Future<BotaDeviceDiagnosticsBatch> readDiagnosticEvents(
+    BotaConnectedDevice device,
+  );
+  Future<void> acknowledgeDiagnosticEvents(
+    BotaConnectedDevice device, {
+    required List<String> acceptedEventIds,
+  });
+  Future<List<BotaEncryptedUploadV2Recording>> listEncryptedUploadV2Recordings(
+    BotaConnectedDevice device,
+  );
+  Future<BotaDeliveryStatus> startLocalWifiHandover(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording,
+    BotaLocalWifiDelivery delivery, {
+    void Function(BotaHandoverState)? onState,
+  });
+  Future<BotaDeliveryStatus> resumeLocalWifiDelivery(
+    BotaLocalWifiDelivery delivery, {
+    bool wake = false,
+  });
+  Future<BotaDeliveryStatus> confirmLocalWifiDelivery(
+    BotaConnectedDevice device,
+    BotaLocalWifiDelivery delivery,
+  );
+
+  Future<void> syncEncryptedRecordingV2(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording, {
+    required String deviceId,
+    required int bindingGeneration,
+    required String operationId,
+    BotaUploadTransport transport = BotaUploadTransport.ble,
+  });
+  Stream<BotaFirmwareProgress> updateAuthorized(
+    BotaConnectedDevice device,
+    BotaFirmwareImage image, {
+    required String sha256,
+    required Future<String> Function() grant,
+  });
+  Future<BotaRecordingControlResult> requestRecordingControl(
+    BotaConnectedDevice device,
+    String action,
+    String? recordingUuid,
+    BotaCommandGrant grant,
+  );
+
   Set<BotaCapability> get capabilities;
 
   Future<void> configure(BotaConfiguration configuration);
@@ -97,7 +152,26 @@ abstract interface class BotaPlatform {
 
   Stream<BotaDeviceLogLine> streamLogs(BotaConnectedDevice device);
   Future<void> stopLogs();
+  Future<BotaWifiSetupSession> openWifiSetup(
+    BotaConnectedDevice device,
+    String deviceId,
+    int bindingGeneration,
+    BotaWifiPost post,
+  );
 
+  Future<String?> readAuthNonce(BotaConnectedDevice device);
+  Future<bool> isProvisioned(BotaConnectedDevice device);
+  Future<BotaCountryConfigurationResult> applyCountryConfiguration(
+    BotaConnectedDevice device,
+    BotaCountryConfigurationDelivery delivery,
+  );
+  Future<int> readWifiProvisioningVersion(BotaConnectedDevice device);
+  Future<BotaWifiConfigResult> configureSecureWifi(
+    BotaConnectedDevice device,
+    BotaWifiCredentials credentials, {
+    required BotaWifiConfigGrant grant,
+    required bool useSaved,
+  });
   Future<BotaWifiConfigResult> configureWifi(
     BotaConnectedDevice device,
     BotaWifiCredentials credentials, {

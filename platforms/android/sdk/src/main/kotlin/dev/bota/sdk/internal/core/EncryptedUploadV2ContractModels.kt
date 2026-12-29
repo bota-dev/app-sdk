@@ -204,6 +204,7 @@ internal data class EncryptedUploadV2CommandRequest(
     val dataPayloadBytes: UShort,
     val ciphertextLength: ULong,
     val ciphertextSha256: ByteArray,
+    val localWiFi: Boolean = false,
 )
 
 internal fun UUID.toNetworkBytes(): ByteArray = ByteBuffer.allocate(16)

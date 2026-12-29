@@ -139,7 +139,7 @@ internal class ManagerRuntimeFixture(
         unregisterRecordingSink = { sinkId -> removedSinks += sinkId },
         registerStreamingSink = { sinkId, _, _, _, _ -> streamingSinks += sinkId },
         unregisterStreamingSink = { sinkId -> removedStreamingSinks += sinkId },
-        registerFirmwareDownload = { id, _: Request ->
+        registerFirmwareDownload = { id, _: Request, _ ->
             Path.of("/tmp/bota-test-$id.firmware").also { firmwarePaths[id] = it }
         },
         unregisterFirmwareDownload = { id -> removedFirmware += id },

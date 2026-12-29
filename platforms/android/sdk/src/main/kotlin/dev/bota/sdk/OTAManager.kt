@@ -1,6 +1,9 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.StreamingOperationState
+import dev.bota.sdk.internal.AuthorizedLink
+import dev.bota.sdk.internal.bluetooth.BotaBluetoothUUIDs as Gatt
+import dev.bota.sdk.internal.host.FirmwareAdmission
 import dev.bota.sdk.internal.cancelled
 import dev.bota.sdk.internal.core.CoreCommand
 import dev.bota.sdk.internal.core.CoreNotificationKind
@@ -36,9 +39,39 @@ public class OTAManager internal constructor() {
     internal suspend fun detach() = state.detach()
 
     public fun updateFirmware(device: ConnectedDevice, image: FirmwareImage): Flow<FirmwareUpdateProgress> =
+        transfer(device, image, null, null)
+
+    /**
+     * Use the exact version, size and SHA-256 from your trusted HTTPS release. The host requests a fresh
+     * grant for that release only after the downloaded file has passed the integrity checks.
+     */
+    public fun updateFirmware(
+        device: ConnectedDevice, image: FirmwareImage, sha256: String, grant: suspend () -> String,
+    ): Flow<FirmwareUpdateProgress> = transfer(device, image, sha256, grant)
+
+    private fun transfer(
+        device: ConnectedDevice, image: FirmwareImage, sha256: String?, grant: (suspend () -> String)?,
+    ): Flow<FirmwareUpdateProgress> =
         callbackFlow {
             val runtime = state.configuredRuntime()
             runtime.connection.require(device)
+            val admission = if (grant == null) null else {
+                val url = image.request.url
+                if (sha256 == null || !sha256.matches(Regex("[0-9A-Fa-f]{64}")) || !url.isHttps ||
+                    url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null ||
+                    image.request.method != "GET" || image.sizeBytes == 0u || image.version.isBlank() || image.downloadId == 0uL
+                ) throw BotaSDKError.Core(BotaErrorCode.InvalidInput, BotaOperation.UpdateFirmware, false, null, "Invalid firmware release")
+                val link = AuthorizedLink(runtime, device, BotaOperation.UpdateFirmware)
+                FirmwareAdmission(image.sizeBytes.toLong(), sha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), image.crc32) {
+                    link.requireSecurity()
+                    val bytes = link.decodeGrant(link.obtain(grant))
+                    try {
+                        link.codec.verifyFirmwareGrant(bytes, link.capacity)
+                        link.requireSecurity()
+                        link.write(Gatt.ControlService, Gatt.DeviceCommand, bytes)
+                    } finally { bytes.fill(0) }
+                }
+            }
             val command = CoreCommand.updateFirmware(
                 serialNumber = device.serialNumber,
                 version = image.version,
@@ -53,7 +86,7 @@ public class OTAManager internal constructor() {
                 cleanup = { runtime.unregisterFirmwareDownload(image.downloadId) },
             )
             try {
-                runtime.registerFirmwareDownload(image.downloadId, image.request)
+                runtime.registerFirmwareDownload(image.downloadId, image.request, admission)
             } catch (error: Throwable) {
                 val publicError = error.facadePublicError(BotaOperation.UpdateFirmware)
                 runCleanupAfter(publicError, { state.finish(command.cancellationId) })

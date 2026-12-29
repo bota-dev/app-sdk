@@ -1,4 +1,6 @@
+import 'errors.dart';
 import 'models/device.dart';
+import 'models/device_operations.dart';
 import 'models/ota.dart';
 import 'models/recording.dart';
 import 'models/security.dart';
@@ -27,6 +29,36 @@ abstract interface class BotaDeviceManager {
 }
 
 abstract interface class BotaControlManager {
+  Future<BotaPairingState> readPairingState(BotaConnectedDevice device);
+  Future<BotaRecordingActivity?> readRecordingActivity(
+    BotaConnectedDevice device,
+  );
+  Future<BotaRecordingControlResult> requestStartRecording(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  });
+  Future<BotaRecordingControlResult> requestStopRecording(
+    BotaConnectedDevice device, {
+    required String recordingUuid,
+    required BotaCommandGrant grant,
+  });
+  Future<BotaRecordingControlResult> requestPauseRecording(
+    BotaConnectedDevice device, {
+    required String recordingUuid,
+    required BotaCommandGrant grant,
+  });
+  Future<BotaRecordingControlResult> requestResumeRecording(
+    BotaConnectedDevice device, {
+    required String recordingUuid,
+    required BotaCommandGrant grant,
+  });
+
+  /// Query the live device. Connection metadata alone may omit provisioning.
+  Future<bool> isProvisioned(BotaConnectedDevice device);
+
+  /// Read immediately before asking your backend for a one-use grant.
+  Future<String?> readAuthNonce(BotaConnectedDevice device);
+
   Future<void> startRecording(
     BotaConnectedDevice device, {
     required String grantBlob,
@@ -40,6 +72,10 @@ abstract interface class BotaControlManager {
 }
 
 abstract interface class BotaProvisioningManager {
+  Future<BotaDeprovisionResult> deprovisionAuthorized(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  });
   Future<void> provision(BotaConnectedDevice device);
   Future<BotaConnectionSettings> readConnectionSettings(
     BotaConnectedDevice device,
@@ -72,6 +108,40 @@ abstract interface class BotaFactoryResetManager {
 }
 
 abstract interface class BotaRecordingManager {
+  Future<List<BotaEncryptedUploadV2Recording>> listEncryptedUploadV2Recordings(
+    BotaConnectedDevice device,
+  );
+
+  /// Ordinary managed recordings only. Stop auto reconnect and persist the
+  /// operation key first. Native code releases BLE on verified takeover.
+  Future<BotaDeliveryStatus> startLocalWifiHandover(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording,
+    BotaLocalWifiDelivery delivery, {
+    void Function(BotaHandoverState)? onState,
+  });
+
+  /// One authenticated cloud attempt without a device. Use wake only on
+  /// explicit retry. Reuse the same key across restarts.
+  Future<BotaDeliveryStatus> resumeLocalWifiDelivery(
+    BotaLocalWifiDelivery delivery, {
+    bool wake = false,
+  });
+
+  /// Requires pendingConfirmation and a new verified link to the original device.
+  Future<BotaDeliveryStatus> confirmLocalWifiDelivery(
+    BotaConnectedDevice device,
+    BotaLocalWifiDelivery delivery,
+  );
+
+  Future<void> syncEncryptedRecordingV2(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording, {
+    required String deviceId,
+    required int bindingGeneration,
+    required String operationId,
+    BotaUploadTransport transport = BotaUploadTransport.ble,
+  });
   Future<List<BotaDeviceRecording>> list(BotaConnectedDevice device);
   Stream<BotaRecordingSyncEvent> sync(
     BotaConnectedDevice device,
@@ -91,6 +161,12 @@ abstract interface class BotaRecordingManager {
 }
 
 abstract interface class BotaOtaManager {
+  Stream<BotaFirmwareProgress> updateAuthorized(
+    BotaConnectedDevice device,
+    BotaFirmwareImage image, {
+    required String sha256,
+    required Future<String> Function() grant,
+  });
   Stream<BotaFirmwareProgress> update(
     BotaConnectedDevice device,
     BotaFirmwareImage image,
@@ -99,11 +175,46 @@ abstract interface class BotaOtaManager {
 }
 
 abstract interface class BotaLogManager {
+  Future<BotaDeviceDiagnosticsBatch> readDiagnosticEvents(
+    BotaConnectedDevice device,
+  );
+  Future<void> acknowledgeDiagnosticEvents(
+    BotaConnectedDevice device, {
+    required List<String> acceptedEventIds,
+  });
   Stream<BotaDeviceLogLine> stream(BotaConnectedDevice device);
   Future<void> stop();
 }
 
 abstract interface class BotaWifiManager {
+  /// Bind a verified device to the app's current account and backend.
+  /// Only one setup session may be active per engine.
+  Future<BotaWifiSetupSession> setupSession(
+    BotaConnectedDevice device, {
+    required String deviceId,
+    required int bindingGeneration,
+    required BotaWifiPost post,
+  });
+
+  /// Apply the signed project country before scanning or joining a network.
+  Future<BotaCountryConfigurationResult> applyCountryConfiguration(
+    BotaConnectedDevice device,
+    BotaCountryConfigurationDelivery delivery,
+  );
+
+  /// Select this exact version when requesting a grant from your backend.
+  Future<int> readProvisioningVersion(BotaConnectedDevice device);
+
+  /// Pass a fresh set grant with the new credentials or an empty password
+  /// and [useSaved]. A disconnect grant requires two empty fields.
+  Future<BotaWifiConfigResult> configureSecure(
+    BotaConnectedDevice device,
+    BotaWifiCredentials credentials, {
+    required BotaWifiConfigGrant grant,
+    bool useSaved = false,
+  });
+
+  /// Legacy string grants cannot authorize secure Wi-Fi. Use [configureSecure].
   Future<BotaWifiConfigResult> configure(
     BotaConnectedDevice device,
     BotaWifiCredentials credentials, {
@@ -174,6 +285,46 @@ final class _ControlManager implements BotaControlManager {
   final BotaPlatform _platform;
 
   @override
+  Future<BotaPairingState> readPairingState(BotaConnectedDevice device) =>
+      _platform.readPairingState(device);
+  @override
+  Future<BotaRecordingActivity?> readRecordingActivity(
+    BotaConnectedDevice device,
+  ) => _platform.readRecordingActivity(device);
+  @override
+  Future<BotaRecordingControlResult> requestStartRecording(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  }) => _platform.requestRecordingControl(device, 'start', null, grant);
+  @override
+  Future<BotaRecordingControlResult> requestStopRecording(
+    BotaConnectedDevice device, {
+    required String recordingUuid,
+    required BotaCommandGrant grant,
+  }) => _platform.requestRecordingControl(device, 'stop', recordingUuid, grant);
+  @override
+  Future<BotaRecordingControlResult> requestPauseRecording(
+    BotaConnectedDevice device, {
+    required String recordingUuid,
+    required BotaCommandGrant grant,
+  }) =>
+      _platform.requestRecordingControl(device, 'pause', recordingUuid, grant);
+  @override
+  Future<BotaRecordingControlResult> requestResumeRecording(
+    BotaConnectedDevice device, {
+    required String recordingUuid,
+    required BotaCommandGrant grant,
+  }) =>
+      _platform.requestRecordingControl(device, 'resume', recordingUuid, grant);
+  @override
+  Future<bool> isProvisioned(BotaConnectedDevice device) =>
+      _platform.isProvisioned(device);
+
+  @override
+  Future<String?> readAuthNonce(BotaConnectedDevice device) =>
+      _platform.readAuthNonce(device);
+
+  @override
   Future<void> startRecording(
     BotaConnectedDevice device, {
     required String grantBlob,
@@ -195,6 +346,11 @@ final class _ProvisioningManager implements BotaProvisioningManager {
   const _ProvisioningManager(this._platform);
   final BotaPlatform _platform;
 
+  @override
+  Future<BotaDeprovisionResult> deprovisionAuthorized(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  }) => _platform.deprovisionAuthorized(device, grant: grant);
   @override
   Future<void> provision(BotaConnectedDevice device) =>
       _platform.provision(device);
@@ -249,6 +405,49 @@ final class _RecordingManager implements BotaRecordingManager {
   final BotaPlatform _platform;
 
   @override
+  Future<List<BotaEncryptedUploadV2Recording>> listEncryptedUploadV2Recordings(
+    BotaConnectedDevice device,
+  ) => _platform.listEncryptedUploadV2Recordings(device);
+  @override
+  Future<BotaDeliveryStatus> startLocalWifiHandover(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording,
+    BotaLocalWifiDelivery delivery, {
+    void Function(BotaHandoverState)? onState,
+  }) => _platform.startLocalWifiHandover(
+    device,
+    recording,
+    delivery,
+    onState: onState,
+  );
+  @override
+  Future<BotaDeliveryStatus> resumeLocalWifiDelivery(
+    BotaLocalWifiDelivery delivery, {
+    bool wake = false,
+  }) => _platform.resumeLocalWifiDelivery(delivery, wake: wake);
+  @override
+  Future<BotaDeliveryStatus> confirmLocalWifiDelivery(
+    BotaConnectedDevice device,
+    BotaLocalWifiDelivery delivery,
+  ) => _platform.confirmLocalWifiDelivery(device, delivery);
+
+  @override
+  Future<void> syncEncryptedRecordingV2(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording, {
+    required String deviceId,
+    required int bindingGeneration,
+    required String operationId,
+    BotaUploadTransport transport = BotaUploadTransport.ble,
+  }) => _platform.syncEncryptedRecordingV2(
+    device,
+    recording,
+    deviceId: deviceId,
+    bindingGeneration: bindingGeneration,
+    operationId: operationId,
+    transport: transport,
+  );
+  @override
   Future<List<BotaDeviceRecording>> list(BotaConnectedDevice device) =>
       _platform.listRecordings(device);
   @override
@@ -290,6 +489,13 @@ final class _OtaManager implements BotaOtaManager {
   final BotaPlatform _platform;
 
   @override
+  Stream<BotaFirmwareProgress> updateAuthorized(
+    BotaConnectedDevice device,
+    BotaFirmwareImage image, {
+    required String sha256,
+    required Future<String> Function() grant,
+  }) => _platform.updateAuthorized(device, image, sha256: sha256, grant: grant);
+  @override
   Stream<BotaFirmwareProgress> update(
     BotaConnectedDevice device,
     BotaFirmwareImage image,
@@ -303,6 +509,18 @@ final class _LogManager implements BotaLogManager {
   final BotaPlatform _platform;
 
   @override
+  Future<BotaDeviceDiagnosticsBatch> readDiagnosticEvents(
+    BotaConnectedDevice device,
+  ) => _platform.readDiagnosticEvents(device);
+  @override
+  Future<void> acknowledgeDiagnosticEvents(
+    BotaConnectedDevice device, {
+    required List<String> acceptedEventIds,
+  }) => _platform.acknowledgeDiagnosticEvents(
+    device,
+    acceptedEventIds: acceptedEventIds,
+  );
+  @override
   Stream<BotaDeviceLogLine> stream(BotaConnectedDevice device) =>
       _platform.streamLogs(device);
   @override
@@ -312,6 +530,50 @@ final class _LogManager implements BotaLogManager {
 final class _WifiManager implements BotaWifiManager {
   const _WifiManager(this._platform);
   final BotaPlatform _platform;
+
+  // Pigeon creates a new native object on every call. Consume the Dart
+  // instance before the first await without retaining its key or envelope.
+  static final _consumed = Expando<bool>();
+
+  @override
+  Future<BotaWifiSetupSession> setupSession(
+    BotaConnectedDevice device, {
+    required String deviceId,
+    required int bindingGeneration,
+    required BotaWifiPost post,
+  }) => _platform.openWifiSetup(device, deviceId, bindingGeneration, post);
+
+  @override
+  Future<BotaCountryConfigurationResult> applyCountryConfiguration(
+    BotaConnectedDevice device,
+    BotaCountryConfigurationDelivery delivery,
+  ) => _platform.applyCountryConfiguration(device, delivery);
+  @override
+  Future<int> readProvisioningVersion(BotaConnectedDevice device) =>
+      _platform.readWifiProvisioningVersion(device);
+  @override
+  Future<BotaWifiConfigResult> configureSecure(
+    BotaConnectedDevice device,
+    BotaWifiCredentials credentials, {
+    required BotaWifiConfigGrant grant,
+    bool useSaved = false,
+  }) async {
+    if (_consumed[grant] == true) {
+      throw const BotaSdkException(
+        code: BotaErrorCode.invalidInput,
+        operation: BotaOperation.provision,
+        retryable: false,
+        detail: 'A fresh Wi-Fi grant is required',
+      );
+    }
+    _consumed[grant] = true;
+    return _platform.configureSecureWifi(
+      device,
+      credentials,
+      grant: grant,
+      useSaved: useSaved,
+    );
+  }
 
   @override
   Future<BotaWifiConfigResult> configure(

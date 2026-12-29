@@ -2812,39 +2812,44 @@ struct BotaUploadOwnershipSubscriptionMessage: BotaSubscriptionRequestMessage {
 struct BotaFirmwareUpdateSubscriptionMessage: BotaSubscriptionRequestMessage {
   var device: BotaDeviceReferenceMessage
   var image: BotaFirmwareImageMessage
+  var sha256: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> BotaFirmwareUpdateSubscriptionMessage? {
     let device = pigeonVar_list[0] as! BotaDeviceReferenceMessage
     let image = pigeonVar_list[1] as! BotaFirmwareImageMessage
+    let sha256: String? = nilOrValue(pigeonVar_list[2])
 
     return BotaFirmwareUpdateSubscriptionMessage(
       device: device,
-      image: image
+      image: image,
+      sha256: sha256
     )
   }
   func toList() -> [Any?] {
     return [
       device,
       image,
+      sha256,
     ]
   }
   static func == (lhs: BotaFirmwareUpdateSubscriptionMessage, rhs: BotaFirmwareUpdateSubscriptionMessage) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return BotaApiPigeonInternal.deepEquals(lhs.device, rhs.device) && BotaApiPigeonInternal.deepEquals(lhs.image, rhs.image)
+    return BotaApiPigeonInternal.deepEquals(lhs.device, rhs.device) && BotaApiPigeonInternal.deepEquals(lhs.image, rhs.image) && BotaApiPigeonInternal.deepEquals(lhs.sha256, rhs.sha256)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("BotaFirmwareUpdateSubscriptionMessage")
     BotaApiPigeonInternal.deepHash(value: device, hasher: &hasher)
     BotaApiPigeonInternal.deepHash(value: image, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: sha256, hasher: &hasher)
   }
 
   public var description: String {
-    return "BotaFirmwareUpdateSubscriptionMessage(device: \(String(describing: device)), image: \(String(describing: image)))"
+    return "BotaFirmwareUpdateSubscriptionMessage(device: \(String(describing: device)), image: \(String(describing: image)), sha256: \(String(describing: sha256)))"
   }
 }
 
@@ -3471,6 +3476,1101 @@ struct BotaClientContextMessage: Hashable, CustomStringConvertible {
 
   public var description: String {
     return "BotaClientContextMessage(schemaVersion: \(String(describing: schemaVersion)), sessionId: \(String(describing: sessionId)), sequence: \(String(describing: sequence)), platform: \(String(describing: platform)), sdkPackage: \(String(describing: sdkPackage)), sdkVersion: \(String(describing: sdkVersion)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaCountryConfigurationDocumentMessage: Hashable, CustomStringConvertible {
+  var format: String
+  var encoding: String
+  var data: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaCountryConfigurationDocumentMessage? {
+    let format = pigeonVar_list[0] as! String
+    let encoding = pigeonVar_list[1] as! String
+    let data = pigeonVar_list[2] as! String
+
+    return BotaCountryConfigurationDocumentMessage(
+      format: format,
+      encoding: encoding,
+      data: data
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      format,
+      encoding,
+      data,
+    ]
+  }
+  static func == (lhs: BotaCountryConfigurationDocumentMessage, rhs: BotaCountryConfigurationDocumentMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.format, rhs.format) && BotaApiPigeonInternal.deepEquals(lhs.encoding, rhs.encoding) && BotaApiPigeonInternal.deepEquals(lhs.data, rhs.data)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaCountryConfigurationDocumentMessage")
+    BotaApiPigeonInternal.deepHash(value: format, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: encoding, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: data, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaCountryConfigurationDocumentMessage(format: \(String(describing: format)), encoding: \(String(describing: encoding)), data: \(String(describing: data)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaCountryConfigurationDeliveryMessage: Hashable, CustomStringConvertible {
+  var protocolVersion: Int64
+  var bindingGeneration: Int64
+  var countryAlpha2: String
+  var countryRevision: String
+  var expectedFirmwareVersion: String
+  var document: BotaCountryConfigurationDocumentMessage
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaCountryConfigurationDeliveryMessage? {
+    let protocolVersion = pigeonVar_list[0] as! Int64
+    let bindingGeneration = pigeonVar_list[1] as! Int64
+    let countryAlpha2 = pigeonVar_list[2] as! String
+    let countryRevision = pigeonVar_list[3] as! String
+    let expectedFirmwareVersion = pigeonVar_list[4] as! String
+    let document = pigeonVar_list[5] as! BotaCountryConfigurationDocumentMessage
+
+    return BotaCountryConfigurationDeliveryMessage(
+      protocolVersion: protocolVersion,
+      bindingGeneration: bindingGeneration,
+      countryAlpha2: countryAlpha2,
+      countryRevision: countryRevision,
+      expectedFirmwareVersion: expectedFirmwareVersion,
+      document: document
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      protocolVersion,
+      bindingGeneration,
+      countryAlpha2,
+      countryRevision,
+      expectedFirmwareVersion,
+      document,
+    ]
+  }
+  static func == (lhs: BotaCountryConfigurationDeliveryMessage, rhs: BotaCountryConfigurationDeliveryMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.protocolVersion, rhs.protocolVersion) && BotaApiPigeonInternal.deepEquals(lhs.bindingGeneration, rhs.bindingGeneration) && BotaApiPigeonInternal.deepEquals(lhs.countryAlpha2, rhs.countryAlpha2) && BotaApiPigeonInternal.deepEquals(lhs.countryRevision, rhs.countryRevision) && BotaApiPigeonInternal.deepEquals(lhs.expectedFirmwareVersion, rhs.expectedFirmwareVersion) && BotaApiPigeonInternal.deepEquals(lhs.document, rhs.document)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaCountryConfigurationDeliveryMessage")
+    BotaApiPigeonInternal.deepHash(value: protocolVersion, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: bindingGeneration, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: countryAlpha2, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: countryRevision, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: expectedFirmwareVersion, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: document, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaCountryConfigurationDeliveryMessage(protocolVersion: \(String(describing: protocolVersion)), bindingGeneration: \(String(describing: bindingGeneration)), countryAlpha2: \(String(describing: countryAlpha2)), countryRevision: \(String(describing: countryRevision)), expectedFirmwareVersion: \(String(describing: expectedFirmwareVersion)), document: \(String(describing: document)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaCountryConfigurationResultMessage: Hashable, CustomStringConvertible {
+  var result: Int64
+  var bindingGeneration: Int64
+  var countryAlpha2: String
+  var countryRevision: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaCountryConfigurationResultMessage? {
+    let result = pigeonVar_list[0] as! Int64
+    let bindingGeneration = pigeonVar_list[1] as! Int64
+    let countryAlpha2 = pigeonVar_list[2] as! String
+    let countryRevision = pigeonVar_list[3] as! String
+
+    return BotaCountryConfigurationResultMessage(
+      result: result,
+      bindingGeneration: bindingGeneration,
+      countryAlpha2: countryAlpha2,
+      countryRevision: countryRevision
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      result,
+      bindingGeneration,
+      countryAlpha2,
+      countryRevision,
+    ]
+  }
+  static func == (lhs: BotaCountryConfigurationResultMessage, rhs: BotaCountryConfigurationResultMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.result, rhs.result) && BotaApiPigeonInternal.deepEquals(lhs.bindingGeneration, rhs.bindingGeneration) && BotaApiPigeonInternal.deepEquals(lhs.countryAlpha2, rhs.countryAlpha2) && BotaApiPigeonInternal.deepEquals(lhs.countryRevision, rhs.countryRevision)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaCountryConfigurationResultMessage")
+    BotaApiPigeonInternal.deepHash(value: result, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: bindingGeneration, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: countryAlpha2, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: countryRevision, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaCountryConfigurationResultMessage(result: \(String(describing: result)), bindingGeneration: \(String(describing: bindingGeneration)), countryAlpha2: \(String(describing: countryAlpha2)), countryRevision: \(String(describing: countryRevision)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaWifiConfigGrantMessage: Hashable, CustomStringConvertible {
+  var format: String
+  var grantBlob: String
+  var keyBase64: String
+  var requestId: String
+  var authNonce: String
+  var action: String
+  var serialNumber: String
+  var bindingGeneration: Int64
+  var expiresAt: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaWifiConfigGrantMessage? {
+    let format = pigeonVar_list[0] as! String
+    let grantBlob = pigeonVar_list[1] as! String
+    let keyBase64 = pigeonVar_list[2] as! String
+    let requestId = pigeonVar_list[3] as! String
+    let authNonce = pigeonVar_list[4] as! String
+    let action = pigeonVar_list[5] as! String
+    let serialNumber = pigeonVar_list[6] as! String
+    let bindingGeneration = pigeonVar_list[7] as! Int64
+    let expiresAt = pigeonVar_list[8] as! String
+
+    return BotaWifiConfigGrantMessage(
+      format: format,
+      grantBlob: grantBlob,
+      keyBase64: keyBase64,
+      requestId: requestId,
+      authNonce: authNonce,
+      action: action,
+      serialNumber: serialNumber,
+      bindingGeneration: bindingGeneration,
+      expiresAt: expiresAt
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      format,
+      grantBlob,
+      keyBase64,
+      requestId,
+      authNonce,
+      action,
+      serialNumber,
+      bindingGeneration,
+      expiresAt,
+    ]
+  }
+  static func == (lhs: BotaWifiConfigGrantMessage, rhs: BotaWifiConfigGrantMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.format, rhs.format) && BotaApiPigeonInternal.deepEquals(lhs.grantBlob, rhs.grantBlob) && BotaApiPigeonInternal.deepEquals(lhs.keyBase64, rhs.keyBase64) && BotaApiPigeonInternal.deepEquals(lhs.requestId, rhs.requestId) && BotaApiPigeonInternal.deepEquals(lhs.authNonce, rhs.authNonce) && BotaApiPigeonInternal.deepEquals(lhs.action, rhs.action) && BotaApiPigeonInternal.deepEquals(lhs.serialNumber, rhs.serialNumber) && BotaApiPigeonInternal.deepEquals(lhs.bindingGeneration, rhs.bindingGeneration) && BotaApiPigeonInternal.deepEquals(lhs.expiresAt, rhs.expiresAt)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaWifiConfigGrantMessage")
+    BotaApiPigeonInternal.deepHash(value: format, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: grantBlob, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: keyBase64, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: requestId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: authNonce, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: action, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: serialNumber, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: bindingGeneration, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: expiresAt, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaWifiConfigGrantMessage(format: \(String(describing: format)), grantBlob: \(String(describing: grantBlob)), keyBase64: \(String(describing: keyBase64)), requestId: \(String(describing: requestId)), authNonce: \(String(describing: authNonce)), action: \(String(describing: action)), serialNumber: \(String(describing: serialNumber)), bindingGeneration: \(String(describing: bindingGeneration)), expiresAt: \(String(describing: expiresAt)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaRecordingActivityMessage: Hashable, CustomStringConvertible {
+  var state: String
+  var recordingUuid: String? = nil
+  var mediaDurationMs: Int64? = nil
+  var pauseSupported: Bool
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaRecordingActivityMessage? {
+    let state = pigeonVar_list[0] as! String
+    let recordingUuid: String? = nilOrValue(pigeonVar_list[1])
+    let mediaDurationMs: Int64? = nilOrValue(pigeonVar_list[2])
+    let pauseSupported = pigeonVar_list[3] as! Bool
+
+    return BotaRecordingActivityMessage(
+      state: state,
+      recordingUuid: recordingUuid,
+      mediaDurationMs: mediaDurationMs,
+      pauseSupported: pauseSupported
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      state,
+      recordingUuid,
+      mediaDurationMs,
+      pauseSupported,
+    ]
+  }
+  static func == (lhs: BotaRecordingActivityMessage, rhs: BotaRecordingActivityMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.state, rhs.state) && BotaApiPigeonInternal.deepEquals(lhs.recordingUuid, rhs.recordingUuid) && BotaApiPigeonInternal.deepEquals(lhs.mediaDurationMs, rhs.mediaDurationMs) && BotaApiPigeonInternal.deepEquals(lhs.pauseSupported, rhs.pauseSupported)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaRecordingActivityMessage")
+    BotaApiPigeonInternal.deepHash(value: state, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: recordingUuid, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: mediaDurationMs, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: pauseSupported, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaRecordingActivityMessage(state: \(String(describing: state)), recordingUuid: \(String(describing: recordingUuid)), mediaDurationMs: \(String(describing: mediaDurationMs)), pauseSupported: \(String(describing: pauseSupported)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaRecordingControlResultMessage: Hashable, CustomStringConvertible {
+  var success: Bool
+  var error: String? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaRecordingControlResultMessage? {
+    let success = pigeonVar_list[0] as! Bool
+    let error: String? = nilOrValue(pigeonVar_list[1])
+
+    return BotaRecordingControlResultMessage(
+      success: success,
+      error: error
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      success,
+      error,
+    ]
+  }
+  static func == (lhs: BotaRecordingControlResultMessage, rhs: BotaRecordingControlResultMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.success, rhs.success) && BotaApiPigeonInternal.deepEquals(lhs.error, rhs.error)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaRecordingControlResultMessage")
+    BotaApiPigeonInternal.deepHash(value: success, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: error, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaRecordingControlResultMessage(success: \(String(describing: success)), error: \(String(describing: error)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaSavedWifiCapabilitiesMessage: Hashable, CustomStringConvertible {
+  var list: Bool
+  var forget: Bool
+  var maxForgetSsidBytes: Int64
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaSavedWifiCapabilitiesMessage? {
+    let list = pigeonVar_list[0] as! Bool
+    let forget = pigeonVar_list[1] as! Bool
+    let maxForgetSsidBytes = pigeonVar_list[2] as! Int64
+
+    return BotaSavedWifiCapabilitiesMessage(
+      list: list,
+      forget: forget,
+      maxForgetSsidBytes: maxForgetSsidBytes
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      list,
+      forget,
+      maxForgetSsidBytes,
+    ]
+  }
+  static func == (lhs: BotaSavedWifiCapabilitiesMessage, rhs: BotaSavedWifiCapabilitiesMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.list, rhs.list) && BotaApiPigeonInternal.deepEquals(lhs.forget, rhs.forget) && BotaApiPigeonInternal.deepEquals(lhs.maxForgetSsidBytes, rhs.maxForgetSsidBytes)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaSavedWifiCapabilitiesMessage")
+    BotaApiPigeonInternal.deepHash(value: list, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: forget, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: maxForgetSsidBytes, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaSavedWifiCapabilitiesMessage(list: \(String(describing: list)), forget: \(String(describing: forget)), maxForgetSsidBytes: \(String(describing: maxForgetSsidBytes)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaSavedWifiNetworkMessage: Hashable, CustomStringConvertible {
+  var reference: Int64
+  var source: String
+  var isCurrent: Bool
+  var canForget: Bool
+  var ssid: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaSavedWifiNetworkMessage? {
+    let reference = pigeonVar_list[0] as! Int64
+    let source = pigeonVar_list[1] as! String
+    let isCurrent = pigeonVar_list[2] as! Bool
+    let canForget = pigeonVar_list[3] as! Bool
+    let ssid = pigeonVar_list[4] as! String
+
+    return BotaSavedWifiNetworkMessage(
+      reference: reference,
+      source: source,
+      isCurrent: isCurrent,
+      canForget: canForget,
+      ssid: ssid
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      reference,
+      source,
+      isCurrent,
+      canForget,
+      ssid,
+    ]
+  }
+  static func == (lhs: BotaSavedWifiNetworkMessage, rhs: BotaSavedWifiNetworkMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.reference, rhs.reference) && BotaApiPigeonInternal.deepEquals(lhs.source, rhs.source) && BotaApiPigeonInternal.deepEquals(lhs.isCurrent, rhs.isCurrent) && BotaApiPigeonInternal.deepEquals(lhs.canForget, rhs.canForget) && BotaApiPigeonInternal.deepEquals(lhs.ssid, rhs.ssid)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaSavedWifiNetworkMessage")
+    BotaApiPigeonInternal.deepHash(value: reference, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: source, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: isCurrent, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: canForget, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: ssid, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaSavedWifiNetworkMessage(reference: \(String(describing: reference)), source: \(String(describing: source)), isCurrent: \(String(describing: isCurrent)), canForget: \(String(describing: canForget)), ssid: \(String(describing: ssid)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaSavedWifiListMessage: Hashable, CustomStringConvertible {
+  var snapshotId: String
+  var networks: [BotaSavedWifiNetworkMessage]
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaSavedWifiListMessage? {
+    let snapshotId = pigeonVar_list[0] as! String
+    let networks = pigeonVar_list[1] as! [BotaSavedWifiNetworkMessage]
+
+    return BotaSavedWifiListMessage(
+      snapshotId: snapshotId,
+      networks: networks
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      snapshotId,
+      networks,
+    ]
+  }
+  static func == (lhs: BotaSavedWifiListMessage, rhs: BotaSavedWifiListMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.snapshotId, rhs.snapshotId) && BotaApiPigeonInternal.deepEquals(lhs.networks, rhs.networks)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaSavedWifiListMessage")
+    BotaApiPigeonInternal.deepHash(value: snapshotId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: networks, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaSavedWifiListMessage(snapshotId: \(String(describing: snapshotId)), networks: \(String(describing: networks)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaEncryptedUploadV2RecordingMessage: Hashable, CustomStringConvertible {
+  var uuid: String
+  var generation: Int64
+  var ciphertextLength: Int64
+  var ciphertextSha256: String
+  var startedAtMs: Int64
+  var durationMs: Int64
+  var plaintextLength: Int64
+  var storageFormat: Int64
+  var markersRequired: Bool
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaEncryptedUploadV2RecordingMessage? {
+    let uuid = pigeonVar_list[0] as! String
+    let generation = pigeonVar_list[1] as! Int64
+    let ciphertextLength = pigeonVar_list[2] as! Int64
+    let ciphertextSha256 = pigeonVar_list[3] as! String
+    let startedAtMs = pigeonVar_list[4] as! Int64
+    let durationMs = pigeonVar_list[5] as! Int64
+    let plaintextLength = pigeonVar_list[6] as! Int64
+    let storageFormat = pigeonVar_list[7] as! Int64
+    let markersRequired = pigeonVar_list[8] as! Bool
+
+    return BotaEncryptedUploadV2RecordingMessage(
+      uuid: uuid,
+      generation: generation,
+      ciphertextLength: ciphertextLength,
+      ciphertextSha256: ciphertextSha256,
+      startedAtMs: startedAtMs,
+      durationMs: durationMs,
+      plaintextLength: plaintextLength,
+      storageFormat: storageFormat,
+      markersRequired: markersRequired
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      uuid,
+      generation,
+      ciphertextLength,
+      ciphertextSha256,
+      startedAtMs,
+      durationMs,
+      plaintextLength,
+      storageFormat,
+      markersRequired,
+    ]
+  }
+  static func == (lhs: BotaEncryptedUploadV2RecordingMessage, rhs: BotaEncryptedUploadV2RecordingMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.uuid, rhs.uuid) && BotaApiPigeonInternal.deepEquals(lhs.generation, rhs.generation) && BotaApiPigeonInternal.deepEquals(lhs.ciphertextLength, rhs.ciphertextLength) && BotaApiPigeonInternal.deepEquals(lhs.ciphertextSha256, rhs.ciphertextSha256) && BotaApiPigeonInternal.deepEquals(lhs.startedAtMs, rhs.startedAtMs) && BotaApiPigeonInternal.deepEquals(lhs.durationMs, rhs.durationMs) && BotaApiPigeonInternal.deepEquals(lhs.plaintextLength, rhs.plaintextLength) && BotaApiPigeonInternal.deepEquals(lhs.storageFormat, rhs.storageFormat) && BotaApiPigeonInternal.deepEquals(lhs.markersRequired, rhs.markersRequired)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaEncryptedUploadV2RecordingMessage")
+    BotaApiPigeonInternal.deepHash(value: uuid, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: generation, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: ciphertextLength, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: ciphertextSha256, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: startedAtMs, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: durationMs, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: plaintextLength, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: storageFormat, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: markersRequired, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaEncryptedUploadV2RecordingMessage(uuid: \(String(describing: uuid)), generation: \(String(describing: generation)), ciphertextLength: \(String(describing: ciphertextLength)), ciphertextSha256: \(String(describing: ciphertextSha256)), startedAtMs: \(String(describing: startedAtMs)), durationMs: \(String(describing: durationMs)), plaintextLength: \(String(describing: plaintextLength)), storageFormat: \(String(describing: storageFormat)), markersRequired: \(String(describing: markersRequired)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticFaultMessage: Hashable, CustomStringConvertible {
+  var cpuId: Int64
+  var cpuEmu: String
+  var coreEmu: String
+  var hsbEmu: String
+  var audioEmu: String
+  var wirelessEmu: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticFaultMessage? {
+    let cpuId = pigeonVar_list[0] as! Int64
+    let cpuEmu = pigeonVar_list[1] as! String
+    let coreEmu = pigeonVar_list[2] as! String
+    let hsbEmu = pigeonVar_list[3] as! String
+    let audioEmu = pigeonVar_list[4] as! String
+    let wirelessEmu = pigeonVar_list[5] as! String
+
+    return BotaDeviceDiagnosticFaultMessage(
+      cpuId: cpuId,
+      cpuEmu: cpuEmu,
+      coreEmu: coreEmu,
+      hsbEmu: hsbEmu,
+      audioEmu: audioEmu,
+      wirelessEmu: wirelessEmu
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      cpuId,
+      cpuEmu,
+      coreEmu,
+      hsbEmu,
+      audioEmu,
+      wirelessEmu,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticFaultMessage, rhs: BotaDeviceDiagnosticFaultMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.cpuId, rhs.cpuId) && BotaApiPigeonInternal.deepEquals(lhs.cpuEmu, rhs.cpuEmu) && BotaApiPigeonInternal.deepEquals(lhs.coreEmu, rhs.coreEmu) && BotaApiPigeonInternal.deepEquals(lhs.hsbEmu, rhs.hsbEmu) && BotaApiPigeonInternal.deepEquals(lhs.audioEmu, rhs.audioEmu) && BotaApiPigeonInternal.deepEquals(lhs.wirelessEmu, rhs.wirelessEmu)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticFaultMessage")
+    BotaApiPigeonInternal.deepHash(value: cpuId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: cpuEmu, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: coreEmu, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: hsbEmu, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: audioEmu, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: wirelessEmu, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticFaultMessage(cpuId: \(String(describing: cpuId)), cpuEmu: \(String(describing: cpuEmu)), coreEmu: \(String(describing: coreEmu)), hsbEmu: \(String(describing: hsbEmu)), audioEmu: \(String(describing: audioEmu)), wirelessEmu: \(String(describing: wirelessEmu)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticExecutionMessage: Hashable, CustomStringConvertible {
+  var task: String? = nil
+  var reti: String? = nil
+  var rets: String? = nil
+  var pcTrace: [String]
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticExecutionMessage? {
+    let task: String? = nilOrValue(pigeonVar_list[0])
+    let reti: String? = nilOrValue(pigeonVar_list[1])
+    let rets: String? = nilOrValue(pigeonVar_list[2])
+    let pcTrace = pigeonVar_list[3] as! [String]
+
+    return BotaDeviceDiagnosticExecutionMessage(
+      task: task,
+      reti: reti,
+      rets: rets,
+      pcTrace: pcTrace
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      task,
+      reti,
+      rets,
+      pcTrace,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticExecutionMessage, rhs: BotaDeviceDiagnosticExecutionMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.task, rhs.task) && BotaApiPigeonInternal.deepEquals(lhs.reti, rhs.reti) && BotaApiPigeonInternal.deepEquals(lhs.rets, rhs.rets) && BotaApiPigeonInternal.deepEquals(lhs.pcTrace, rhs.pcTrace)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticExecutionMessage")
+    BotaApiPigeonInternal.deepHash(value: task, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: reti, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: rets, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: pcTrace, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticExecutionMessage(task: \(String(describing: task)), reti: \(String(describing: reti)), rets: \(String(describing: rets)), pcTrace: \(String(describing: pcTrace)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticRuntimeMessage: Hashable, CustomStringConvertible {
+  var heapFreeBytes: Int64? = nil
+  var taskStackRemainingBytes: Int64? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticRuntimeMessage? {
+    let heapFreeBytes: Int64? = nilOrValue(pigeonVar_list[0])
+    let taskStackRemainingBytes: Int64? = nilOrValue(pigeonVar_list[1])
+
+    return BotaDeviceDiagnosticRuntimeMessage(
+      heapFreeBytes: heapFreeBytes,
+      taskStackRemainingBytes: taskStackRemainingBytes
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      heapFreeBytes,
+      taskStackRemainingBytes,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticRuntimeMessage, rhs: BotaDeviceDiagnosticRuntimeMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.heapFreeBytes, rhs.heapFreeBytes) && BotaApiPigeonInternal.deepEquals(lhs.taskStackRemainingBytes, rhs.taskStackRemainingBytes)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticRuntimeMessage")
+    BotaApiPigeonInternal.deepHash(value: heapFreeBytes, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: taskStackRemainingBytes, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticRuntimeMessage(heapFreeBytes: \(String(describing: heapFreeBytes)), taskStackRemainingBytes: \(String(describing: taskStackRemainingBytes)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticBreadcrumbMessage: Hashable, CustomStringConvertible {
+  var deltaMs: Int64
+  var code: String
+  var arg0: Int64
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticBreadcrumbMessage? {
+    let deltaMs = pigeonVar_list[0] as! Int64
+    let code = pigeonVar_list[1] as! String
+    let arg0 = pigeonVar_list[2] as! Int64
+
+    return BotaDeviceDiagnosticBreadcrumbMessage(
+      deltaMs: deltaMs,
+      code: code,
+      arg0: arg0
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      deltaMs,
+      code,
+      arg0,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticBreadcrumbMessage, rhs: BotaDeviceDiagnosticBreadcrumbMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.deltaMs, rhs.deltaMs) && BotaApiPigeonInternal.deepEquals(lhs.code, rhs.code) && BotaApiPigeonInternal.deepEquals(lhs.arg0, rhs.arg0)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticBreadcrumbMessage")
+    BotaApiPigeonInternal.deepHash(value: deltaMs, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: code, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: arg0, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticBreadcrumbMessage(deltaMs: \(String(describing: deltaMs)), code: \(String(describing: code)), arg0: \(String(describing: arg0)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticReportMessage: Hashable, CustomStringConvertible {
+  var fault: BotaDeviceDiagnosticFaultMessage
+  var execution: BotaDeviceDiagnosticExecutionMessage
+  var runtime: BotaDeviceDiagnosticRuntimeMessage? = nil
+  var breadcrumbs: [BotaDeviceDiagnosticBreadcrumbMessage]? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticReportMessage? {
+    let fault = pigeonVar_list[0] as! BotaDeviceDiagnosticFaultMessage
+    let execution = pigeonVar_list[1] as! BotaDeviceDiagnosticExecutionMessage
+    let runtime: BotaDeviceDiagnosticRuntimeMessage? = nilOrValue(pigeonVar_list[2])
+    let breadcrumbs: [BotaDeviceDiagnosticBreadcrumbMessage]? = nilOrValue(pigeonVar_list[3])
+
+    return BotaDeviceDiagnosticReportMessage(
+      fault: fault,
+      execution: execution,
+      runtime: runtime,
+      breadcrumbs: breadcrumbs
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      fault,
+      execution,
+      runtime,
+      breadcrumbs,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticReportMessage, rhs: BotaDeviceDiagnosticReportMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.fault, rhs.fault) && BotaApiPigeonInternal.deepEquals(lhs.execution, rhs.execution) && BotaApiPigeonInternal.deepEquals(lhs.runtime, rhs.runtime) && BotaApiPigeonInternal.deepEquals(lhs.breadcrumbs, rhs.breadcrumbs)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticReportMessage")
+    BotaApiPigeonInternal.deepHash(value: fault, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: execution, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: runtime, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: breadcrumbs, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticReportMessage(fault: \(String(describing: fault)), execution: \(String(describing: execution)), runtime: \(String(describing: runtime)), breadcrumbs: \(String(describing: breadcrumbs)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticEventMessage: Hashable, CustomStringConvertible {
+  var eventId: String
+  var eventType: String
+  var reasonCode: String
+  var uptimeMs: Int64
+  var signature: String
+  var firmwareBuildId: String
+  var subsystem: String
+  var stateBeforeEvent: String
+  var report: BotaDeviceDiagnosticReportMessage? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticEventMessage? {
+    let eventId = pigeonVar_list[0] as! String
+    let eventType = pigeonVar_list[1] as! String
+    let reasonCode = pigeonVar_list[2] as! String
+    let uptimeMs = pigeonVar_list[3] as! Int64
+    let signature = pigeonVar_list[4] as! String
+    let firmwareBuildId = pigeonVar_list[5] as! String
+    let subsystem = pigeonVar_list[6] as! String
+    let stateBeforeEvent = pigeonVar_list[7] as! String
+    let report: BotaDeviceDiagnosticReportMessage? = nilOrValue(pigeonVar_list[8])
+
+    return BotaDeviceDiagnosticEventMessage(
+      eventId: eventId,
+      eventType: eventType,
+      reasonCode: reasonCode,
+      uptimeMs: uptimeMs,
+      signature: signature,
+      firmwareBuildId: firmwareBuildId,
+      subsystem: subsystem,
+      stateBeforeEvent: stateBeforeEvent,
+      report: report
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      eventId,
+      eventType,
+      reasonCode,
+      uptimeMs,
+      signature,
+      firmwareBuildId,
+      subsystem,
+      stateBeforeEvent,
+      report,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticEventMessage, rhs: BotaDeviceDiagnosticEventMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.eventId, rhs.eventId) && BotaApiPigeonInternal.deepEquals(lhs.eventType, rhs.eventType) && BotaApiPigeonInternal.deepEquals(lhs.reasonCode, rhs.reasonCode) && BotaApiPigeonInternal.deepEquals(lhs.uptimeMs, rhs.uptimeMs) && BotaApiPigeonInternal.deepEquals(lhs.signature, rhs.signature) && BotaApiPigeonInternal.deepEquals(lhs.firmwareBuildId, rhs.firmwareBuildId) && BotaApiPigeonInternal.deepEquals(lhs.subsystem, rhs.subsystem) && BotaApiPigeonInternal.deepEquals(lhs.stateBeforeEvent, rhs.stateBeforeEvent) && BotaApiPigeonInternal.deepEquals(lhs.report, rhs.report)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticEventMessage")
+    BotaApiPigeonInternal.deepHash(value: eventId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: eventType, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: reasonCode, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: uptimeMs, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: signature, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: firmwareBuildId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: subsystem, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: stateBeforeEvent, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: report, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticEventMessage(eventId: \(String(describing: eventId)), eventType: \(String(describing: eventType)), reasonCode: \(String(describing: reasonCode)), uptimeMs: \(String(describing: uptimeMs)), signature: \(String(describing: signature)), firmwareBuildId: \(String(describing: firmwareBuildId)), subsystem: \(String(describing: subsystem)), stateBeforeEvent: \(String(describing: stateBeforeEvent)), report: \(String(describing: report)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeviceDiagnosticsBatchMessage: Hashable, CustomStringConvertible {
+  var schemaVersion: Int64
+  var events: [BotaDeviceDiagnosticEventMessage]
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeviceDiagnosticsBatchMessage? {
+    let schemaVersion = pigeonVar_list[0] as! Int64
+    let events = pigeonVar_list[1] as! [BotaDeviceDiagnosticEventMessage]
+
+    return BotaDeviceDiagnosticsBatchMessage(
+      schemaVersion: schemaVersion,
+      events: events
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      schemaVersion,
+      events,
+    ]
+  }
+  static func == (lhs: BotaDeviceDiagnosticsBatchMessage, rhs: BotaDeviceDiagnosticsBatchMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.schemaVersion, rhs.schemaVersion) && BotaApiPigeonInternal.deepEquals(lhs.events, rhs.events)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeviceDiagnosticsBatchMessage")
+    BotaApiPigeonInternal.deepHash(value: schemaVersion, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: events, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeviceDiagnosticsBatchMessage(schemaVersion: \(String(describing: schemaVersion)), events: \(String(describing: events)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaCommandGrantRequestMessage: Hashable, CustomStringConvertible {
+  var operationId: String
+  var requestId: String
+  var serialNumber: String
+  var action: String
+  var recordingUuid: String? = nil
+  var nonce: String? = nil
+  var sha256: String? = nil
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaCommandGrantRequestMessage? {
+    let operationId = pigeonVar_list[0] as! String
+    let requestId = pigeonVar_list[1] as! String
+    let serialNumber = pigeonVar_list[2] as! String
+    let action = pigeonVar_list[3] as! String
+    let recordingUuid: String? = nilOrValue(pigeonVar_list[4])
+    let nonce: String? = nilOrValue(pigeonVar_list[5])
+    let sha256: String? = nilOrValue(pigeonVar_list[6])
+
+    return BotaCommandGrantRequestMessage(
+      operationId: operationId,
+      requestId: requestId,
+      serialNumber: serialNumber,
+      action: action,
+      recordingUuid: recordingUuid,
+      nonce: nonce,
+      sha256: sha256
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      operationId,
+      requestId,
+      serialNumber,
+      action,
+      recordingUuid,
+      nonce,
+      sha256,
+    ]
+  }
+  static func == (lhs: BotaCommandGrantRequestMessage, rhs: BotaCommandGrantRequestMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.operationId, rhs.operationId) && BotaApiPigeonInternal.deepEquals(lhs.requestId, rhs.requestId) && BotaApiPigeonInternal.deepEquals(lhs.serialNumber, rhs.serialNumber) && BotaApiPigeonInternal.deepEquals(lhs.action, rhs.action) && BotaApiPigeonInternal.deepEquals(lhs.recordingUuid, rhs.recordingUuid) && BotaApiPigeonInternal.deepEquals(lhs.nonce, rhs.nonce) && BotaApiPigeonInternal.deepEquals(lhs.sha256, rhs.sha256)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaCommandGrantRequestMessage")
+    BotaApiPigeonInternal.deepHash(value: operationId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: requestId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: serialNumber, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: action, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: recordingUuid, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: nonce, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: sha256, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaCommandGrantRequestMessage(operationId: \(String(describing: operationId)), requestId: \(String(describing: requestId)), serialNumber: \(String(describing: serialNumber)), action: \(String(describing: action)), recordingUuid: \(String(describing: recordingUuid)), nonce: \(String(describing: nonce)), sha256: \(String(describing: sha256)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaCommandGrantReplyMessage: Hashable, CustomStringConvertible {
+  var requestId: String
+  var grantBlob: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaCommandGrantReplyMessage? {
+    let requestId = pigeonVar_list[0] as! String
+    let grantBlob = pigeonVar_list[1] as! String
+
+    return BotaCommandGrantReplyMessage(
+      requestId: requestId,
+      grantBlob: grantBlob
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      requestId,
+      grantBlob,
+    ]
+  }
+  static func == (lhs: BotaCommandGrantReplyMessage, rhs: BotaCommandGrantReplyMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.requestId, rhs.requestId) && BotaApiPigeonInternal.deepEquals(lhs.grantBlob, rhs.grantBlob)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaCommandGrantReplyMessage")
+    BotaApiPigeonInternal.deepHash(value: requestId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: grantBlob, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaCommandGrantReplyMessage(requestId: \(String(describing: requestId)), grantBlob: \(String(describing: grantBlob)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaWifiPostRequestMessage: Hashable, CustomStringConvertible {
+  var requestId: String
+  var sessionId: String
+  var operationId: String
+  var path: String
+  var bodyJson: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaWifiPostRequestMessage? {
+    let requestId = pigeonVar_list[0] as! String
+    let sessionId = pigeonVar_list[1] as! String
+    let operationId = pigeonVar_list[2] as! String
+    let path = pigeonVar_list[3] as! String
+    let bodyJson = pigeonVar_list[4] as! String
+
+    return BotaWifiPostRequestMessage(
+      requestId: requestId,
+      sessionId: sessionId,
+      operationId: operationId,
+      path: path,
+      bodyJson: bodyJson
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      requestId,
+      sessionId,
+      operationId,
+      path,
+      bodyJson,
+    ]
+  }
+  static func == (lhs: BotaWifiPostRequestMessage, rhs: BotaWifiPostRequestMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.requestId, rhs.requestId) && BotaApiPigeonInternal.deepEquals(lhs.sessionId, rhs.sessionId) && BotaApiPigeonInternal.deepEquals(lhs.operationId, rhs.operationId) && BotaApiPigeonInternal.deepEquals(lhs.path, rhs.path) && BotaApiPigeonInternal.deepEquals(lhs.bodyJson, rhs.bodyJson)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaWifiPostRequestMessage")
+    BotaApiPigeonInternal.deepHash(value: requestId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: sessionId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: operationId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: path, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: bodyJson, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaWifiPostRequestMessage(requestId: \(String(describing: requestId)), sessionId: \(String(describing: sessionId)), operationId: \(String(describing: operationId)), path: \(String(describing: path)), bodyJson: \(String(describing: bodyJson)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaWifiPostResponseMessage: Hashable, CustomStringConvertible {
+  var requestId: String
+  var responseJson: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaWifiPostResponseMessage? {
+    let requestId = pigeonVar_list[0] as! String
+    let responseJson = pigeonVar_list[1] as! String
+
+    return BotaWifiPostResponseMessage(
+      requestId: requestId,
+      responseJson: responseJson
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      requestId,
+      responseJson,
+    ]
+  }
+  static func == (lhs: BotaWifiPostResponseMessage, rhs: BotaWifiPostResponseMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.requestId, rhs.requestId) && BotaApiPigeonInternal.deepEquals(lhs.responseJson, rhs.responseJson)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaWifiPostResponseMessage")
+    BotaApiPigeonInternal.deepHash(value: requestId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: responseJson, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaWifiPostResponseMessage(requestId: \(String(describing: requestId)), responseJson: \(String(describing: responseJson)))"
   }
 }
 
@@ -4196,6 +5296,91 @@ struct BotaRecordingSpeechEventMessage: Hashable, CustomStringConvertible {
   }
 }
 
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeliveryKeyMessage: Hashable, CustomStringConvertible {
+  var deviceId: String
+  var serialNumber: String
+  var bindingGeneration: Int64
+  var operationId: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeliveryKeyMessage? {
+    let deviceId = pigeonVar_list[0] as! String
+    let serialNumber = pigeonVar_list[1] as! String
+    let bindingGeneration = pigeonVar_list[2] as! Int64
+    let operationId = pigeonVar_list[3] as! String
+
+    return BotaDeliveryKeyMessage(
+      deviceId: deviceId,
+      serialNumber: serialNumber,
+      bindingGeneration: bindingGeneration,
+      operationId: operationId
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      deviceId,
+      serialNumber,
+      bindingGeneration,
+      operationId,
+    ]
+  }
+  static func == (lhs: BotaDeliveryKeyMessage, rhs: BotaDeliveryKeyMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.deviceId, rhs.deviceId) && BotaApiPigeonInternal.deepEquals(lhs.serialNumber, rhs.serialNumber) && BotaApiPigeonInternal.deepEquals(lhs.bindingGeneration, rhs.bindingGeneration) && BotaApiPigeonInternal.deepEquals(lhs.operationId, rhs.operationId)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeliveryKeyMessage")
+    BotaApiPigeonInternal.deepHash(value: deviceId, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: serialNumber, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: bindingGeneration, hasher: &hasher)
+    BotaApiPigeonInternal.deepHash(value: operationId, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeliveryKeyMessage(deviceId: \(String(describing: deviceId)), serialNumber: \(String(describing: serialNumber)), bindingGeneration: \(String(describing: bindingGeneration)), operationId: \(String(describing: operationId)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct BotaDeliveryStatusMessage: Hashable, CustomStringConvertible {
+  var name: String
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> BotaDeliveryStatusMessage? {
+    let name = pigeonVar_list[0] as! String
+
+    return BotaDeliveryStatusMessage(
+      name: name
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      name
+    ]
+  }
+  static func == (lhs: BotaDeliveryStatusMessage, rhs: BotaDeliveryStatusMessage) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return BotaApiPigeonInternal.deepEquals(lhs.name, rhs.name)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("BotaDeliveryStatusMessage")
+    BotaApiPigeonInternal.deepHash(value: name, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "BotaDeliveryStatusMessage(name: \(String(describing: name)))"
+  }
+}
+
 private class BotaApiPigeonCodecReader: FlutterStandardReader {
   override func readValue(ofType type: UInt8) -> Any? {
     switch type {
@@ -4358,27 +5543,73 @@ private class BotaApiPigeonCodecReader: FlutterStandardReader {
     case 203:
       return BotaClientContextMessage.fromList(self.readValue() as! [Any?])
     case 204:
-      return BotaSpeechSelectionMessage.fromList(self.readValue() as! [Any?])
+      return BotaCountryConfigurationDocumentMessage.fromList(self.readValue() as! [Any?])
     case 205:
-      return BotaSpeechTrackMessage.fromList(self.readValue() as! [Any?])
+      return BotaCountryConfigurationDeliveryMessage.fromList(self.readValue() as! [Any?])
     case 206:
-      return BotaSpeechRecoveryMessage.fromList(self.readValue() as! [Any?])
+      return BotaCountryConfigurationResultMessage.fromList(self.readValue() as! [Any?])
     case 207:
-      return BotaSpeechFinishedSourceMessage.fromList(self.readValue() as! [Any?])
+      return BotaWifiConfigGrantMessage.fromList(self.readValue() as! [Any?])
     case 208:
-      return BotaSpeechFinishMessage.fromList(self.readValue() as! [Any?])
+      return BotaRecordingActivityMessage.fromList(self.readValue() as! [Any?])
     case 209:
-      return BotaSpeechStateMessage.fromList(self.readValue() as! [Any?])
+      return BotaRecordingControlResultMessage.fromList(self.readValue() as! [Any?])
     case 210:
-      return BotaSpeechCaptionMessage.fromList(self.readValue() as! [Any?])
+      return BotaSavedWifiCapabilitiesMessage.fromList(self.readValue() as! [Any?])
     case 211:
-      return BotaSpeechOriginalMessage.fromList(self.readValue() as! [Any?])
+      return BotaSavedWifiNetworkMessage.fromList(self.readValue() as! [Any?])
     case 212:
-      return BotaSpeechEventMessage.fromList(self.readValue() as! [Any?])
+      return BotaSavedWifiListMessage.fromList(self.readValue() as! [Any?])
     case 213:
-      return BotaRecordingSpeechCaptionMessage.fromList(self.readValue() as! [Any?])
+      return BotaEncryptedUploadV2RecordingMessage.fromList(self.readValue() as! [Any?])
     case 214:
+      return BotaDeviceDiagnosticFaultMessage.fromList(self.readValue() as! [Any?])
+    case 215:
+      return BotaDeviceDiagnosticExecutionMessage.fromList(self.readValue() as! [Any?])
+    case 216:
+      return BotaDeviceDiagnosticRuntimeMessage.fromList(self.readValue() as! [Any?])
+    case 217:
+      return BotaDeviceDiagnosticBreadcrumbMessage.fromList(self.readValue() as! [Any?])
+    case 218:
+      return BotaDeviceDiagnosticReportMessage.fromList(self.readValue() as! [Any?])
+    case 219:
+      return BotaDeviceDiagnosticEventMessage.fromList(self.readValue() as! [Any?])
+    case 220:
+      return BotaDeviceDiagnosticsBatchMessage.fromList(self.readValue() as! [Any?])
+    case 221:
+      return BotaCommandGrantRequestMessage.fromList(self.readValue() as! [Any?])
+    case 222:
+      return BotaCommandGrantReplyMessage.fromList(self.readValue() as! [Any?])
+    case 223:
+      return BotaWifiPostRequestMessage.fromList(self.readValue() as! [Any?])
+    case 224:
+      return BotaWifiPostResponseMessage.fromList(self.readValue() as! [Any?])
+    case 225:
+      return BotaSpeechSelectionMessage.fromList(self.readValue() as! [Any?])
+    case 226:
+      return BotaSpeechTrackMessage.fromList(self.readValue() as! [Any?])
+    case 227:
+      return BotaSpeechRecoveryMessage.fromList(self.readValue() as! [Any?])
+    case 228:
+      return BotaSpeechFinishedSourceMessage.fromList(self.readValue() as! [Any?])
+    case 229:
+      return BotaSpeechFinishMessage.fromList(self.readValue() as! [Any?])
+    case 230:
+      return BotaSpeechStateMessage.fromList(self.readValue() as! [Any?])
+    case 231:
+      return BotaSpeechCaptionMessage.fromList(self.readValue() as! [Any?])
+    case 232:
+      return BotaSpeechOriginalMessage.fromList(self.readValue() as! [Any?])
+    case 233:
+      return BotaSpeechEventMessage.fromList(self.readValue() as! [Any?])
+    case 234:
+      return BotaRecordingSpeechCaptionMessage.fromList(self.readValue() as! [Any?])
+    case 235:
       return BotaRecordingSpeechEventMessage.fromList(self.readValue() as! [Any?])
+    case 236:
+      return BotaDeliveryKeyMessage.fromList(self.readValue() as! [Any?])
+    case 237:
+      return BotaDeliveryStatusMessage.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
     }
@@ -4612,38 +5843,107 @@ private class BotaApiPigeonCodecWriter: FlutterStandardWriter {
     } else if let value = value as? BotaClientContextMessage {
       super.writeByte(203)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechSelectionMessage {
+    } else if let value = value as? BotaCountryConfigurationDocumentMessage {
       super.writeByte(204)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechTrackMessage {
+    } else if let value = value as? BotaCountryConfigurationDeliveryMessage {
       super.writeByte(205)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechRecoveryMessage {
+    } else if let value = value as? BotaCountryConfigurationResultMessage {
       super.writeByte(206)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechFinishedSourceMessage {
+    } else if let value = value as? BotaWifiConfigGrantMessage {
       super.writeByte(207)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechFinishMessage {
+    } else if let value = value as? BotaRecordingActivityMessage {
       super.writeByte(208)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechStateMessage {
+    } else if let value = value as? BotaRecordingControlResultMessage {
       super.writeByte(209)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechCaptionMessage {
+    } else if let value = value as? BotaSavedWifiCapabilitiesMessage {
       super.writeByte(210)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechOriginalMessage {
+    } else if let value = value as? BotaSavedWifiNetworkMessage {
       super.writeByte(211)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaSpeechEventMessage {
+    } else if let value = value as? BotaSavedWifiListMessage {
       super.writeByte(212)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaRecordingSpeechCaptionMessage {
+    } else if let value = value as? BotaEncryptedUploadV2RecordingMessage {
       super.writeByte(213)
       super.writeValue(value.toList())
-    } else if let value = value as? BotaRecordingSpeechEventMessage {
+    } else if let value = value as? BotaDeviceDiagnosticFaultMessage {
       super.writeByte(214)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeviceDiagnosticExecutionMessage {
+      super.writeByte(215)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeviceDiagnosticRuntimeMessage {
+      super.writeByte(216)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeviceDiagnosticBreadcrumbMessage {
+      super.writeByte(217)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeviceDiagnosticReportMessage {
+      super.writeByte(218)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeviceDiagnosticEventMessage {
+      super.writeByte(219)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeviceDiagnosticsBatchMessage {
+      super.writeByte(220)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaCommandGrantRequestMessage {
+      super.writeByte(221)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaCommandGrantReplyMessage {
+      super.writeByte(222)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaWifiPostRequestMessage {
+      super.writeByte(223)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaWifiPostResponseMessage {
+      super.writeByte(224)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechSelectionMessage {
+      super.writeByte(225)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechTrackMessage {
+      super.writeByte(226)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechRecoveryMessage {
+      super.writeByte(227)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechFinishedSourceMessage {
+      super.writeByte(228)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechFinishMessage {
+      super.writeByte(229)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechStateMessage {
+      super.writeByte(230)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechCaptionMessage {
+      super.writeByte(231)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechOriginalMessage {
+      super.writeByte(232)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaSpeechEventMessage {
+      super.writeByte(233)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaRecordingSpeechCaptionMessage {
+      super.writeByte(234)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaRecordingSpeechEventMessage {
+      super.writeByte(235)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeliveryKeyMessage {
+      super.writeByte(236)
+      super.writeValue(value.toList())
+    } else if let value = value as? BotaDeliveryStatusMessage {
+      super.writeByte(237)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -4668,6 +5968,20 @@ class BotaApiPigeonCodec: FlutterStandardMessageCodec, @unchecked Sendable {
 
 /// Generated protocol from Pigeon that represents a handler of messages from Flutter.
 protocol BotaHostApi {
+  func readPairingState(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaPairingStateMessage
+  func readRecordingActivity(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaRecordingActivityMessage?
+  func requestRecordingControl(operationId: String, device: BotaDeviceReferenceMessage, action: String, recordingUuid: String?) async throws -> BotaRecordingControlResultMessage
+  func deprovisionAuthorized(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaDeprovisionResultMessage
+  func readDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaDeviceDiagnosticsBatchMessage
+  func acknowledgeDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage, acceptedEventIds: [String]) async throws
+  func wifiSetupSavedCapabilities(operationId: String, sessionId: String) async throws -> BotaSavedWifiCapabilitiesMessage
+  func wifiSetupListSaved(operationId: String, sessionId: String) async throws -> BotaSavedWifiListMessage
+  func wifiSetupForget(operationId: String, sessionId: String, snapshotId: String, reference: Int64, ssid: String) async throws -> BotaWifiConfigResultMessage
+  func listEncryptedUploadV2Recordings(operationId: String, device: BotaDeviceReferenceMessage) async throws -> [BotaEncryptedUploadV2RecordingMessage]
+  func startLocalWifiHandover(operationId: String, device: BotaDeviceReferenceMessage, recording: BotaEncryptedUploadV2RecordingMessage, delivery: BotaDeliveryKeyMessage) async throws -> BotaDeliveryStatusMessage
+  func resumeLocalWifiDelivery(operationId: String, delivery: BotaDeliveryKeyMessage, wake: Bool) async throws -> BotaDeliveryStatusMessage
+  func confirmLocalWifiDelivery(operationId: String, device: BotaDeviceReferenceMessage, delivery: BotaDeliveryKeyMessage) async throws -> BotaDeliveryStatusMessage
+  func syncEncryptedRecordingV2(operationId: String, device: BotaDeviceReferenceMessage, recording: BotaEncryptedUploadV2RecordingMessage, deviceId: String, bindingGeneration: Int64, uploadOperationId: String, transport: String) async throws
   func configure(operationId: String, configuration: BotaConfigurationMessage) async throws
   func destroy(operationId: String) async throws
   func connect(operationId: String, device: BotaDiscoveredDeviceMessage, serialNumber: String?) async throws -> BotaConnectedDeviceMessage
@@ -4694,6 +6008,21 @@ protocol BotaHostApi {
   func cancelRecordingOperation(operationId: String) async throws
   func cancelOtaOperation(operationId: String) async throws
   func stopLogs(operationId: String) async throws
+  func openWifiSetup(operationId: String, device: BotaDeviceReferenceMessage, serialNumber: String, deviceId: String, bindingGeneration: Int64) async throws
+  func wifiSetupOnBound(operationId: String, sessionId: String, confirmationJson: String) async throws
+  func wifiSetupOnReconnect(operationId: String, sessionId: String) async throws
+  func wifiSetupHandleHeartbeat(operationId: String, sessionId: String, responseJson: String) async throws
+  func wifiSetupScan(operationId: String, sessionId: String) async throws -> BotaWifiScanResultMessage
+  func wifiSetupConnect(operationId: String, sessionId: String, credentials: BotaWifiCredentialsMessage) async throws -> BotaWifiConfigResultMessage
+  func wifiSetupConnectSaved(operationId: String, sessionId: String, ssid: String) async throws -> BotaWifiConfigResultMessage
+  func wifiSetupDisconnect(operationId: String, sessionId: String) async throws -> BotaWifiConfigResultMessage
+  func wifiSetupStatus(operationId: String, sessionId: String) async throws -> BotaWifiStatusMessage
+  func closeWifiSetup(operationId: String, sessionId: String) async throws
+  func readAuthNonce(operationId: String, device: BotaDeviceReferenceMessage) async throws -> String?
+  func isProvisioned(operationId: String, device: BotaDeviceReferenceMessage) async throws -> Bool
+  func applyCountryConfiguration(operationId: String, device: BotaDeviceReferenceMessage, delivery: BotaCountryConfigurationDeliveryMessage) async throws -> BotaCountryConfigurationResultMessage
+  func readWifiProvisioningVersion(operationId: String, device: BotaDeviceReferenceMessage) async throws -> Int64
+  func configureSecureWifi(operationId: String, device: BotaDeviceReferenceMessage, credentials: BotaWifiCredentialsMessage, grant: BotaWifiConfigGrantMessage, useSaved: Bool) async throws -> BotaWifiConfigResultMessage
   func configureWifi(operationId: String, device: BotaDeviceReferenceMessage, credentials: BotaWifiCredentialsMessage, grantBlob: String) async throws -> BotaWifiConfigResultMessage
   func disconnectWifi(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaWifiConfigResultMessage
   func readWifiStatus(operationId: String, device: BotaDeviceReferenceMessage) async throws -> BotaWifiStatusMessage
@@ -4709,6 +6038,273 @@ class BotaHostApiSetup {
   /// Sets up an instance of `BotaHostApi` to handle messages through the `binaryMessenger`.
   static func setUp(binaryMessenger: FlutterBinaryMessenger, api: BotaHostApi?, messageChannelSuffix: String = "") {
     let channelSuffix = messageChannelSuffix.count > 0 ? ".\(messageChannelSuffix)" : ""
+    let readPairingStateChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readPairingState\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      readPairingStateChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.readPairingState(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      readPairingStateChannel.setMessageHandler(nil)
+    }
+    let readRecordingActivityChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readRecordingActivity\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      readRecordingActivityChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.readRecordingActivity(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      readRecordingActivityChannel.setMessageHandler(nil)
+    }
+    let requestRecordingControlChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.requestRecordingControl\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      requestRecordingControlChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let actionArg = args[2] as! String
+        let recordingUuidArg: String? = nilOrValue(args[3])
+        Task { @MainActor in
+          do {
+            let result = try await api.requestRecordingControl(operationId: operationIdArg, device: deviceArg, action: actionArg, recordingUuid: recordingUuidArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      requestRecordingControlChannel.setMessageHandler(nil)
+    }
+    let deprovisionAuthorizedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.deprovisionAuthorized\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      deprovisionAuthorizedChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.deprovisionAuthorized(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      deprovisionAuthorizedChannel.setMessageHandler(nil)
+    }
+    let readDiagnosticEventsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readDiagnosticEvents\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      readDiagnosticEventsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.readDiagnosticEvents(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      readDiagnosticEventsChannel.setMessageHandler(nil)
+    }
+    let acknowledgeDiagnosticEventsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.acknowledgeDiagnosticEvents\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      acknowledgeDiagnosticEventsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let acceptedEventIdsArg = args[2] as! [String]
+        Task { @MainActor in
+          do {
+            try await api.acknowledgeDiagnosticEvents(operationId: operationIdArg, device: deviceArg, acceptedEventIds: acceptedEventIdsArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      acknowledgeDiagnosticEventsChannel.setMessageHandler(nil)
+    }
+    let wifiSetupSavedCapabilitiesChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupSavedCapabilities\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupSavedCapabilitiesChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupSavedCapabilities(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupSavedCapabilitiesChannel.setMessageHandler(nil)
+    }
+    let wifiSetupListSavedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupListSaved\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupListSavedChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupListSaved(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupListSavedChannel.setMessageHandler(nil)
+    }
+    let wifiSetupForgetChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupForget\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupForgetChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        let snapshotIdArg = args[2] as! String
+        let referenceArg = args[3] as! Int64
+        let ssidArg = args[4] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupForget(operationId: operationIdArg, sessionId: sessionIdArg, snapshotId: snapshotIdArg, reference: referenceArg, ssid: ssidArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupForgetChannel.setMessageHandler(nil)
+    }
+    let listEncryptedUploadV2RecordingsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.listEncryptedUploadV2Recordings\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      listEncryptedUploadV2RecordingsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.listEncryptedUploadV2Recordings(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      listEncryptedUploadV2RecordingsChannel.setMessageHandler(nil)
+    }
+    let startLocalWifiHandoverChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.startLocalWifiHandover\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      startLocalWifiHandoverChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let recordingArg = args[2] as! BotaEncryptedUploadV2RecordingMessage
+        let deliveryArg = args[3] as! BotaDeliveryKeyMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.startLocalWifiHandover(operationId: operationIdArg, device: deviceArg, recording: recordingArg, delivery: deliveryArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      startLocalWifiHandoverChannel.setMessageHandler(nil)
+    }
+    let resumeLocalWifiDeliveryChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.resumeLocalWifiDelivery\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      resumeLocalWifiDeliveryChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deliveryArg = args[1] as! BotaDeliveryKeyMessage
+        let wakeArg = args[2] as! Bool
+        Task { @MainActor in
+          do {
+            let result = try await api.resumeLocalWifiDelivery(operationId: operationIdArg, delivery: deliveryArg, wake: wakeArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      resumeLocalWifiDeliveryChannel.setMessageHandler(nil)
+    }
+    let confirmLocalWifiDeliveryChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.confirmLocalWifiDelivery\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      confirmLocalWifiDeliveryChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let deliveryArg = args[2] as! BotaDeliveryKeyMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.confirmLocalWifiDelivery(operationId: operationIdArg, device: deviceArg, delivery: deliveryArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      confirmLocalWifiDeliveryChannel.setMessageHandler(nil)
+    }
+    let syncEncryptedRecordingV2Channel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.syncEncryptedRecordingV2\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      syncEncryptedRecordingV2Channel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let recordingArg = args[2] as! BotaEncryptedUploadV2RecordingMessage
+        let deviceIdArg = args[3] as! String
+        let bindingGenerationArg = args[4] as! Int64
+        let uploadOperationIdArg = args[5] as! String
+        let transportArg = args[6] as! String
+        Task { @MainActor in
+          do {
+            try await api.syncEncryptedRecordingV2(operationId: operationIdArg, device: deviceArg, recording: recordingArg, deviceId: deviceIdArg, bindingGeneration: bindingGenerationArg, uploadOperationId: uploadOperationIdArg, transport: transportArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      syncEncryptedRecordingV2Channel.setMessageHandler(nil)
+    }
     let configureChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configure\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       configureChannel.setMessageHandler { message, reply in
@@ -5178,6 +6774,287 @@ class BotaHostApiSetup {
     } else {
       stopLogsChannel.setMessageHandler(nil)
     }
+    let openWifiSetupChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.openWifiSetup\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      openWifiSetupChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let serialNumberArg = args[2] as! String
+        let deviceIdArg = args[3] as! String
+        let bindingGenerationArg = args[4] as! Int64
+        Task { @MainActor in
+          do {
+            try await api.openWifiSetup(operationId: operationIdArg, device: deviceArg, serialNumber: serialNumberArg, deviceId: deviceIdArg, bindingGeneration: bindingGenerationArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      openWifiSetupChannel.setMessageHandler(nil)
+    }
+    let wifiSetupOnBoundChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupOnBound\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupOnBoundChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        let confirmationJsonArg = args[2] as! String
+        Task { @MainActor in
+          do {
+            try await api.wifiSetupOnBound(operationId: operationIdArg, sessionId: sessionIdArg, confirmationJson: confirmationJsonArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupOnBoundChannel.setMessageHandler(nil)
+    }
+    let wifiSetupOnReconnectChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupOnReconnect\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupOnReconnectChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            try await api.wifiSetupOnReconnect(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupOnReconnectChannel.setMessageHandler(nil)
+    }
+    let wifiSetupHandleHeartbeatChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupHandleHeartbeat\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupHandleHeartbeatChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        let responseJsonArg = args[2] as! String
+        Task { @MainActor in
+          do {
+            try await api.wifiSetupHandleHeartbeat(operationId: operationIdArg, sessionId: sessionIdArg, responseJson: responseJsonArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupHandleHeartbeatChannel.setMessageHandler(nil)
+    }
+    let wifiSetupScanChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupScan\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupScanChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupScan(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupScanChannel.setMessageHandler(nil)
+    }
+    let wifiSetupConnectChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupConnect\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupConnectChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        let credentialsArg = args[2] as! BotaWifiCredentialsMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupConnect(operationId: operationIdArg, sessionId: sessionIdArg, credentials: credentialsArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupConnectChannel.setMessageHandler(nil)
+    }
+    let wifiSetupConnectSavedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupConnectSaved\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupConnectSavedChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        let ssidArg = args[2] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupConnectSaved(operationId: operationIdArg, sessionId: sessionIdArg, ssid: ssidArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupConnectSavedChannel.setMessageHandler(nil)
+    }
+    let wifiSetupDisconnectChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupDisconnect\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupDisconnectChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupDisconnect(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupDisconnectChannel.setMessageHandler(nil)
+    }
+    let wifiSetupStatusChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupStatus\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      wifiSetupStatusChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            let result = try await api.wifiSetupStatus(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      wifiSetupStatusChannel.setMessageHandler(nil)
+    }
+    let closeWifiSetupChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.closeWifiSetup\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      closeWifiSetupChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        Task { @MainActor in
+          do {
+            try await api.closeWifiSetup(operationId: operationIdArg, sessionId: sessionIdArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      closeWifiSetupChannel.setMessageHandler(nil)
+    }
+    let readAuthNonceChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readAuthNonce\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      readAuthNonceChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.readAuthNonce(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      readAuthNonceChannel.setMessageHandler(nil)
+    }
+    let isProvisionedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.isProvisioned\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      isProvisionedChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.isProvisioned(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      isProvisionedChannel.setMessageHandler(nil)
+    }
+    let applyCountryConfigurationChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.applyCountryConfiguration\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      applyCountryConfigurationChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let deliveryArg = args[2] as! BotaCountryConfigurationDeliveryMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.applyCountryConfiguration(operationId: operationIdArg, device: deviceArg, delivery: deliveryArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      applyCountryConfigurationChannel.setMessageHandler(nil)
+    }
+    let readWifiProvisioningVersionChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readWifiProvisioningVersion\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      readWifiProvisioningVersionChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        Task { @MainActor in
+          do {
+            let result = try await api.readWifiProvisioningVersion(operationId: operationIdArg, device: deviceArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      readWifiProvisioningVersionChannel.setMessageHandler(nil)
+    }
+    let configureSecureWifiChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configureSecureWifi\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      configureSecureWifiChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let operationIdArg = args[0] as! String
+        let deviceArg = args[1] as! BotaDeviceReferenceMessage
+        let credentialsArg = args[2] as! BotaWifiCredentialsMessage
+        let grantArg = args[3] as! BotaWifiConfigGrantMessage
+        let useSavedArg = args[4] as! Bool
+        Task { @MainActor in
+          do {
+            let result = try await api.configureSecureWifi(operationId: operationIdArg, device: deviceArg, credentials: credentialsArg, grant: grantArg, useSaved: useSavedArg)
+            reply(wrapResult(result))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      configureSecureWifiChannel.setMessageHandler(nil)
+    }
     let configureWifiChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configureWifi\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       configureWifiChannel.setMessageHandler { message, reply in
@@ -5309,7 +7186,10 @@ class BotaHostApiSetup {
 
 /// Generated protocol from Pigeon that represents Flutter messages that can be called from Swift.
 protocol BotaFlutterApiProtocol {
+  func onHandoverState(operationId operationIdArg: String, active activeArg: Bool) async throws
+  func requestCommandGrant(request requestArg: BotaCommandGrantRequestMessage, completion: @escaping (Result<BotaCommandGrantReplyMessage, PigeonError>) -> Void)
   func onEvent(event eventArg: BotaEventMessage) async throws
+  func postWifiRequest(request requestArg: BotaWifiPostRequestMessage, completion: @escaping (Result<BotaWifiPostResponseMessage, PigeonError>) -> Void)
   func requestMaterial(request requestArg: BotaMaterialRequestMessage, completion: @escaping (Result<BotaMaterialResponseMessage, PigeonError>) -> Void)
   func requestFirmware(request requestArg: BotaFirmwareRequestMessage, completion: @escaping (Result<BotaFirmwareSourceMessage, PigeonError>) -> Void)
   func persistFactoryResetResult(request requestArg: BotaFactoryResetResultRequestMessage, completion: @escaping (Result<BotaFactoryResetResultAcknowledgementMessage, PigeonError>) -> Void)
@@ -5323,6 +7203,47 @@ class BotaFlutterApi: BotaFlutterApiProtocol {
   }
   var codec: BotaApiPigeonCodec {
     return BotaApiPigeonCodec.shared
+  }
+  func onHandoverState(operationId operationIdArg: String, active activeArg: Bool) async throws {
+    return try await withCheckedThrowingContinuation { continuation in
+      let channelName: String = "dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.onHandoverState\(messageChannelSuffix)"
+      let channel = FlutterBasicMessageChannel(name: channelName, binaryMessenger: binaryMessenger, codec: codec)
+      channel.sendMessage([operationIdArg, activeArg] as [Any?]) { response in
+        guard let listResponse = response as? [Any?] else {
+          continuation.resume(throwing: createConnectionError(withChannelName: channelName))
+          return
+        }
+        if listResponse.count > 1 {
+          let code: String = listResponse[0] as! String
+          let message: String? = nilOrValue(listResponse[1])
+          let details: String? = nilOrValue(listResponse[2])
+          continuation.resume(throwing: PigeonError(code: code, message: message, details: details))
+        } else {
+          continuation.resume()
+        }
+      }
+    }
+  }
+  func requestCommandGrant(request requestArg: BotaCommandGrantRequestMessage, completion: @escaping (Result<BotaCommandGrantReplyMessage, PigeonError>) -> Void) {
+    let channelName: String = "dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.requestCommandGrant\(messageChannelSuffix)"
+    let channel = FlutterBasicMessageChannel(name: channelName, binaryMessenger: binaryMessenger, codec: codec)
+    channel.sendMessage([requestArg] as [Any?]) { response in
+      guard let listResponse = response as? [Any?] else {
+        completion(.failure(createConnectionError(withChannelName: channelName)))
+        return
+      }
+      if listResponse.count > 1 {
+        let code: String = listResponse[0] as! String
+        let message: String? = nilOrValue(listResponse[1])
+        let details: String? = nilOrValue(listResponse[2])
+        completion(.failure(PigeonError(code: code, message: message, details: details)))
+      } else if listResponse[0] == nil {
+        completion(.failure(PigeonError(code: "null-error", message: "Flutter api returned null value for non-null return value.", details: "")))
+      } else {
+        let result = listResponse[0] as! BotaCommandGrantReplyMessage
+        completion(.success(result))
+      }
+    }
   }
   func onEvent(event eventArg: BotaEventMessage) async throws {
     return try await withCheckedThrowingContinuation { continuation in
@@ -5341,6 +7262,27 @@ class BotaFlutterApi: BotaFlutterApiProtocol {
         } else {
           continuation.resume()
         }
+      }
+    }
+  }
+  func postWifiRequest(request requestArg: BotaWifiPostRequestMessage, completion: @escaping (Result<BotaWifiPostResponseMessage, PigeonError>) -> Void) {
+    let channelName: String = "dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.postWifiRequest\(messageChannelSuffix)"
+    let channel = FlutterBasicMessageChannel(name: channelName, binaryMessenger: binaryMessenger, codec: codec)
+    channel.sendMessage([requestArg] as [Any?]) { response in
+      guard let listResponse = response as? [Any?] else {
+        completion(.failure(createConnectionError(withChannelName: channelName)))
+        return
+      }
+      if listResponse.count > 1 {
+        let code: String = listResponse[0] as! String
+        let message: String? = nilOrValue(listResponse[1])
+        let details: String? = nilOrValue(listResponse[2])
+        completion(.failure(PigeonError(code: code, message: message, details: details)))
+      } else if listResponse[0] == nil {
+        completion(.failure(PigeonError(code: "null-error", message: "Flutter api returned null value for non-null return value.", details: "")))
+      } else {
+        let result = listResponse[0] as! BotaWifiPostResponseMessage
+        completion(.success(result))
       }
     }
   }

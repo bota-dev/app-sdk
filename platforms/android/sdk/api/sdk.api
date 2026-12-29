@@ -1015,11 +1015,16 @@ public final class dev/bota/sdk/DeviceControlManager {
 	public final fun readAuthNonce (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readPairingState (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readPublicKey (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun readRecordingActivity (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readRecordingState (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun recordingStateUpdates (Ldev/bota/sdk/model/ConnectedDevice;)Lkotlinx/coroutines/flow/Flow;
+	public final fun requestPauseRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestResumeRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestStartRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestStartRecording (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestStartRecordingWhenIdle (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestStopRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestStopRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestStopRecording (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setApiEndpoint (Ldev/bota/sdk/DeviceApiEnvironment;Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun syncTime (JLjava/lang/Integer;Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1200,9 +1205,21 @@ public final class dev/bota/sdk/FirmwareImage {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class dev/bota/sdk/LocalWiFiHandover {
+	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function6;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function6;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getGrant ()Lkotlin/jvm/functions/Function2;
+	public final fun getOnState ()Lkotlin/jvm/functions/Function1;
+	public final fun getRequest ()Lkotlin/jvm/functions/Function6;
+	public final fun getScope ()Ljava/lang/String;
+	public final fun isCurrent ()Lkotlin/jvm/functions/Function0;
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class dev/bota/sdk/OTAManager {
 	public final fun cancelCurrentOperation (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun updateFirmware (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/FirmwareImage;)Lkotlinx/coroutines/flow/Flow;
+	public final fun updateFirmware (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/FirmwareImage;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Lkotlinx/coroutines/flow/Flow;
 }
 
 public abstract interface class dev/bota/sdk/PendingRecording {
@@ -1235,6 +1252,7 @@ public final class dev/bota/sdk/ProvisioningManager {
 	public static final field DeprovisionTimeoutMilliseconds J
 	public final fun cancelCurrentOperation (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun deprovision (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun deprovision (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun provision (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readConnectionSettings (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun writeConnectionSettings (Ldev/bota/sdk/model/DeviceConnectionSettings;Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1243,15 +1261,19 @@ public final class dev/bota/sdk/ProvisioningManager {
 public final class dev/bota/sdk/RecordingManager {
 	public final fun cancelCurrentOperation (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun cancelEncryptedRecordingV2 (Ljava/util/UUID;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun confirmLocalWiFiDelivery (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/EncryptedUploadV2Recording;Ljava/util/UUID;JLdev/bota/sdk/LocalWiFiHandover;Ldev/bota/sdk/EncryptedUploadV2ProfileProvider;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun confirmRecording (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun listEncryptedUploadV2Recordings (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun listPendingRecordings (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun listRecordings (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun observeUploadOwnership (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public final fun resumeLocalWiFiDelivery (Ldev/bota/sdk/LocalWiFiHandover;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun streamRecording-c9L97WU (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Ljava/lang/String;IJLdev/bota/sdk/model/StreamingChunkDestinationProvider;Ldev/bota/sdk/model/StreamingFinalizeHandler;)Lkotlinx/coroutines/flow/Flow;
 	public static synthetic fun streamRecording-c9L97WU$default (Ldev/bota/sdk/RecordingManager;Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Ljava/lang/String;IJLdev/bota/sdk/model/StreamingChunkDestinationProvider;Ldev/bota/sdk/model/StreamingFinalizeHandler;ILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
 	public final fun syncEncryptedRecordingV2 (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/EncryptedUploadV2Recording;Ldev/bota/sdk/EncryptedUploadV2ProfileProvider;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun syncEncryptedRecordingV2 (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/EncryptedUploadV2Recording;Ljava/util/UUID;Ldev/bota/sdk/EncryptedUploadV2ProfileProvider;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun syncLocalWiFiHandoverV2 (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/EncryptedUploadV2Recording;Ljava/util/UUID;JLdev/bota/sdk/LocalWiFiHandover;Ldev/bota/sdk/EncryptedUploadV2ProfileProvider;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun syncLocalWiFiRecordingV2 (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/EncryptedUploadV2Recording;Ljava/util/UUID;JLkotlin/jvm/functions/Function2;Ldev/bota/sdk/EncryptedUploadV2ProfileProvider;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun syncRecording (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/model/DeviceRecording;Ljava/lang/String;Z)Lkotlinx/coroutines/flow/Flow;
 	public static synthetic fun syncRecording$default (Ldev/bota/sdk/RecordingManager;Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/model/DeviceRecording;Ljava/lang/String;ZILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
 	public final fun transferMetadata (Ljava/lang/String;)Ldev/bota/sdk/RecordingTransferMetadata;
@@ -1378,12 +1400,32 @@ public final class dev/bota/sdk/UploadOwnershipResult$DeviceUploadPreserved : de
 }
 
 public final class dev/bota/sdk/WiFiManager {
+	public final fun applyCountryConfiguration (Ldev/bota/sdk/model/ConnectedDevice;Ldev/bota/sdk/model/CountryConfigurationDelivery;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun cancelCurrentOperation (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun configure (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun configureSecure (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Ljava/lang/String;Ldev/bota/sdk/model/WiFiConfigGrant;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun configureSecure$default (Ldev/bota/sdk/WiFiManager;Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;Ljava/lang/String;Ldev/bota/sdk/model/WiFiConfigGrant;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun disconnect (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun readProvisioningVersion (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun readStatus (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun scanNetworks (Ldev/bota/sdk/model/ConnectedDevice;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setupSession (Ldev/bota/sdk/model/ConnectedDevice;Ljava/lang/String;JLkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;)Ldev/bota/sdk/WiFiSetupSession;
 	public final fun statusUpdates (Ldev/bota/sdk/model/ConnectedDevice;)Lkotlinx/coroutines/flow/Flow;
+}
+
+public final class dev/bota/sdk/WiFiSetupSession : java/lang/AutoCloseable {
+	public fun close ()V
+	public final fun connect (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun connectSaved (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun disconnect (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun forget (Ljava/lang/String;ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun handleHeartbeat (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun listSaved (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun onBound (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun onReconnect (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun savedCapabilities (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun scan (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun status (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class dev/bota/sdk/localwifi/LocalWiFiHTTP : java/io/Closeable {
@@ -1391,6 +1433,7 @@ public final class dev/bota/sdk/localwifi/LocalWiFiHTTP : java/io/Closeable {
 	public fun <init> (Ljavax/net/SocketFactory;Ljava/lang/String;I[BJ)V
 	public fun close ()V
 	public final fun open (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ldev/bota/sdk/localwifi/LocalWiFiHTTP$Headers;
+	public final fun post (Ljava/lang/String;[B)Lkotlin/Pair;
 	public final fun read (I)[B
 }
 
@@ -1475,6 +1518,59 @@ public final class dev/bota/sdk/model/ConnectionState : java/lang/Enum {
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Ldev/bota/sdk/model/ConnectionState;
 	public static fun values ()[Ldev/bota/sdk/model/ConnectionState;
+}
+
+public final class dev/bota/sdk/model/CountryConfigurationDelivery {
+	public fun <init> (IJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/bota/sdk/model/CountryConfigurationDocument;)V
+	public final fun component1 ()I
+	public final fun component2 ()J
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ldev/bota/sdk/model/CountryConfigurationDocument;
+	public final fun copy (IJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/bota/sdk/model/CountryConfigurationDocument;)Ldev/bota/sdk/model/CountryConfigurationDelivery;
+	public static synthetic fun copy$default (Ldev/bota/sdk/model/CountryConfigurationDelivery;IJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ldev/bota/sdk/model/CountryConfigurationDocument;ILjava/lang/Object;)Ldev/bota/sdk/model/CountryConfigurationDelivery;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBindingGeneration ()J
+	public final fun getCountryAlpha2 ()Ljava/lang/String;
+	public final fun getCountryRevision ()Ljava/lang/String;
+	public final fun getDocument ()Ldev/bota/sdk/model/CountryConfigurationDocument;
+	public final fun getExpectedFirmwareVersion ()Ljava/lang/String;
+	public final fun getProtocolVersion ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/bota/sdk/model/CountryConfigurationDocument {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ldev/bota/sdk/model/CountryConfigurationDocument;
+	public static synthetic fun copy$default (Ldev/bota/sdk/model/CountryConfigurationDocument;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ldev/bota/sdk/model/CountryConfigurationDocument;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getData ()Ljava/lang/String;
+	public final fun getEncoding ()Ljava/lang/String;
+	public final fun getFormat ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/bota/sdk/model/CountryConfigurationResult {
+	public fun <init> (JLjava/lang/String;Ljava/lang/String;I)V
+	public final fun component1 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()I
+	public final fun copy (JLjava/lang/String;Ljava/lang/String;I)Ldev/bota/sdk/model/CountryConfigurationResult;
+	public static synthetic fun copy$default (Ldev/bota/sdk/model/CountryConfigurationResult;JLjava/lang/String;Ljava/lang/String;IILjava/lang/Object;)Ldev/bota/sdk/model/CountryConfigurationResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBindingGeneration ()J
+	public final fun getCountryAlpha2 ()Ljava/lang/String;
+	public final fun getCountryRevision ()Ljava/lang/String;
+	public final fun getResult ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class dev/bota/sdk/model/DeprovisionResult {
@@ -2112,6 +2208,13 @@ public final class dev/bota/sdk/model/ProvisioningMaterialRequest {
 	public final fun getSerialNumber ()Ljava/lang/String;
 }
 
+public final class dev/bota/sdk/model/RecordingActivity {
+	public final fun getMediaDurationMs ()Ljava/lang/Long;
+	public final fun getPauseSupported ()Z
+	public final fun getRecordingUuid ()Ljava/lang/String;
+	public final fun getState ()Ljava/lang/String;
+}
+
 public final class dev/bota/sdk/model/RecordingControlError : java/lang/Enum {
 	public static final field AlreadyRecording Ldev/bota/sdk/model/RecordingControlError;
 	public static final field GrantExpired Ldev/bota/sdk/model/RecordingControlError;
@@ -2177,6 +2280,34 @@ public final class dev/bota/sdk/model/RecordingTransferProgress {
 	public final fun getTotalBytes-s-VKNKU ()J
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/bota/sdk/model/SavedWiFiCapabilities {
+	public fun <init> (ZZI)V
+	public final fun component1 ()Z
+	public final fun component2 ()Z
+	public final fun component3 ()I
+	public final fun copy (ZZI)Ldev/bota/sdk/model/SavedWiFiCapabilities;
+	public static synthetic fun copy$default (Ldev/bota/sdk/model/SavedWiFiCapabilities;ZZIILjava/lang/Object;)Ldev/bota/sdk/model/SavedWiFiCapabilities;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getForget ()Z
+	public final fun getList ()Z
+	public final fun getMaxForgetSsidBytes ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/bota/sdk/model/SavedWiFiList {
+	public final fun getNetworks ()Ljava/util/List;
+	public final fun getSnapshotId ()Ljava/lang/String;
+}
+
+public final class dev/bota/sdk/model/SavedWiFiNetwork {
+	public final fun getCanForget ()Z
+	public final fun getReference ()I
+	public final fun getSource ()Ljava/lang/String;
+	public final fun getSsid ()Ljava/lang/String;
+	public final fun isCurrent ()Z
 }
 
 public abstract interface class dev/bota/sdk/model/StreamingChunkDestinationProvider {
@@ -2365,6 +2496,20 @@ public final class dev/bota/sdk/model/TriggerDeviceUploadResponse {
 	public final fun getAccepted ()Z
 	public final fun getErrorCode-7PGSa80 ()Lkotlin/UByte;
 	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/bota/sdk/model/WiFiConfigGrant {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V
+	public final fun getAction ()Ljava/lang/String;
+	public final fun getAuthNonce ()Ljava/lang/String;
+	public final fun getBindingGeneration ()J
+	public final fun getExpiresAt ()Ljava/lang/String;
+	public final fun getFormat ()Ljava/lang/String;
+	public final fun getGrantBlob ()Ljava/lang/String;
+	public final fun getKeyBase64 ()Ljava/lang/String;
+	public final fun getRequestId ()Ljava/lang/String;
+	public final fun getSerialNumber ()Ljava/lang/String;
 	public fun toString ()Ljava/lang/String;
 }
 

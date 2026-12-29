@@ -5,6 +5,7 @@ import dev.bota.sdk.BotaOperation
 import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.DeviceReconnectHint
 import dev.bota.sdk.FirmwareImage
+import dev.bota.sdk.LocalWiFiHandover
 import dev.bota.sdk.RecordingSyncEvent
 import dev.bota.sdk.RecordingTransferMetadata
 import dev.bota.sdk.UploadOwnershipEvent
@@ -12,6 +13,8 @@ import dev.bota.sdk.UploadOwnershipResult
 import dev.bota.sdk.model.AudioCodec
 import dev.bota.sdk.model.ConnectedDevice
 import dev.bota.sdk.model.ConnectionState
+import dev.bota.sdk.model.CountryConfigurationDelivery
+import dev.bota.sdk.model.CountryConfigurationResult
 import dev.bota.sdk.model.DeprovisionResult
 import dev.bota.sdk.model.DeviceConnectionSettings
 import dev.bota.sdk.model.DeviceFlags
@@ -28,13 +31,17 @@ import dev.bota.sdk.model.FactoryResetPersistenceResult
 import dev.bota.sdk.model.FirmwareUpdatePhase
 import dev.bota.sdk.model.FirmwareUpdateProgress
 import dev.bota.sdk.model.LteStatus
+import dev.bota.sdk.EncryptedUploadV2Recording
+import dev.bota.sdk.model.DeviceDiagnosticsBatch
 import dev.bota.sdk.model.PairingState
+import dev.bota.sdk.model.RecordingControlResult
 import dev.bota.sdk.model.ProvisioningFailure
 import dev.bota.sdk.model.ProvisioningMaterial
 import dev.bota.sdk.model.ProvisioningMaterialRequest
 import dev.bota.sdk.model.RecordingInitiator
 import dev.bota.sdk.model.RecordingState
 import dev.bota.sdk.model.RecordingTransferProgress
+import dev.bota.sdk.model.WiFiConfigGrant
 import dev.bota.sdk.model.WiFiConfigResult
 import dev.bota.sdk.model.WiFiConnectionStatus
 import dev.bota.sdk.model.WiFiScanNetwork
@@ -81,6 +88,107 @@ class BotaAndroidAdapterTest {
     }
 
     @Test
+    fun markedKeepsBluetoothAndOrdinaryDeliveryResumesWithoutBluetooth() = runTest {
+        val client = FakeAndroidClient()
+        val flutter = FakeFlutterApi()
+        val adapter = adapter(client, flutter)
+        adapter.configure(id(1), configuration())
+        discover(adapter, id(2))
+        adapter.connect(id(3), discoveredMessage(), "BP-001")
+        val key = BotaDeliveryKeyMessage("dev_test", "BP-001", 7, java.util.UUID.randomUUID().toString())
+        val selected = adapter.listEncryptedUploadV2Recordings(id(4), deviceReference()).single()
+        val stored = client.catalog(connected()).single()
+        val actions = mutableListOf<BotaFlutterDeliveryAction>()
+        val profile = dev.bota.sdk.EncryptedUploadV2ProfileProvider { error("unused") }
+        adapter.deliveryAuthorizer = BotaFlutterDeliveryAuthorizer { request ->
+            assertEquals(key.operationId, request.operationId.toString())
+            actions += request.action
+            BotaFlutterDeliveryAuthorization(
+                LocalWiFiHandover("fixture", { true }, { error("unused") }, { _, _, _, _, _ -> error("unused") }),
+                request.selection ?: stored, profile,
+            )
+        }
+        client.marked = true
+        val marked = adapter.listEncryptedUploadV2Recordings(id(5), deviceReference()).single()
+        assertSuspendFailsWith<FlutterError> {
+            adapter.startLocalWifiHandover(id(6), deviceReference(), marked, key)
+        }
+        assertTrue(actions.isEmpty())
+        adapter.uploadAuthorizer = BotaFlutterUploadAuthorizer {
+            assertTrue(it.recording.markersRequired)
+            BotaFlutterUploadAuthorization(profile)
+        }
+        adapter.syncEncryptedRecordingV2(id(7), deviceReference(), marked, key.deviceId, 7, key.operationId, "localWifi")
+        client.marked = false
+        assertEquals("pending_upload", adapter.startLocalWifiHandover(id(8), deviceReference(), selected, key).name)
+        advanceUntilIdle()
+        assertEquals(listOf(false,true), flutter.handoverEvents)
+        adapter.disconnect(id(9))
+        assertEquals("dormant", adapter.resumeLocalWifiDelivery(id(10), key, false).name)
+        assertEquals("pending_confirmation", adapter.resumeLocalWifiDelivery(id(11), key, true).name)
+        discover(adapter, id(12))
+        adapter.connect(id(13), discoveredMessage(), "BP-001")
+        client.marked = true // The original entry is no longer in the visible list.
+        assertEquals("confirmed", adapter.confirmLocalWifiDelivery(id(14), deviceReference(), key).name)
+        assertEquals(listOf("START","RESUME","RESUME","CONFIRM"), actions.map { it.name })
+        adapter.destroy(id(15))
+    }
+
+    @Test
+    fun setupUsesOneNativeSessionAndRejectsStaleOrMismatchedCallbacks() = runTest {
+        for (mode in listOf(FakeFlutterApi.Mode.VALID, FakeFlutterApi.Mode.WRONG_ID)) {
+            val client = FakeAndroidClient()
+            val flutter = FakeFlutterApi(mode)
+            val adapter = adapter(client, flutter)
+            adapter.configure(id(1), configuration())
+            discover(adapter, id(2))
+            adapter.connect(id(3), discoveredMessage(), "BP-001")
+            adapter.openWifiSetup(id(4), deviceReference(), "BP-001", "dev_verified", 7)
+            if (mode == FakeFlutterApi.Mode.VALID) {
+                adapter.wifiSetupOnBound(id(5), id(4), "confirmation")
+                adapter.wifiSetupOnReconnect(id(6), id(4))
+                adapter.wifiSetupHandleHeartbeat(id(7), id(4), "heartbeat")
+                adapter.wifiSetupScan(id(8), id(4))
+                adapter.wifiSetupConnect(id(9), id(4), BotaWifiCredentialsMessage("office", "private"))
+                adapter.wifiSetupConnectSaved(id(10), id(4), "office")
+                adapter.wifiSetupDisconnect(id(11), id(4))
+                adapter.wifiSetupStatus(id(12), id(4))
+                assertTrue(adapter.wifiSetupSavedCapabilities(id(20), id(4)).forget)
+                assertEquals("snapshot", adapter.wifiSetupListSaved(id(21), id(4)).snapshotId)
+                adapter.wifiSetupForget(id(22), id(4), "snapshot", 3, "office")
+                assertEquals("paired", adapter.readPairingState(id(23), deviceReference()).name)
+                assertEquals("paused", adapter.readRecordingActivity(id(24), deviceReference())?.state)
+                assertTrue(adapter.requestRecordingControl(id(33), deviceReference(), "start", null).success)
+                assertTrue(adapter.requestRecordingControl(id(25), deviceReference(), "stop", "recording").success)
+                assertTrue(adapter.deprovisionAuthorized(id(26), deviceReference()).success)
+                assertEquals(1L, adapter.readDiagnosticEvents(id(27), deviceReference()).schemaVersion)
+                adapter.acknowledgeDiagnosticEvents(id(28), deviceReference(), listOf("accepted"))
+                val selected = adapter.listEncryptedUploadV2Recordings(id(29), deviceReference()).single()
+                assertSuspendFailsWith<FlutterError> {
+                    adapter.syncEncryptedRecordingV2(id(30), deviceReference(), selected, "dev_example", 7, java.util.UUID.randomUUID().toString(), "ble")
+                }
+                adapter.uploadAuthorizer = BotaFlutterUploadAuthorizer {
+                    BotaFlutterUploadAuthorization(dev.bota.sdk.EncryptedUploadV2ProfileProvider { error("unreachable") })
+                }
+                for ((i, mode) in listOf("ble", "localWifi").withIndex()) {
+                    adapter.syncEncryptedRecordingV2(id(31 + i), deviceReference(), selected, "dev_example", 7, java.util.UUID.randomUUID().toString(), mode)
+                }
+                assertEquals(listOf("bleV2","localV2"), client.invocations.filter { it.endsWith("V2") })
+            } else {
+                val error = assertSuspendFailsWith<FlutterError> { adapter.wifiSetupOnReconnect(id(6), id(4)) }
+                assertEquals("callback_id_mismatch", error.code)
+            }
+            assertEquals(id(4), flutter.setupPosts.single().sessionId)
+            assertEquals(id(6), flutter.setupPosts.single().operationId)
+            assertEquals("/api/devices/dev_verified/country-sync", flutter.setupPosts.single().path)
+            adapter.closeWifiSetup(id(13), id(4))
+            assertSuspendFailsWith<FlutterError> { adapter.wifiSetupStatus(id(14), id(4)) }
+            assertEquals(1, client.invocations.count { it == "closed" })
+            adapter.destroy(id(15))
+        }
+    }
+
+    @Test
     fun allOneShotOperationsMapToNativeManagersAndCallbacks() = runTest {
         val client = FakeAndroidClient()
         val flutter = FakeFlutterApi()
@@ -112,6 +220,27 @@ class BotaAndroidAdapterTest {
         adapter.cancelRecordingOperation(id(23))
         adapter.cancelOtaOperation(id(24))
         adapter.stopLogs(id(25))
+        assertTrue(adapter.isProvisioned(id(37), deviceReference()))
+        val country = adapter.applyCountryConfiguration(
+            id(33), deviceReference(),
+            BotaCountryConfigurationDeliveryMessage(
+                1L, 7L, "GB", "9007199254740993", "1.2.0",
+                BotaCountryConfigurationDocumentMessage("bota-country-config-v1", "base64url", "document"),
+            ),
+        )
+        assertEquals(0L, country.result)
+        assertEquals("9007199254740993", country.countryRevision)
+        assertEquals(3L, adapter.readWifiProvisioningVersion(id(34), deviceReference()))
+        val nonce = requireNotNull(adapter.readAuthNonce(id(35), deviceReference()))
+        val secure = adapter.configureSecureWifi(
+            id(36), deviceReference(), BotaWifiCredentialsMessage("Bota", ""),
+            BotaWifiConfigGrantMessage(
+                "bota-wifi-config-v3", "envelope", "ephemeral", "18446744073709551615", nonce,
+                "set", "BP-001", 7L, "2030-01-01T00:00:00Z",
+            ),
+            true,
+        )
+        assertEquals("success", secure.name)
         adapter.configureWifi(
             id(26),
             deviceReference(),
@@ -130,6 +259,7 @@ class BotaAndroidAdapterTest {
             "provision", "readConnectionSettings", "writeConnectionSettings", "deprovision",
             "factoryReset", "resumePendingFactoryReset", "resumeUnjournaledFactoryReset",
             "listRecordings", "takeTransferMetadata", "confirmRecording", "configureWifi",
+            "isProvisioned", "applyCountryConfiguration", "readWifiProvisioningVersion", "readAuthNonce", "configureSecureWifi",
             "disconnectWifi", "readWifiStatus", "scanWifi", "destroy",
         )
         assertEquals(expected, client.invocations.toSet())
@@ -170,6 +300,7 @@ class BotaAndroidAdapterTest {
             BotaFirmwareUpdateSubscriptionMessage(
                 deviceReference(),
                 BotaFirmwareImageMessage("firmware-source", "1.2.3", 512, 123),
+                sha256 = "a".repeat(64),
             ),
             BotaLogSubscriptionMessage(deviceReference()),
             BotaWifiStatusSubscriptionMessage(deviceReference()),
@@ -192,7 +323,7 @@ class BotaAndroidAdapterTest {
         assertTrue("BotaDeviceLogEventMessage" in payloadNames)
         assertTrue("BotaWifiStatusEventMessage" in payloadNames)
         assertEquals(9, flutter.events.map { it.subscriptionId }.toSet().size)
-        assertEquals(listOf("firmware"), flutter.callbackKinds)
+        assertEquals(listOf("firmware", "updateFirmware"), flutter.callbackKinds)
         assertTrue(
             setOf(
                 "scanFlow", "connectionFlow", "deviceStatusFlow", "recordingStateFlow",
@@ -608,12 +739,28 @@ private class FakeFlutterApi(
     enum class Mode { VALID, WRONG_ID, WRONG_MATERIAL_KIND, SUSPENDED_MATERIAL }
 
     val events = mutableListOf<BotaEventMessage>()
+    val setupPosts = mutableListOf<BotaWifiPostRequestMessage>()
+    override fun requestCommandGrant(request: BotaCommandGrantRequestMessage, callback: (Result<BotaCommandGrantReplyMessage>) -> Unit) {
+        if (request.action == "updateFirmware") {
+            assertEquals("a".repeat(64), request.sha256)
+            assertEquals(null, request.nonce)
+            callbackKinds += request.action
+        }
+        callback(Result.success(BotaCommandGrantReplyMessage(responseId(request.requestId), "fixture")))
+    }
+
+    override fun postWifiRequest(request: BotaWifiPostRequestMessage, callback: (Result<BotaWifiPostResponseMessage>) -> Unit) {
+        setupPosts += request
+        callback(Result.success(BotaWifiPostResponseMessage(responseId(request.requestId), "{}")))
+    }
     val materialKinds = mutableListOf<String>()
     val callbackKinds = mutableListOf<String>()
     val persistedResets = mutableListOf<Pair<String, Long>>()
     val materialRequested = CompletableDeferred<Unit>()
     private var suspendedMaterial: ((Result<BotaMaterialResponseMessage>) -> Unit)? = null
 
+    val handoverEvents = mutableListOf<Boolean>()
+    override suspend fun onHandoverState(operationId: String, active: Boolean) { handoverEvents += active }
     override suspend fun onEvent(event: BotaEventMessage) {
         events += event
     }
@@ -772,6 +919,50 @@ private class FakeAndroidClient(
         if (failDeviceCancellation) error("stop failed")
     }
 
+    override suspend fun readPairingState(device: ConnectedDevice) = PairingState.Paired
+    override suspend fun readRecordingActivity(device: ConnectedDevice) = BotaRecordingActivityMessage("paused", "recording", 2, true)
+    override suspend fun control(device: ConnectedDevice, action: String, uuid: String?, grant: suspend (String) -> String): RecordingControlResult {
+        assertEquals(if (action == "start") null else "recording", uuid)
+        assertEquals("fixture", grant("nonce"))
+        return RecordingControlResult(true)
+    }
+    override suspend fun deprovisionAuthorized(device: ConnectedDevice, grant: suspend (String) -> String): DeprovisionResult {
+        assertEquals("fixture", grant("nonce"))
+        return DeprovisionResult(true)
+    }
+    override suspend fun readDiagnostics(device: ConnectedDevice) = DeviceDiagnosticsBatch(1, emptyList())
+    override suspend fun acknowledgeDiagnostics(device: ConnectedDevice, ids: List<String>) { assertEquals(listOf("accepted"), ids) }
+    var marked = false
+    override suspend fun catalog(device: ConnectedDevice) = listOf(EncryptedUploadV2Recording(
+        "capture", 1u, 120u, ByteArray(32), durationMs = 50u, markersRequired = marked,
+    ))
+    override suspend fun delivery(device: ConnectedDevice?, scope: BotaFlutterDeliveryScope,
+        authority: BotaFlutterDeliveryAuthorization, handover: LocalWiFiHandover, wake: Boolean,
+    ): String {
+        assertTrue(handover.isCurrent())
+        assertTrue(!authority.recording.markersRequired)
+        return when (scope.action) {
+            BotaFlutterDeliveryAction.START -> {
+                handover.onState("pending")
+                handover.onState("active")
+                "pending_upload"
+            }
+            BotaFlutterDeliveryAction.RESUME -> {
+                assertEquals(null, device)
+                if (wake) "pending_confirmation" else "dormant"
+            }
+            BotaFlutterDeliveryAction.CONFIRM -> "confirmed"
+        }
+    }
+    override suspend fun syncV2(device: ConnectedDevice, scope: BotaFlutterUploadScope, authority: BotaFlutterUploadAuthorization) {
+        invocations += if (scope.localWifi) "localV2" else "bleV2"
+    }
+    override fun authorizedFirmware(device: ConnectedDevice, image: FirmwareImage, digest: String, grant: suspend () -> String) =
+        kotlinx.coroutines.flow.flow {
+            assertEquals("fixture", grant())
+            firmwareFlow(device, image).collect { emit(it) }
+        }
+
     override suspend fun startRecording(device: ConnectedDevice, grantBlob: String) {
         invocations += "startRecording"
         startRecordingGrant = grantBlob
@@ -879,6 +1070,81 @@ private class FakeAndroidClient(
 
     override suspend fun stopLogs() {
         invocations += "stopLogs"
+    }
+
+    override fun openWifiSetup(
+        device: ConnectedDevice, deviceId: String, generation: Long,
+        post: suspend (String, String) -> String, isCurrent: () -> Boolean,
+    ): NativeWifiSetup {
+        assertEquals(7L, generation)
+        return NativeWifiSetup(
+            onBound = { assertEquals("confirmation", it) },
+            onReconnect = {
+                assertTrue(isCurrent())
+                assertEquals("{}", post("/api/devices/$deviceId/country-sync", "{}"))
+            },
+            handleHeartbeat = { assertEquals("heartbeat", it) },
+            scan = { scanWifi(device) },
+            connect = { ssid, password ->
+                assertEquals("office", ssid)
+                assertEquals("private", password)
+                WiFiConfigResult.Success
+            },
+            connectSaved = { assertEquals("office", it); WiFiConfigResult.Success },
+            disconnect = { WiFiConfigResult.Success },
+            status = { wifiStatus() },
+            capabilities = { BotaSavedWifiCapabilitiesMessage(true, true, 32) },
+            listSaved = { BotaSavedWifiListMessage("snapshot", emptyList()) },
+            forget = { snapshot, reference, ssid ->
+                assertEquals("snapshot", snapshot)
+                assertEquals(3, reference)
+                assertEquals("office", ssid)
+                WiFiConfigResult.Success
+            },
+            close = { assertTrue(!isCurrent()); invocations += "closed" },
+        )
+    }
+
+    override suspend fun isProvisioned(device: ConnectedDevice): Boolean {
+        invocations += "isProvisioned"
+        return true
+    }
+
+    override suspend fun readAuthNonce(device: ConnectedDevice): String {
+        invocations += "readAuthNonce"
+        return "01".repeat(16)
+    }
+
+    override suspend fun readWifiProvisioningVersion(device: ConnectedDevice): Int {
+        invocations += "readWifiProvisioningVersion"
+        return 3
+    }
+
+    override suspend fun applyCountryConfiguration(
+        device: ConnectedDevice,
+        delivery: CountryConfigurationDelivery,
+    ): CountryConfigurationResult {
+        invocations += "applyCountryConfiguration"
+        assertEquals("document", delivery.document.data)
+        assertEquals(7L, delivery.bindingGeneration)
+        return CountryConfigurationResult(
+            result = 0,
+            bindingGeneration = delivery.bindingGeneration,
+            countryAlpha2 = delivery.countryAlpha2,
+            countryRevision = delivery.countryRevision,
+        )
+    }
+
+    override suspend fun configureSecureWifi(
+        device: ConnectedDevice, ssid: String, password: String, grant: WiFiConfigGrant, useSaved: Boolean,
+    ): WiFiConfigResult {
+        invocations += "configureSecureWifi"
+        assertTrue(useSaved)
+        assertEquals("Bota", ssid)
+        assertEquals("", password)
+        assertEquals("18446744073709551615", grant.requestId)
+        assertEquals("01".repeat(16), grant.authNonce)
+        return WiFiConfigResult.Success
     }
 
     override suspend fun configureWifi(

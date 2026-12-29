@@ -1,3 +1,5 @@
+export { createWiFiSetupSession, type WiFiSetupOptions, type WiFiSetupSession } from './wifiSetup';
+export { createCountrySession, type CountrySession, type CountrySyncRequest } from './countrySession';
 export type { FirmwareLogFile } from './jsHost/logArchive';
 export const FIRMWARE_LOG_EXPORT_VERSION = 1;
 export type { ActiveDiagnosticSession, DiagnosticAccess, DiagnosticProfile, DiagnosticSnapshot, DiagnosticTest, DiagnosticPrompt } from './activeDiagnostics';

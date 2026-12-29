@@ -282,6 +282,7 @@ private extension DeviceControlManager {
         switch command {
         case .start: try await requestStartRecording(device, fetchGrant: fetchGrant)
         case .stop: try await requestStopRecording(device, fetchGrant: fetchGrant)
+        case .pause, .resume: preconditionFailure("This fixture only tests start and stop")
         }
     }
 }

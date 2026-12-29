@@ -1,6 +1,9 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.DeviceRuntime
+import dev.bota.sdk.internal.AuthorizedLink
+import dev.bota.sdk.internal.RecordingActivitySession
+import dev.bota.sdk.model.RecordingActivity
 import dev.bota.sdk.internal.bluetooth.BotaBluetoothUUIDs
 import dev.bota.sdk.model.ConnectedDevice
 import dev.bota.sdk.model.PairingState
@@ -48,6 +51,7 @@ public class DeviceControlManager internal constructor() {
     private var runtime: DeviceRuntime? = null
     private var callbackScope: CoroutineScope? = null
     private val recordingStateObservers = mutableMapOf<UUID, RecordingStateObserver>()
+    private val activity = RecordingActivitySession()
 
     internal fun attach(runtime: DeviceRuntime) {
         synchronized(lock) {
@@ -74,7 +78,7 @@ public class DeviceControlManager internal constructor() {
                 device.id,
                 BotaBluetoothUUIDs.ProvisioningService,
                 BotaBluetoothUUIDs.PairingState,
-            ).firstOrNull()?.toUByte() ?: 0u
+            ).singleOrNull()?.toUByte() ?: throw invalidControl("Pairing state must be a single byte")
             pairingState(value)
         }
 
@@ -168,6 +172,38 @@ public class DeviceControlManager internal constructor() {
         device: ConnectedDevice,
         fetchGrant: suspend (nonce: String) -> String,
     ): RecordingControlResult = requestRecordingControl(RecordingControlCommand.Stop, device, fetchGrant)
+
+    /** Returns null when the device cannot establish a consistent phase and recording identity. */
+    public suspend fun readRecordingActivity(device: ConnectedDevice): RecordingActivity? =
+        performOperation(device, BotaOperation.ReadStatus) {
+            activity.read(AuthorizedLink(it, device, BotaOperation.ReadStatus))
+        }
+
+    /** Start only after verifying idle activity and link security before and after the grant. */
+    public suspend fun requestStartRecordingWhenIdle(
+        device: ConnectedDevice, grant: suspend (String) -> String,
+    ): RecordingControlResult = authorizedControl(device, RecordingControlCommand.Start, null, grant)
+
+    public suspend fun requestStopRecording(
+        device: ConnectedDevice, recordingUuid: String, grant: suspend (String) -> String,
+    ): RecordingControlResult = authorizedControl(device, RecordingControlCommand.Stop, recordingUuid, grant)
+
+    public suspend fun requestPauseRecording(
+        device: ConnectedDevice, recordingUuid: String, grant: suspend (String) -> String,
+    ): RecordingControlResult = authorizedControl(device, RecordingControlCommand.Pause, recordingUuid, grant)
+
+    public suspend fun requestResumeRecording(
+        device: ConnectedDevice, recordingUuid: String, grant: suspend (String) -> String,
+    ): RecordingControlResult = authorizedControl(device, RecordingControlCommand.Resume, recordingUuid, grant)
+
+    private suspend fun authorizedControl(
+        device: ConnectedDevice, command: RecordingControlCommand, recordingUuid: String?, grant: suspend (String) -> String,
+    ): RecordingControlResult = performOperation(device, BotaOperation.Encode, command != RecordingControlCommand.Start) { configured ->
+        val link = AuthorizedLink(configured, device, BotaOperation.Encode)
+        activity.control(link, command, recordingUuid) { nonce ->
+            awaitGrant(configured, link.generation) { grant(nonce) }
+        }
+    }
 
     public suspend fun readRecordingState(device: ConnectedDevice): RecordingState =
         performOperation(device, BotaOperation.ReadStatus) { configured ->
@@ -449,14 +485,6 @@ public class DeviceControlManager internal constructor() {
 
     private fun configuredRuntime(): DeviceRuntime = synchronized(lock) { runtime } ?: unavailable()
 
-    private fun pairingState(value: UByte): PairingState = when (value.toInt()) {
-        0 -> PairingState.Unpaired
-        1 -> PairingState.Pairing
-        2 -> PairingState.Paired
-        3 -> PairingState.Error
-        else -> PairingState.Unknown(value)
-    }
-
     private fun endpointCode(environment: DeviceApiEnvironment): Byte = when (environment) {
         DeviceApiEnvironment.Development -> 0
         DeviceApiEnvironment.Production -> 1
@@ -471,7 +499,15 @@ public class DeviceControlManager internal constructor() {
     }
 }
 
-private fun ByteArray.hexString(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+internal fun pairingState(value: UByte): PairingState = when (value.toInt()) {
+    0 -> PairingState.Unpaired
+    1 -> PairingState.Pairing
+    2 -> PairingState.Paired
+    3 -> PairingState.Error
+    else -> PairingState.Unknown(value)
+}
+
+internal fun ByteArray.hexString(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 private fun invalidControl(detail: String): BotaSDKError.Core = BotaSDKError.Core(
     code = BotaErrorCode.InvalidInput,

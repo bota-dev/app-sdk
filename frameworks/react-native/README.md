@@ -63,6 +63,18 @@ for that refusal. End the attempt when firmware reports busy. A later attempt
 requires a fresh user action. Ordinary token provisioning reports a nonzero
 status as a provisioning rejection. A timeout alone does not establish device state.
 
+## Automatic Wi-Fi setup (source preview)
+
+Import `createWiFiSetupSession` from `@bota.dev/react-native-app-sdk/runtime`.
+Create it with the generated runtime's `client.devices`, the verified device,
+backend device ID, binding generation, current-session check and authenticated
+POST callback. Call `onBound` with the pairing confirmation, or `onReconnect`
+on an existing binding. Use `scan()`, `connect(ssid, password)` or
+`connectSaved(ssid)`. The SDK handles signed project country and fresh grants.
+Check `status()` for actual association and `close()` the session on retirement.
+See [the integration guide](../../docs/secure-wifi.md) for the callback contract
+and release status. The individual controls below remain available.
+
 ## Device-saved WiFi networks
 
 Use `devices.scanWiFiNetworks(device)` to populate the list. In the generated

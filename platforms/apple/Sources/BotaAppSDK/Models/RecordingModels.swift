@@ -211,3 +211,18 @@ public enum StreamingRecordingEvent: Equatable, Sendable {
     case resumed
     case completed(totalBytes: UInt64, uploadedChunks: UInt32, isEncrypted: Bool)
 }
+
+/// Coherent recording snapshot. A missing media duration indicates older firmware.
+public struct RecordingActivity: Equatable, Sendable {
+    public let state: String
+    public let recordingUUID: String?
+    public let mediaDurationMs: UInt64?
+    public let pauseSupported: Bool
+
+    public init(state: String, recordingUUID: String?, mediaDurationMs: UInt64?, pauseSupported: Bool) {
+        self.state = state
+        self.recordingUUID = recordingUUID
+        self.mediaDurationMs = mediaDurationMs
+        self.pauseSupported = pauseSupported
+    }
+}

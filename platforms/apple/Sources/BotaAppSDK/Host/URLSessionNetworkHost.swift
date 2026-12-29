@@ -3,6 +3,7 @@ import BotaDeviceSDKC
 
 actor URLSessionNetworkHost: NetworkHost {
     private struct Download: Sendable {
+        let admission: FirmwareAdmission?
         let request: URLRequest
         let destinationURL: URL
     }
@@ -14,6 +15,12 @@ actor URLSessionNetworkHost: NetworkHost {
 
     private let transferDelegate: URLSessionTransferDelegate
     private let session: URLSession
+    private var firmwareAdmissions: [UInt64: FirmwareAdmission] = [:]
+
+    func registerFirmwareAuthorization(_ id: UInt64, admission: @escaping FirmwareAdmission) {
+        firmwareAdmissions[id] = admission
+    }
+
     private var downloads: [UInt64: Download] = [:]
     private var uploads: [UInt64: Upload] = [:]
 
@@ -24,7 +31,7 @@ actor URLSessionNetworkHost: NetworkHost {
     }
 
     func registerDownload(id: UInt64, request: URLRequest, destinationURL: URL) {
-        downloads[id] = Download(request: request, destinationURL: destinationURL)
+        downloads[id] = Download(admission: firmwareAdmissions.removeValue(forKey: id), request: request, destinationURL: destinationURL)
     }
 
     func registerUpload(id: UInt64, request: URLRequest, sourceURL: URL) {
@@ -33,6 +40,7 @@ actor URLSessionNetworkHost: NetworkHost {
 
     func unregister(id: UInt64) {
         downloads[id] = nil
+        firmwareAdmissions[id] = nil
         uploads[id] = nil
     }
 
@@ -44,6 +52,7 @@ actor URLSessionNetworkHost: NetworkHost {
                 case .networkDownload:
                     let id = try requiredUnsigned(effect, UInt32(BOTA_DEVICE_SDK_V1_FIELD_DOWNLOAD_ID))
                     guard let download = downloads[id] else { throw NativeHostError.missingResource(String(id)) }
+                    let admission = download.admission
                     pair.continuation.yield(downloadProgress(id: id, completed: 0, total: nil))
                     let updates = transferDelegate.download(session: session, request: download.request)
                     var downloadedData = Data()
@@ -59,6 +68,14 @@ actor URLSessionNetworkHost: NetworkHost {
                     }
                     guard let response else { throw URLError(.badServerResponse) }
                     try validate(response)
+                    let checksum = crc32(downloadedData)
+                    try Task.checkCancellation()
+                    if let admission {
+                        guard response.url == download.request.url, (response as? HTTPURLResponse)?.statusCode == 200
+                        else { throw FirmwareAuthorization.invalid }
+                        try await admission(downloadedData, checksum)
+                    }
+                    try Task.checkCancellation()
                     try downloadedData.write(to: download.destinationURL, options: .atomic)
                     pair.continuation.yield(.init(
                         kind: UInt32(BOTA_DEVICE_SDK_V1_HOST_EVENT_NETWORK_DOWNLOAD_COMPLETED),
@@ -66,7 +83,7 @@ actor URLSessionNetworkHost: NetworkHost {
                             .unsigned(id: UInt32(BOTA_DEVICE_SDK_V1_FIELD_DOWNLOAD_ID), value: id),
                             .unsigned(
                                 id: UInt32(BOTA_DEVICE_SDK_V1_FIELD_FIRMWARE_CRC32),
-                                value: UInt64(crc32(downloadedData))
+                                value: UInt64(checksum)
                             ),
                         ]
                     ))

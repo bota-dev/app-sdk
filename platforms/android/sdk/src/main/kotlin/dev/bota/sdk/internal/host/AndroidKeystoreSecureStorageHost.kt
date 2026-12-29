@@ -35,6 +35,19 @@ internal class AndroidKeystoreSecureStorageHost(
     private val keyStore = KeyStore.getInstance(AndroidKeyStore).apply { load(null) }
     private val mutex = Mutex()
 
+    /** Keystore-bound recovery records use a private, authenticated key namespace. */
+    internal fun localDeliveryJournal(): JournalStore = object : JournalStore {
+        override suspend fun read(name: String): ByteArray? = mutex.withLock {
+            this@AndroidKeystoreSecureStorageHost.read("delivery-" + validOpaqueId(name))
+        }
+        override suspend fun write(name: String, value: ByteArray) = mutex.withLock {
+            this@AndroidKeystoreSecureStorageHost.write("delivery-" + validOpaqueId(name), value)
+        }
+        override suspend fun delete(name: String) = mutex.withLock {
+            AtomicFile(file("delivery-" + validOpaqueId(name))).delete()
+        }
+    }
+
     override fun execute(effect: CoreEffect): Flow<CoreHostEventPayload> = flow {
         mutex.withLock {
             val key = validOpaqueId(requiredText(effect, HostFieldId.Key))

@@ -19,7 +19,7 @@ actor EncryptedUploadV2SignedBlobWriter {
     private let write: Write
     private let unsubscribe: Unsubscribe
     private var active = false
-    private var cleanupUncertain = false
+    private(set) var cleanupUncertain = false
 
     init(
         mapper: CoreModelMapper,

@@ -123,12 +123,11 @@ tools/flutter/run-dart.sh format --output=none --set-exit-if-changed \
 ```
 
 The workflow conformance suite must discover all 33 scenarios from the
-canonical `protocol/workflows/*.json` files, replay the 29 Flutter-supported
-traces, and explicitly classify the four Encrypted Upload v2 traces as
-unsupported. The fake host may translate each fixture's decided terminal
-outcome into typed bridge values; it must not copy a workflow reducer into
-Dart. Encrypted Upload v2 staging and receipt-confirmed deletion are not
-exposed by this beta and must not be routed through legacy batch transfer.
+canonical `protocol/workflows/*.json` files and replay all 33 traces,
+including four Encrypted Upload v2 outcomes. The fake host may translate
+each fixture's decided terminal outcome into typed bridge values. Keep
+workflow reduction in Rust. Encrypted Upload v2 staging and receipt
+confirmation stay native and must never use legacy batch transfer.
 
 CI dry-runs tools/flutter/publish-preserved.sh against the extracted candidate
 using the preserved root lock and pub get --enforce-lockfile --no-example.

@@ -2,7 +2,10 @@ use crate::{
     ABI_VERSION, BotaDeviceSdkPacketV1, BotaDeviceSdkPacketViewV1, command::PacketFields, field_id,
     packet_kind,
 };
+mod activity;
+mod local_wifi;
 mod v2_demo;
+pub(crate) mod wifi;
 use bota_device_sdk_core::{
     error::{DeviceSdkError, ErrorCode, Operation},
     generated::protocol as wire,
@@ -450,11 +453,23 @@ pub(crate) unsafe fn decode(
 
 pub(crate) unsafe fn encode(
     packet: &BotaDeviceSdkPacketViewV1,
+    wifi: &mut wifi::Session,
 ) -> Result<BotaDeviceSdkPacketV1, DeviceSdkError> {
     validate_packet(packet)?;
     // The caller-live packet passed header checks; PacketFields validates borrowed field shapes.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let fields = unsafe { PacketFields::new(packet.fields, packet.field_count)? };
+    if (packet_kind::PROTOCOL_PREPARE_COUNTRY..=packet_kind::PROTOCOL_SAVED_WIFI_CAPABILITIES)
+        .contains(&packet.kind)
+    {
+        return wifi.process(packet.kind, &fields);
+    }
+    if packet.kind == packet_kind::PROTOCOL_LOCAL_WIFI {
+        return wifi.local.process(&fields);
+    }
+    if packet.kind == packet_kind::PROTOCOL_RECORDING_ACTIVITY {
+        return activity::process(&fields);
+    }
     let bytes = match packet.kind {
         packet_kind::PROTOCOL_ENCODE_UPLOAD_CONTEXT_BEGIN => {
             fields.validate_allowed(&[field_id::CONTEXT_ATTEMPT_ID])?;
@@ -631,6 +646,8 @@ pub(crate) unsafe fn encode(
             let command = match fields.required_u64(field_id::COMMAND)? {
                 1 => RecordingControlCommand::Start,
                 2 => RecordingControlCommand::Stop,
+                3 => RecordingControlCommand::Pause,
+                4 => RecordingControlCommand::Resume,
                 _ => return Err(invalid("unknown recording control command")),
             };
             encode_recording_control_command(command).to_vec()
@@ -1429,7 +1446,7 @@ mod tests {
         for (index, input) in encode_cases.iter().enumerate() {
             // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let output = unsafe { encode(&input.view()) };
+            let output = unsafe { encode(&input.view(), &mut Default::default()) };
             if input.view().kind == packet_kind::PROTOCOL_ENCODE_WIFI_CREDENTIALS {
                 let error = output.err().expect("legacy WiFi encoding must be rejected");
                 assert_eq!(error.code, ErrorCode::UnsupportedOperation);
@@ -1481,7 +1498,7 @@ mod tests {
         for (input, expected) in cases {
             // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let output = unsafe { encode(&input.view()) }.unwrap();
+            let output = unsafe { encode(&input.view(), &mut Default::default()) }.unwrap();
             let fields = packet_fields(&output);
             assert_eq!(bytes(&fields, field_id::VALUE), hex(&expected));
         }
@@ -1495,14 +1512,14 @@ mod tests {
             .with_u64(field_id::WRITE_ID, 1)
             .with_u64(field_id::BODY_LENGTH, 407)
             .with_bytes(field_id::CONTENT_SHA256, vec![0x11; 32]);
-        assert!(unsafe { encode(&wrong_length.view()) }.is_err());
+        assert!(unsafe { encode(&wrong_length.view(), &mut Default::default()) }.is_err());
 
         let unexpected = packet(packet_kind::PROTOCOL_ENCODE_ENCRYPTED_UPLOAD_V2_SIGNED_BLOB)
             .with_u64(field_id::MESSAGE_TYPE, 0x62)
             .with_u64(field_id::BLOB_KIND, 1)
             .with_u64(field_id::WRITE_ID, 1)
             .with_bytes(field_id::VALUE, vec![0xaa]);
-        assert!(unsafe { encode(&unexpected.view()) }.is_err());
+        assert!(unsafe { encode(&unexpected.view(), &mut Default::default()) }.is_err());
     }
 
     #[test]
@@ -1591,7 +1608,7 @@ mod tests {
         for (input, expected) in cases {
             // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let output = unsafe { encode(&input.view()) }.unwrap();
+            let output = unsafe { encode(&input.view(), &mut Default::default()) }.unwrap();
             let fields = packet_fields(&output);
             assert_eq!(bytes(&fields, field_id::VALUE), hex(&expected));
         }
@@ -1602,7 +1619,7 @@ mod tests {
         let device_data = packet(packet_kind::PROTOCOL_ENCODE_ENCRYPTED_UPLOAD_V2_TRANSFER)
             .with_u64(field_id::MESSAGE_TYPE, 0x41)
             .with_u64(field_id::TRANSPORT_SESSION_ID, 7);
-        assert!(unsafe { encode(&device_data.view()) }.is_err());
+        assert!(unsafe { encode(&device_data.view(), &mut Default::default()) }.is_err());
 
         let malformed_missing = packet(packet_kind::PROTOCOL_ENCODE_ENCRYPTED_UPLOAD_V2_TRANSFER)
             .with_u64(field_id::MESSAGE_TYPE, 0x21)
@@ -1613,7 +1630,7 @@ mod tests {
             .with_bytes(field_id::PREFIX_SHA256, vec![0x11; 32])
             .with_u64(field_id::CHECKPOINT_REVISION, 3)
             .with_bytes(field_id::MISSING_SEQUENCE, vec![0x0d]);
-        assert!(unsafe { encode(&malformed_missing.view()) }.is_err());
+        assert!(unsafe { encode(&malformed_missing.view(), &mut Default::default()) }.is_err());
 
         let confirm = |input: BotaDeviceSdkPacketV1| {
             input
@@ -1633,12 +1650,12 @@ mod tests {
                 "10111213-1415-1617-1819-1a1b1c1d1e1f",
             ),
         );
-        assert!(unsafe { encode(&text_upload_session.view()) }.is_err());
+        assert!(unsafe { encode(&text_upload_session.view(), &mut Default::default()) }.is_err());
         let short_upload_session = confirm(
             packet(packet_kind::PROTOCOL_ENCODE_ENCRYPTED_UPLOAD_V2_TRANSFER)
                 .with_bytes(field_id::UPLOAD_SESSION_UUID, vec![0x10; 15]),
         );
-        assert!(unsafe { encode(&short_upload_session.view()) }.is_err());
+        assert!(unsafe { encode(&short_upload_session.view(), &mut Default::default()) }.is_err());
     }
 
     #[test]
@@ -1810,7 +1827,7 @@ mod tests {
                 );
             // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let encoded = unsafe { encode(&encoded.view()) }.unwrap();
+            let encoded = unsafe { encode(&encoded.view(), &mut Default::default()) }.unwrap();
             assert_eq!(bytes(&packet_fields(&encoded), field_id::VALUE), hex(&wire));
         }
     }
@@ -1848,7 +1865,7 @@ mod tests {
             .with_u64(field_id::DEVICE_MODEL, 1);
         // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let output = unsafe { encode(&input.view()) }.unwrap();
+        let output = unsafe { encode(&input.view(), &mut Default::default()) }.unwrap();
         let view = output.view();
         // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -1895,7 +1912,7 @@ mod tests {
             .with_u64(field_id::COMMAND, 1);
         // This ABI regression owns the packet and byte storage through this checked decoder/assertion.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let command = unsafe { encode(&command.view()) }.unwrap();
+        let command = unsafe { encode(&command.view(), &mut Default::default()) }.unwrap();
         assert_eq!(bytes(&packet_fields(&command), field_id::VALUE), [0x10]);
     }
 

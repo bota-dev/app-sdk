@@ -2805,20 +2805,23 @@ data class BotaUploadOwnershipSubscriptionMessage (
 /** Generated class from Pigeon that represents data sent in messages. */
 data class BotaFirmwareUpdateSubscriptionMessage (
   val device: BotaDeviceReferenceMessage,
-  val image: BotaFirmwareImageMessage
+  val image: BotaFirmwareImageMessage,
+  val sha256: String? = null
 ) : BotaSubscriptionRequestMessage()
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): BotaFirmwareUpdateSubscriptionMessage {
       val device = pigeonVar_list[0] as BotaDeviceReferenceMessage
       val image = pigeonVar_list[1] as BotaFirmwareImageMessage
-      return BotaFirmwareUpdateSubscriptionMessage(device, image)
+      val sha256 = pigeonVar_list[2] as String?
+      return BotaFirmwareUpdateSubscriptionMessage(device, image, sha256)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       device,
       image,
+      sha256,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -2829,17 +2832,18 @@ data class BotaFirmwareUpdateSubscriptionMessage (
       return true
     }
     val other = other as BotaFirmwareUpdateSubscriptionMessage
-    return BotaApiPigeonUtils.deepEquals(this.device, other.device) && BotaApiPigeonUtils.deepEquals(this.image, other.image)
+    return BotaApiPigeonUtils.deepEquals(this.device, other.device) && BotaApiPigeonUtils.deepEquals(this.image, other.image) && BotaApiPigeonUtils.deepEquals(this.sha256, other.sha256)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + BotaApiPigeonUtils.deepHash(this.device)
     result = 31 * result + BotaApiPigeonUtils.deepHash(this.image)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.sha256)
     return result
   }
   override fun toString(): String {
-    return "BotaFirmwareUpdateSubscriptionMessage(device=$device, image=$image)"
+    return "BotaFirmwareUpdateSubscriptionMessage(device=$device, image=$image, sha256=$sha256)"
   }
 }
 
@@ -3491,6 +3495,1071 @@ data class BotaClientContextMessage (
   }
   override fun toString(): String {
     return "BotaClientContextMessage(schemaVersion=$schemaVersion, sessionId=$sessionId, sequence=$sequence, platform=$platform, sdkPackage=$sdkPackage, sdkVersion=$sdkVersion)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaCountryConfigurationDocumentMessage (
+  val format: String,
+  val encoding: String,
+  val data: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaCountryConfigurationDocumentMessage {
+      val format = pigeonVar_list[0] as String
+      val encoding = pigeonVar_list[1] as String
+      val data = pigeonVar_list[2] as String
+      return BotaCountryConfigurationDocumentMessage(format, encoding, data)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      format,
+      encoding,
+      data,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaCountryConfigurationDocumentMessage
+    return BotaApiPigeonUtils.deepEquals(this.format, other.format) && BotaApiPigeonUtils.deepEquals(this.encoding, other.encoding) && BotaApiPigeonUtils.deepEquals(this.data, other.data)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.format)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.encoding)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.data)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaCountryConfigurationDocumentMessage(format=$format, encoding=$encoding, data=$data)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaCountryConfigurationDeliveryMessage (
+  val protocolVersion: Long,
+  val bindingGeneration: Long,
+  val countryAlpha2: String,
+  val countryRevision: String,
+  val expectedFirmwareVersion: String,
+  val document: BotaCountryConfigurationDocumentMessage
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaCountryConfigurationDeliveryMessage {
+      val protocolVersion = pigeonVar_list[0] as Long
+      val bindingGeneration = pigeonVar_list[1] as Long
+      val countryAlpha2 = pigeonVar_list[2] as String
+      val countryRevision = pigeonVar_list[3] as String
+      val expectedFirmwareVersion = pigeonVar_list[4] as String
+      val document = pigeonVar_list[5] as BotaCountryConfigurationDocumentMessage
+      return BotaCountryConfigurationDeliveryMessage(protocolVersion, bindingGeneration, countryAlpha2, countryRevision, expectedFirmwareVersion, document)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      protocolVersion,
+      bindingGeneration,
+      countryAlpha2,
+      countryRevision,
+      expectedFirmwareVersion,
+      document,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaCountryConfigurationDeliveryMessage
+    return BotaApiPigeonUtils.deepEquals(this.protocolVersion, other.protocolVersion) && BotaApiPigeonUtils.deepEquals(this.bindingGeneration, other.bindingGeneration) && BotaApiPigeonUtils.deepEquals(this.countryAlpha2, other.countryAlpha2) && BotaApiPigeonUtils.deepEquals(this.countryRevision, other.countryRevision) && BotaApiPigeonUtils.deepEquals(this.expectedFirmwareVersion, other.expectedFirmwareVersion) && BotaApiPigeonUtils.deepEquals(this.document, other.document)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.protocolVersion)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.bindingGeneration)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.countryAlpha2)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.countryRevision)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.expectedFirmwareVersion)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.document)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaCountryConfigurationDeliveryMessage(protocolVersion=$protocolVersion, bindingGeneration=$bindingGeneration, countryAlpha2=$countryAlpha2, countryRevision=$countryRevision, expectedFirmwareVersion=$expectedFirmwareVersion, document=$document)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaCountryConfigurationResultMessage (
+  val result: Long,
+  val bindingGeneration: Long,
+  val countryAlpha2: String,
+  val countryRevision: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaCountryConfigurationResultMessage {
+      val result = pigeonVar_list[0] as Long
+      val bindingGeneration = pigeonVar_list[1] as Long
+      val countryAlpha2 = pigeonVar_list[2] as String
+      val countryRevision = pigeonVar_list[3] as String
+      return BotaCountryConfigurationResultMessage(result, bindingGeneration, countryAlpha2, countryRevision)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      result,
+      bindingGeneration,
+      countryAlpha2,
+      countryRevision,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaCountryConfigurationResultMessage
+    return BotaApiPigeonUtils.deepEquals(this.result, other.result) && BotaApiPigeonUtils.deepEquals(this.bindingGeneration, other.bindingGeneration) && BotaApiPigeonUtils.deepEquals(this.countryAlpha2, other.countryAlpha2) && BotaApiPigeonUtils.deepEquals(this.countryRevision, other.countryRevision)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.result)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.bindingGeneration)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.countryAlpha2)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.countryRevision)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaCountryConfigurationResultMessage(result=$result, bindingGeneration=$bindingGeneration, countryAlpha2=$countryAlpha2, countryRevision=$countryRevision)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaWifiConfigGrantMessage (
+  val format: String,
+  val grantBlob: String,
+  val keyBase64: String,
+  val requestId: String,
+  val authNonce: String,
+  val action: String,
+  val serialNumber: String,
+  val bindingGeneration: Long,
+  val expiresAt: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaWifiConfigGrantMessage {
+      val format = pigeonVar_list[0] as String
+      val grantBlob = pigeonVar_list[1] as String
+      val keyBase64 = pigeonVar_list[2] as String
+      val requestId = pigeonVar_list[3] as String
+      val authNonce = pigeonVar_list[4] as String
+      val action = pigeonVar_list[5] as String
+      val serialNumber = pigeonVar_list[6] as String
+      val bindingGeneration = pigeonVar_list[7] as Long
+      val expiresAt = pigeonVar_list[8] as String
+      return BotaWifiConfigGrantMessage(format, grantBlob, keyBase64, requestId, authNonce, action, serialNumber, bindingGeneration, expiresAt)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      format,
+      grantBlob,
+      keyBase64,
+      requestId,
+      authNonce,
+      action,
+      serialNumber,
+      bindingGeneration,
+      expiresAt,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaWifiConfigGrantMessage
+    return BotaApiPigeonUtils.deepEquals(this.format, other.format) && BotaApiPigeonUtils.deepEquals(this.grantBlob, other.grantBlob) && BotaApiPigeonUtils.deepEquals(this.keyBase64, other.keyBase64) && BotaApiPigeonUtils.deepEquals(this.requestId, other.requestId) && BotaApiPigeonUtils.deepEquals(this.authNonce, other.authNonce) && BotaApiPigeonUtils.deepEquals(this.action, other.action) && BotaApiPigeonUtils.deepEquals(this.serialNumber, other.serialNumber) && BotaApiPigeonUtils.deepEquals(this.bindingGeneration, other.bindingGeneration) && BotaApiPigeonUtils.deepEquals(this.expiresAt, other.expiresAt)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.format)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.grantBlob)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.keyBase64)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.requestId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.authNonce)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.action)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.serialNumber)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.bindingGeneration)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.expiresAt)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaWifiConfigGrantMessage(format=$format, grantBlob=$grantBlob, keyBase64=$keyBase64, requestId=$requestId, authNonce=$authNonce, action=$action, serialNumber=$serialNumber, bindingGeneration=$bindingGeneration, expiresAt=$expiresAt)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaRecordingActivityMessage (
+  val state: String,
+  val recordingUuid: String? = null,
+  val mediaDurationMs: Long? = null,
+  val pauseSupported: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaRecordingActivityMessage {
+      val state = pigeonVar_list[0] as String
+      val recordingUuid = pigeonVar_list[1] as String?
+      val mediaDurationMs = pigeonVar_list[2] as Long?
+      val pauseSupported = pigeonVar_list[3] as Boolean
+      return BotaRecordingActivityMessage(state, recordingUuid, mediaDurationMs, pauseSupported)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      state,
+      recordingUuid,
+      mediaDurationMs,
+      pauseSupported,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaRecordingActivityMessage
+    return BotaApiPigeonUtils.deepEquals(this.state, other.state) && BotaApiPigeonUtils.deepEquals(this.recordingUuid, other.recordingUuid) && BotaApiPigeonUtils.deepEquals(this.mediaDurationMs, other.mediaDurationMs) && BotaApiPigeonUtils.deepEquals(this.pauseSupported, other.pauseSupported)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.state)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.recordingUuid)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.mediaDurationMs)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.pauseSupported)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaRecordingActivityMessage(state=$state, recordingUuid=$recordingUuid, mediaDurationMs=$mediaDurationMs, pauseSupported=$pauseSupported)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaRecordingControlResultMessage (
+  val success: Boolean,
+  val error: String? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaRecordingControlResultMessage {
+      val success = pigeonVar_list[0] as Boolean
+      val error = pigeonVar_list[1] as String?
+      return BotaRecordingControlResultMessage(success, error)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      success,
+      error,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaRecordingControlResultMessage
+    return BotaApiPigeonUtils.deepEquals(this.success, other.success) && BotaApiPigeonUtils.deepEquals(this.error, other.error)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.success)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.error)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaRecordingControlResultMessage(success=$success, error=$error)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaSavedWifiCapabilitiesMessage (
+  val list: Boolean,
+  val forget: Boolean,
+  val maxForgetSsidBytes: Long
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaSavedWifiCapabilitiesMessage {
+      val list = pigeonVar_list[0] as Boolean
+      val forget = pigeonVar_list[1] as Boolean
+      val maxForgetSsidBytes = pigeonVar_list[2] as Long
+      return BotaSavedWifiCapabilitiesMessage(list, forget, maxForgetSsidBytes)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      list,
+      forget,
+      maxForgetSsidBytes,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaSavedWifiCapabilitiesMessage
+    return BotaApiPigeonUtils.deepEquals(this.list, other.list) && BotaApiPigeonUtils.deepEquals(this.forget, other.forget) && BotaApiPigeonUtils.deepEquals(this.maxForgetSsidBytes, other.maxForgetSsidBytes)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.list)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.forget)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.maxForgetSsidBytes)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaSavedWifiCapabilitiesMessage(list=$list, forget=$forget, maxForgetSsidBytes=$maxForgetSsidBytes)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaSavedWifiNetworkMessage (
+  val reference: Long,
+  val source: String,
+  val isCurrent: Boolean,
+  val canForget: Boolean,
+  val ssid: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaSavedWifiNetworkMessage {
+      val reference = pigeonVar_list[0] as Long
+      val source = pigeonVar_list[1] as String
+      val isCurrent = pigeonVar_list[2] as Boolean
+      val canForget = pigeonVar_list[3] as Boolean
+      val ssid = pigeonVar_list[4] as String
+      return BotaSavedWifiNetworkMessage(reference, source, isCurrent, canForget, ssid)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      reference,
+      source,
+      isCurrent,
+      canForget,
+      ssid,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaSavedWifiNetworkMessage
+    return BotaApiPigeonUtils.deepEquals(this.reference, other.reference) && BotaApiPigeonUtils.deepEquals(this.source, other.source) && BotaApiPigeonUtils.deepEquals(this.isCurrent, other.isCurrent) && BotaApiPigeonUtils.deepEquals(this.canForget, other.canForget) && BotaApiPigeonUtils.deepEquals(this.ssid, other.ssid)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.reference)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.source)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.isCurrent)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.canForget)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.ssid)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaSavedWifiNetworkMessage(reference=$reference, source=$source, isCurrent=$isCurrent, canForget=$canForget, ssid=$ssid)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaSavedWifiListMessage (
+  val snapshotId: String,
+  val networks: List<BotaSavedWifiNetworkMessage>
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaSavedWifiListMessage {
+      val snapshotId = pigeonVar_list[0] as String
+      val networks = pigeonVar_list[1] as List<BotaSavedWifiNetworkMessage>
+      return BotaSavedWifiListMessage(snapshotId, networks)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      snapshotId,
+      networks,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaSavedWifiListMessage
+    return BotaApiPigeonUtils.deepEquals(this.snapshotId, other.snapshotId) && BotaApiPigeonUtils.deepEquals(this.networks, other.networks)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.snapshotId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.networks)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaSavedWifiListMessage(snapshotId=$snapshotId, networks=$networks)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaEncryptedUploadV2RecordingMessage (
+  val uuid: String,
+  val generation: Long,
+  val ciphertextLength: Long,
+  val ciphertextSha256: String,
+  val startedAtMs: Long,
+  val durationMs: Long,
+  val plaintextLength: Long,
+  val storageFormat: Long,
+  val markersRequired: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaEncryptedUploadV2RecordingMessage {
+      val uuid = pigeonVar_list[0] as String
+      val generation = pigeonVar_list[1] as Long
+      val ciphertextLength = pigeonVar_list[2] as Long
+      val ciphertextSha256 = pigeonVar_list[3] as String
+      val startedAtMs = pigeonVar_list[4] as Long
+      val durationMs = pigeonVar_list[5] as Long
+      val plaintextLength = pigeonVar_list[6] as Long
+      val storageFormat = pigeonVar_list[7] as Long
+      val markersRequired = pigeonVar_list[8] as Boolean
+      return BotaEncryptedUploadV2RecordingMessage(uuid, generation, ciphertextLength, ciphertextSha256, startedAtMs, durationMs, plaintextLength, storageFormat, markersRequired)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      uuid,
+      generation,
+      ciphertextLength,
+      ciphertextSha256,
+      startedAtMs,
+      durationMs,
+      plaintextLength,
+      storageFormat,
+      markersRequired,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaEncryptedUploadV2RecordingMessage
+    return BotaApiPigeonUtils.deepEquals(this.uuid, other.uuid) && BotaApiPigeonUtils.deepEquals(this.generation, other.generation) && BotaApiPigeonUtils.deepEquals(this.ciphertextLength, other.ciphertextLength) && BotaApiPigeonUtils.deepEquals(this.ciphertextSha256, other.ciphertextSha256) && BotaApiPigeonUtils.deepEquals(this.startedAtMs, other.startedAtMs) && BotaApiPigeonUtils.deepEquals(this.durationMs, other.durationMs) && BotaApiPigeonUtils.deepEquals(this.plaintextLength, other.plaintextLength) && BotaApiPigeonUtils.deepEquals(this.storageFormat, other.storageFormat) && BotaApiPigeonUtils.deepEquals(this.markersRequired, other.markersRequired)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.uuid)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.generation)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.ciphertextLength)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.ciphertextSha256)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.startedAtMs)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.durationMs)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.plaintextLength)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.storageFormat)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.markersRequired)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaEncryptedUploadV2RecordingMessage(uuid=$uuid, generation=$generation, ciphertextLength=$ciphertextLength, ciphertextSha256=$ciphertextSha256, startedAtMs=$startedAtMs, durationMs=$durationMs, plaintextLength=$plaintextLength, storageFormat=$storageFormat, markersRequired=$markersRequired)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticFaultMessage (
+  val cpuId: Long,
+  val cpuEmu: String,
+  val coreEmu: String,
+  val hsbEmu: String,
+  val audioEmu: String,
+  val wirelessEmu: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticFaultMessage {
+      val cpuId = pigeonVar_list[0] as Long
+      val cpuEmu = pigeonVar_list[1] as String
+      val coreEmu = pigeonVar_list[2] as String
+      val hsbEmu = pigeonVar_list[3] as String
+      val audioEmu = pigeonVar_list[4] as String
+      val wirelessEmu = pigeonVar_list[5] as String
+      return BotaDeviceDiagnosticFaultMessage(cpuId, cpuEmu, coreEmu, hsbEmu, audioEmu, wirelessEmu)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      cpuId,
+      cpuEmu,
+      coreEmu,
+      hsbEmu,
+      audioEmu,
+      wirelessEmu,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticFaultMessage
+    return BotaApiPigeonUtils.deepEquals(this.cpuId, other.cpuId) && BotaApiPigeonUtils.deepEquals(this.cpuEmu, other.cpuEmu) && BotaApiPigeonUtils.deepEquals(this.coreEmu, other.coreEmu) && BotaApiPigeonUtils.deepEquals(this.hsbEmu, other.hsbEmu) && BotaApiPigeonUtils.deepEquals(this.audioEmu, other.audioEmu) && BotaApiPigeonUtils.deepEquals(this.wirelessEmu, other.wirelessEmu)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.cpuId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.cpuEmu)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.coreEmu)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.hsbEmu)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.audioEmu)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.wirelessEmu)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticFaultMessage(cpuId=$cpuId, cpuEmu=$cpuEmu, coreEmu=$coreEmu, hsbEmu=$hsbEmu, audioEmu=$audioEmu, wirelessEmu=$wirelessEmu)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticExecutionMessage (
+  val task: String? = null,
+  val reti: String? = null,
+  val rets: String? = null,
+  val pcTrace: List<String>
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticExecutionMessage {
+      val task = pigeonVar_list[0] as String?
+      val reti = pigeonVar_list[1] as String?
+      val rets = pigeonVar_list[2] as String?
+      val pcTrace = pigeonVar_list[3] as List<String>
+      return BotaDeviceDiagnosticExecutionMessage(task, reti, rets, pcTrace)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      task,
+      reti,
+      rets,
+      pcTrace,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticExecutionMessage
+    return BotaApiPigeonUtils.deepEquals(this.task, other.task) && BotaApiPigeonUtils.deepEquals(this.reti, other.reti) && BotaApiPigeonUtils.deepEquals(this.rets, other.rets) && BotaApiPigeonUtils.deepEquals(this.pcTrace, other.pcTrace)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.task)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.reti)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.rets)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.pcTrace)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticExecutionMessage(task=$task, reti=$reti, rets=$rets, pcTrace=$pcTrace)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticRuntimeMessage (
+  val heapFreeBytes: Long? = null,
+  val taskStackRemainingBytes: Long? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticRuntimeMessage {
+      val heapFreeBytes = pigeonVar_list[0] as Long?
+      val taskStackRemainingBytes = pigeonVar_list[1] as Long?
+      return BotaDeviceDiagnosticRuntimeMessage(heapFreeBytes, taskStackRemainingBytes)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      heapFreeBytes,
+      taskStackRemainingBytes,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticRuntimeMessage
+    return BotaApiPigeonUtils.deepEquals(this.heapFreeBytes, other.heapFreeBytes) && BotaApiPigeonUtils.deepEquals(this.taskStackRemainingBytes, other.taskStackRemainingBytes)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.heapFreeBytes)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.taskStackRemainingBytes)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticRuntimeMessage(heapFreeBytes=$heapFreeBytes, taskStackRemainingBytes=$taskStackRemainingBytes)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticBreadcrumbMessage (
+  val deltaMs: Long,
+  val code: String,
+  val arg0: Long
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticBreadcrumbMessage {
+      val deltaMs = pigeonVar_list[0] as Long
+      val code = pigeonVar_list[1] as String
+      val arg0 = pigeonVar_list[2] as Long
+      return BotaDeviceDiagnosticBreadcrumbMessage(deltaMs, code, arg0)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      deltaMs,
+      code,
+      arg0,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticBreadcrumbMessage
+    return BotaApiPigeonUtils.deepEquals(this.deltaMs, other.deltaMs) && BotaApiPigeonUtils.deepEquals(this.code, other.code) && BotaApiPigeonUtils.deepEquals(this.arg0, other.arg0)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.deltaMs)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.code)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.arg0)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticBreadcrumbMessage(deltaMs=$deltaMs, code=$code, arg0=$arg0)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticReportMessage (
+  val fault: BotaDeviceDiagnosticFaultMessage,
+  val execution: BotaDeviceDiagnosticExecutionMessage,
+  val runtime: BotaDeviceDiagnosticRuntimeMessage? = null,
+  val breadcrumbs: List<BotaDeviceDiagnosticBreadcrumbMessage>? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticReportMessage {
+      val fault = pigeonVar_list[0] as BotaDeviceDiagnosticFaultMessage
+      val execution = pigeonVar_list[1] as BotaDeviceDiagnosticExecutionMessage
+      val runtime = pigeonVar_list[2] as BotaDeviceDiagnosticRuntimeMessage?
+      val breadcrumbs = pigeonVar_list[3] as List<BotaDeviceDiagnosticBreadcrumbMessage>?
+      return BotaDeviceDiagnosticReportMessage(fault, execution, runtime, breadcrumbs)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      fault,
+      execution,
+      runtime,
+      breadcrumbs,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticReportMessage
+    return BotaApiPigeonUtils.deepEquals(this.fault, other.fault) && BotaApiPigeonUtils.deepEquals(this.execution, other.execution) && BotaApiPigeonUtils.deepEquals(this.runtime, other.runtime) && BotaApiPigeonUtils.deepEquals(this.breadcrumbs, other.breadcrumbs)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.fault)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.execution)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.runtime)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.breadcrumbs)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticReportMessage(fault=$fault, execution=$execution, runtime=$runtime, breadcrumbs=$breadcrumbs)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticEventMessage (
+  val eventId: String,
+  val eventType: String,
+  val reasonCode: String,
+  val uptimeMs: Long,
+  val signature: String,
+  val firmwareBuildId: String,
+  val subsystem: String,
+  val stateBeforeEvent: String,
+  val report: BotaDeviceDiagnosticReportMessage? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticEventMessage {
+      val eventId = pigeonVar_list[0] as String
+      val eventType = pigeonVar_list[1] as String
+      val reasonCode = pigeonVar_list[2] as String
+      val uptimeMs = pigeonVar_list[3] as Long
+      val signature = pigeonVar_list[4] as String
+      val firmwareBuildId = pigeonVar_list[5] as String
+      val subsystem = pigeonVar_list[6] as String
+      val stateBeforeEvent = pigeonVar_list[7] as String
+      val report = pigeonVar_list[8] as BotaDeviceDiagnosticReportMessage?
+      return BotaDeviceDiagnosticEventMessage(eventId, eventType, reasonCode, uptimeMs, signature, firmwareBuildId, subsystem, stateBeforeEvent, report)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      eventId,
+      eventType,
+      reasonCode,
+      uptimeMs,
+      signature,
+      firmwareBuildId,
+      subsystem,
+      stateBeforeEvent,
+      report,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticEventMessage
+    return BotaApiPigeonUtils.deepEquals(this.eventId, other.eventId) && BotaApiPigeonUtils.deepEquals(this.eventType, other.eventType) && BotaApiPigeonUtils.deepEquals(this.reasonCode, other.reasonCode) && BotaApiPigeonUtils.deepEquals(this.uptimeMs, other.uptimeMs) && BotaApiPigeonUtils.deepEquals(this.signature, other.signature) && BotaApiPigeonUtils.deepEquals(this.firmwareBuildId, other.firmwareBuildId) && BotaApiPigeonUtils.deepEquals(this.subsystem, other.subsystem) && BotaApiPigeonUtils.deepEquals(this.stateBeforeEvent, other.stateBeforeEvent) && BotaApiPigeonUtils.deepEquals(this.report, other.report)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.eventId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.eventType)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.reasonCode)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.uptimeMs)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.signature)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.firmwareBuildId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.subsystem)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.stateBeforeEvent)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.report)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticEventMessage(eventId=$eventId, eventType=$eventType, reasonCode=$reasonCode, uptimeMs=$uptimeMs, signature=$signature, firmwareBuildId=$firmwareBuildId, subsystem=$subsystem, stateBeforeEvent=$stateBeforeEvent, report=$report)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeviceDiagnosticsBatchMessage (
+  val schemaVersion: Long,
+  val events: List<BotaDeviceDiagnosticEventMessage>
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeviceDiagnosticsBatchMessage {
+      val schemaVersion = pigeonVar_list[0] as Long
+      val events = pigeonVar_list[1] as List<BotaDeviceDiagnosticEventMessage>
+      return BotaDeviceDiagnosticsBatchMessage(schemaVersion, events)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      schemaVersion,
+      events,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeviceDiagnosticsBatchMessage
+    return BotaApiPigeonUtils.deepEquals(this.schemaVersion, other.schemaVersion) && BotaApiPigeonUtils.deepEquals(this.events, other.events)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.schemaVersion)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.events)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeviceDiagnosticsBatchMessage(schemaVersion=$schemaVersion, events=$events)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaCommandGrantRequestMessage (
+  val operationId: String,
+  val requestId: String,
+  val serialNumber: String,
+  val action: String,
+  val recordingUuid: String? = null,
+  val nonce: String? = null,
+  val sha256: String? = null
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaCommandGrantRequestMessage {
+      val operationId = pigeonVar_list[0] as String
+      val requestId = pigeonVar_list[1] as String
+      val serialNumber = pigeonVar_list[2] as String
+      val action = pigeonVar_list[3] as String
+      val recordingUuid = pigeonVar_list[4] as String?
+      val nonce = pigeonVar_list[5] as String?
+      val sha256 = pigeonVar_list[6] as String?
+      return BotaCommandGrantRequestMessage(operationId, requestId, serialNumber, action, recordingUuid, nonce, sha256)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      operationId,
+      requestId,
+      serialNumber,
+      action,
+      recordingUuid,
+      nonce,
+      sha256,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaCommandGrantRequestMessage
+    return BotaApiPigeonUtils.deepEquals(this.operationId, other.operationId) && BotaApiPigeonUtils.deepEquals(this.requestId, other.requestId) && BotaApiPigeonUtils.deepEquals(this.serialNumber, other.serialNumber) && BotaApiPigeonUtils.deepEquals(this.action, other.action) && BotaApiPigeonUtils.deepEquals(this.recordingUuid, other.recordingUuid) && BotaApiPigeonUtils.deepEquals(this.nonce, other.nonce) && BotaApiPigeonUtils.deepEquals(this.sha256, other.sha256)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.operationId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.requestId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.serialNumber)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.action)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.recordingUuid)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.nonce)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.sha256)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaCommandGrantRequestMessage(operationId=$operationId, requestId=$requestId, serialNumber=$serialNumber, action=$action, recordingUuid=$recordingUuid, nonce=$nonce, sha256=$sha256)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaCommandGrantReplyMessage (
+  val requestId: String,
+  val grantBlob: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaCommandGrantReplyMessage {
+      val requestId = pigeonVar_list[0] as String
+      val grantBlob = pigeonVar_list[1] as String
+      return BotaCommandGrantReplyMessage(requestId, grantBlob)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      requestId,
+      grantBlob,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaCommandGrantReplyMessage
+    return BotaApiPigeonUtils.deepEquals(this.requestId, other.requestId) && BotaApiPigeonUtils.deepEquals(this.grantBlob, other.grantBlob)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.requestId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.grantBlob)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaCommandGrantReplyMessage(requestId=$requestId, grantBlob=$grantBlob)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaWifiPostRequestMessage (
+  val requestId: String,
+  val sessionId: String,
+  val operationId: String,
+  val path: String,
+  val bodyJson: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaWifiPostRequestMessage {
+      val requestId = pigeonVar_list[0] as String
+      val sessionId = pigeonVar_list[1] as String
+      val operationId = pigeonVar_list[2] as String
+      val path = pigeonVar_list[3] as String
+      val bodyJson = pigeonVar_list[4] as String
+      return BotaWifiPostRequestMessage(requestId, sessionId, operationId, path, bodyJson)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      requestId,
+      sessionId,
+      operationId,
+      path,
+      bodyJson,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaWifiPostRequestMessage
+    return BotaApiPigeonUtils.deepEquals(this.requestId, other.requestId) && BotaApiPigeonUtils.deepEquals(this.sessionId, other.sessionId) && BotaApiPigeonUtils.deepEquals(this.operationId, other.operationId) && BotaApiPigeonUtils.deepEquals(this.path, other.path) && BotaApiPigeonUtils.deepEquals(this.bodyJson, other.bodyJson)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.requestId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.sessionId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.operationId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.path)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.bodyJson)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaWifiPostRequestMessage(requestId=$requestId, sessionId=$sessionId, operationId=$operationId, path=$path, bodyJson=$bodyJson)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaWifiPostResponseMessage (
+  val requestId: String,
+  val responseJson: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaWifiPostResponseMessage {
+      val requestId = pigeonVar_list[0] as String
+      val responseJson = pigeonVar_list[1] as String
+      return BotaWifiPostResponseMessage(requestId, responseJson)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      requestId,
+      responseJson,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaWifiPostResponseMessage
+    return BotaApiPigeonUtils.deepEquals(this.requestId, other.requestId) && BotaApiPigeonUtils.deepEquals(this.responseJson, other.responseJson)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.requestId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.responseJson)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaWifiPostResponseMessage(requestId=$requestId, responseJson=$responseJson)"
   }
 }
 
@@ -4172,6 +5241,92 @@ data class BotaRecordingSpeechEventMessage (
     return "BotaRecordingSpeechEventMessage(connectionId=$connectionId, caption=$caption, status=$status)"
   }
 }
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeliveryKeyMessage (
+  val deviceId: String,
+  val serialNumber: String,
+  val bindingGeneration: Long,
+  val operationId: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeliveryKeyMessage {
+      val deviceId = pigeonVar_list[0] as String
+      val serialNumber = pigeonVar_list[1] as String
+      val bindingGeneration = pigeonVar_list[2] as Long
+      val operationId = pigeonVar_list[3] as String
+      return BotaDeliveryKeyMessage(deviceId, serialNumber, bindingGeneration, operationId)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      deviceId,
+      serialNumber,
+      bindingGeneration,
+      operationId,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeliveryKeyMessage
+    return BotaApiPigeonUtils.deepEquals(this.deviceId, other.deviceId) && BotaApiPigeonUtils.deepEquals(this.serialNumber, other.serialNumber) && BotaApiPigeonUtils.deepEquals(this.bindingGeneration, other.bindingGeneration) && BotaApiPigeonUtils.deepEquals(this.operationId, other.operationId)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.deviceId)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.serialNumber)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.bindingGeneration)
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.operationId)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeliveryKeyMessage(deviceId=$deviceId, serialNumber=$serialNumber, bindingGeneration=$bindingGeneration, operationId=$operationId)"
+  }
+}
+
+/** Generated class from Pigeon that represents data sent in messages. */
+data class BotaDeliveryStatusMessage (
+  val name: String
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): BotaDeliveryStatusMessage {
+      val name = pigeonVar_list[0] as String
+      return BotaDeliveryStatusMessage(name)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      name,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as BotaDeliveryStatusMessage
+    return BotaApiPigeonUtils.deepEquals(this.name, other.name)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + BotaApiPigeonUtils.deepHash(this.name)
+    return result
+  }
+  override fun toString(): String {
+    return "BotaDeliveryStatusMessage(name=$name)"
+  }
+}
 private open class BotaApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
@@ -4552,57 +5707,172 @@ private open class BotaApiPigeonCodec : StandardMessageCodec() {
       }
       204.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechSelectionMessage.fromList(it)
+          BotaCountryConfigurationDocumentMessage.fromList(it)
         }
       }
       205.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechTrackMessage.fromList(it)
+          BotaCountryConfigurationDeliveryMessage.fromList(it)
         }
       }
       206.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechRecoveryMessage.fromList(it)
+          BotaCountryConfigurationResultMessage.fromList(it)
         }
       }
       207.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechFinishedSourceMessage.fromList(it)
+          BotaWifiConfigGrantMessage.fromList(it)
         }
       }
       208.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechFinishMessage.fromList(it)
+          BotaRecordingActivityMessage.fromList(it)
         }
       }
       209.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechStateMessage.fromList(it)
+          BotaRecordingControlResultMessage.fromList(it)
         }
       }
       210.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechCaptionMessage.fromList(it)
+          BotaSavedWifiCapabilitiesMessage.fromList(it)
         }
       }
       211.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechOriginalMessage.fromList(it)
+          BotaSavedWifiNetworkMessage.fromList(it)
         }
       }
       212.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaSpeechEventMessage.fromList(it)
+          BotaSavedWifiListMessage.fromList(it)
         }
       }
       213.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          BotaRecordingSpeechCaptionMessage.fromList(it)
+          BotaEncryptedUploadV2RecordingMessage.fromList(it)
         }
       }
       214.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticFaultMessage.fromList(it)
+        }
+      }
+      215.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticExecutionMessage.fromList(it)
+        }
+      }
+      216.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticRuntimeMessage.fromList(it)
+        }
+      }
+      217.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticBreadcrumbMessage.fromList(it)
+        }
+      }
+      218.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticReportMessage.fromList(it)
+        }
+      }
+      219.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticEventMessage.fromList(it)
+        }
+      }
+      220.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeviceDiagnosticsBatchMessage.fromList(it)
+        }
+      }
+      221.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaCommandGrantRequestMessage.fromList(it)
+        }
+      }
+      222.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaCommandGrantReplyMessage.fromList(it)
+        }
+      }
+      223.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaWifiPostRequestMessage.fromList(it)
+        }
+      }
+      224.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaWifiPostResponseMessage.fromList(it)
+        }
+      }
+      225.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechSelectionMessage.fromList(it)
+        }
+      }
+      226.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechTrackMessage.fromList(it)
+        }
+      }
+      227.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechRecoveryMessage.fromList(it)
+        }
+      }
+      228.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechFinishedSourceMessage.fromList(it)
+        }
+      }
+      229.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechFinishMessage.fromList(it)
+        }
+      }
+      230.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechStateMessage.fromList(it)
+        }
+      }
+      231.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechCaptionMessage.fromList(it)
+        }
+      }
+      232.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechOriginalMessage.fromList(it)
+        }
+      }
+      233.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaSpeechEventMessage.fromList(it)
+        }
+      }
+      234.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaRecordingSpeechCaptionMessage.fromList(it)
+        }
+      }
+      235.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
           BotaRecordingSpeechEventMessage.fromList(it)
+        }
+      }
+      236.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeliveryKeyMessage.fromList(it)
+        }
+      }
+      237.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          BotaDeliveryStatusMessage.fromList(it)
         }
       }
       else -> super.readValueOfType(type, buffer)
@@ -4910,48 +6180,140 @@ private open class BotaApiPigeonCodec : StandardMessageCodec() {
         stream.write(203)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechSelectionMessage -> {
+      is BotaCountryConfigurationDocumentMessage -> {
         stream.write(204)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechTrackMessage -> {
+      is BotaCountryConfigurationDeliveryMessage -> {
         stream.write(205)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechRecoveryMessage -> {
+      is BotaCountryConfigurationResultMessage -> {
         stream.write(206)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechFinishedSourceMessage -> {
+      is BotaWifiConfigGrantMessage -> {
         stream.write(207)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechFinishMessage -> {
+      is BotaRecordingActivityMessage -> {
         stream.write(208)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechStateMessage -> {
+      is BotaRecordingControlResultMessage -> {
         stream.write(209)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechCaptionMessage -> {
+      is BotaSavedWifiCapabilitiesMessage -> {
         stream.write(210)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechOriginalMessage -> {
+      is BotaSavedWifiNetworkMessage -> {
         stream.write(211)
         writeValue(stream, value.toList())
       }
-      is BotaSpeechEventMessage -> {
+      is BotaSavedWifiListMessage -> {
         stream.write(212)
         writeValue(stream, value.toList())
       }
-      is BotaRecordingSpeechCaptionMessage -> {
+      is BotaEncryptedUploadV2RecordingMessage -> {
         stream.write(213)
         writeValue(stream, value.toList())
       }
-      is BotaRecordingSpeechEventMessage -> {
+      is BotaDeviceDiagnosticFaultMessage -> {
         stream.write(214)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeviceDiagnosticExecutionMessage -> {
+        stream.write(215)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeviceDiagnosticRuntimeMessage -> {
+        stream.write(216)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeviceDiagnosticBreadcrumbMessage -> {
+        stream.write(217)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeviceDiagnosticReportMessage -> {
+        stream.write(218)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeviceDiagnosticEventMessage -> {
+        stream.write(219)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeviceDiagnosticsBatchMessage -> {
+        stream.write(220)
+        writeValue(stream, value.toList())
+      }
+      is BotaCommandGrantRequestMessage -> {
+        stream.write(221)
+        writeValue(stream, value.toList())
+      }
+      is BotaCommandGrantReplyMessage -> {
+        stream.write(222)
+        writeValue(stream, value.toList())
+      }
+      is BotaWifiPostRequestMessage -> {
+        stream.write(223)
+        writeValue(stream, value.toList())
+      }
+      is BotaWifiPostResponseMessage -> {
+        stream.write(224)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechSelectionMessage -> {
+        stream.write(225)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechTrackMessage -> {
+        stream.write(226)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechRecoveryMessage -> {
+        stream.write(227)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechFinishedSourceMessage -> {
+        stream.write(228)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechFinishMessage -> {
+        stream.write(229)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechStateMessage -> {
+        stream.write(230)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechCaptionMessage -> {
+        stream.write(231)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechOriginalMessage -> {
+        stream.write(232)
+        writeValue(stream, value.toList())
+      }
+      is BotaSpeechEventMessage -> {
+        stream.write(233)
+        writeValue(stream, value.toList())
+      }
+      is BotaRecordingSpeechCaptionMessage -> {
+        stream.write(234)
+        writeValue(stream, value.toList())
+      }
+      is BotaRecordingSpeechEventMessage -> {
+        stream.write(235)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeliveryKeyMessage -> {
+        stream.write(236)
+        writeValue(stream, value.toList())
+      }
+      is BotaDeliveryStatusMessage -> {
+        stream.write(237)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -4962,6 +6324,20 @@ private open class BotaApiPigeonCodec : StandardMessageCodec() {
 
 /** Generated interface from Pigeon that represents a handler of messages from Flutter. */
 interface BotaHostApi {
+  suspend fun readPairingState(operationId: String, device: BotaDeviceReferenceMessage): BotaPairingStateMessage
+  suspend fun readRecordingActivity(operationId: String, device: BotaDeviceReferenceMessage): BotaRecordingActivityMessage?
+  suspend fun requestRecordingControl(operationId: String, device: BotaDeviceReferenceMessage, action: String, recordingUuid: String?): BotaRecordingControlResultMessage
+  suspend fun deprovisionAuthorized(operationId: String, device: BotaDeviceReferenceMessage): BotaDeprovisionResultMessage
+  suspend fun readDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage): BotaDeviceDiagnosticsBatchMessage
+  suspend fun acknowledgeDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage, acceptedEventIds: List<String>)
+  suspend fun wifiSetupSavedCapabilities(operationId: String, sessionId: String): BotaSavedWifiCapabilitiesMessage
+  suspend fun wifiSetupListSaved(operationId: String, sessionId: String): BotaSavedWifiListMessage
+  suspend fun wifiSetupForget(operationId: String, sessionId: String, snapshotId: String, reference: Long, ssid: String): BotaWifiConfigResultMessage
+  suspend fun listEncryptedUploadV2Recordings(operationId: String, device: BotaDeviceReferenceMessage): List<BotaEncryptedUploadV2RecordingMessage>
+  suspend fun startLocalWifiHandover(operationId: String, device: BotaDeviceReferenceMessage, recording: BotaEncryptedUploadV2RecordingMessage, delivery: BotaDeliveryKeyMessage): BotaDeliveryStatusMessage
+  suspend fun resumeLocalWifiDelivery(operationId: String, delivery: BotaDeliveryKeyMessage, wake: Boolean): BotaDeliveryStatusMessage
+  suspend fun confirmLocalWifiDelivery(operationId: String, device: BotaDeviceReferenceMessage, delivery: BotaDeliveryKeyMessage): BotaDeliveryStatusMessage
+  suspend fun syncEncryptedRecordingV2(operationId: String, device: BotaDeviceReferenceMessage, recording: BotaEncryptedUploadV2RecordingMessage, deviceId: String, bindingGeneration: Long, uploadOperationId: String, transport: String)
   suspend fun configure(operationId: String, configuration: BotaConfigurationMessage)
   suspend fun destroy(operationId: String)
   suspend fun connect(operationId: String, device: BotaDiscoveredDeviceMessage, serialNumber: String?): BotaConnectedDeviceMessage
@@ -4988,6 +6364,21 @@ interface BotaHostApi {
   suspend fun cancelRecordingOperation(operationId: String)
   suspend fun cancelOtaOperation(operationId: String)
   suspend fun stopLogs(operationId: String)
+  suspend fun openWifiSetup(operationId: String, device: BotaDeviceReferenceMessage, serialNumber: String, deviceId: String, bindingGeneration: Long)
+  suspend fun wifiSetupOnBound(operationId: String, sessionId: String, confirmationJson: String)
+  suspend fun wifiSetupOnReconnect(operationId: String, sessionId: String)
+  suspend fun wifiSetupHandleHeartbeat(operationId: String, sessionId: String, responseJson: String)
+  suspend fun wifiSetupScan(operationId: String, sessionId: String): BotaWifiScanResultMessage
+  suspend fun wifiSetupConnect(operationId: String, sessionId: String, credentials: BotaWifiCredentialsMessage): BotaWifiConfigResultMessage
+  suspend fun wifiSetupConnectSaved(operationId: String, sessionId: String, ssid: String): BotaWifiConfigResultMessage
+  suspend fun wifiSetupDisconnect(operationId: String, sessionId: String): BotaWifiConfigResultMessage
+  suspend fun wifiSetupStatus(operationId: String, sessionId: String): BotaWifiStatusMessage
+  suspend fun closeWifiSetup(operationId: String, sessionId: String)
+  suspend fun readAuthNonce(operationId: String, device: BotaDeviceReferenceMessage): String?
+  suspend fun isProvisioned(operationId: String, device: BotaDeviceReferenceMessage): Boolean
+  suspend fun applyCountryConfiguration(operationId: String, device: BotaDeviceReferenceMessage, delivery: BotaCountryConfigurationDeliveryMessage): BotaCountryConfigurationResultMessage
+  suspend fun readWifiProvisioningVersion(operationId: String, device: BotaDeviceReferenceMessage): Long
+  suspend fun configureSecureWifi(operationId: String, device: BotaDeviceReferenceMessage, credentials: BotaWifiCredentialsMessage, grant: BotaWifiConfigGrantMessage, useSaved: Boolean): BotaWifiConfigResultMessage
   suspend fun configureWifi(operationId: String, device: BotaDeviceReferenceMessage, credentials: BotaWifiCredentialsMessage, grantBlob: String): BotaWifiConfigResultMessage
   suspend fun disconnectWifi(operationId: String, device: BotaDeviceReferenceMessage): BotaWifiConfigResultMessage
   suspend fun readWifiStatus(operationId: String, device: BotaDeviceReferenceMessage): BotaWifiStatusMessage
@@ -5005,6 +6396,303 @@ interface BotaHostApi {
     @JvmOverloads
     fun setUp(binaryMessenger: BinaryMessenger, api: BotaHostApi?, messageChannelSuffix: String = "") {
       val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readPairingState$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.readPairingState(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readRecordingActivity$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.readRecordingActivity(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.requestRecordingControl$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val actionArg = args[2] as String
+            val recordingUuidArg = args[3] as String?
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.requestRecordingControl(operationIdArg, deviceArg, actionArg, recordingUuidArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.deprovisionAuthorized$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.deprovisionAuthorized(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readDiagnosticEvents$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.readDiagnosticEvents(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.acknowledgeDiagnosticEvents$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val acceptedEventIdsArg = args[2] as List<String>
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.acknowledgeDiagnosticEvents(operationIdArg, deviceArg, acceptedEventIdsArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupSavedCapabilities$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupSavedCapabilities(operationIdArg, sessionIdArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupListSaved$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupListSaved(operationIdArg, sessionIdArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupForget$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            val snapshotIdArg = args[2] as String
+            val referenceArg = args[3] as Long
+            val ssidArg = args[4] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupForget(operationIdArg, sessionIdArg, snapshotIdArg, referenceArg, ssidArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.listEncryptedUploadV2Recordings$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.listEncryptedUploadV2Recordings(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.startLocalWifiHandover$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val recordingArg = args[2] as BotaEncryptedUploadV2RecordingMessage
+            val deliveryArg = args[3] as BotaDeliveryKeyMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.startLocalWifiHandover(operationIdArg, deviceArg, recordingArg, deliveryArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.resumeLocalWifiDelivery$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deliveryArg = args[1] as BotaDeliveryKeyMessage
+            val wakeArg = args[2] as Boolean
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.resumeLocalWifiDelivery(operationIdArg, deliveryArg, wakeArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.confirmLocalWifiDelivery$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val deliveryArg = args[2] as BotaDeliveryKeyMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.confirmLocalWifiDelivery(operationIdArg, deviceArg, deliveryArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.syncEncryptedRecordingV2$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val recordingArg = args[2] as BotaEncryptedUploadV2RecordingMessage
+            val deviceIdArg = args[3] as String
+            val bindingGenerationArg = args[4] as Long
+            val uploadOperationIdArg = args[5] as String
+            val transportArg = args[6] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.syncEncryptedRecordingV2(operationIdArg, deviceArg, recordingArg, deviceIdArg, bindingGenerationArg, uploadOperationIdArg, transportArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
       run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configure$separatedMessageChannelSuffix", codec)
         if (api != null) {
@@ -5541,6 +7229,322 @@ interface BotaHostApi {
         }
       }
       run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.openWifiSetup$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val serialNumberArg = args[2] as String
+            val deviceIdArg = args[3] as String
+            val bindingGenerationArg = args[4] as Long
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.openWifiSetup(operationIdArg, deviceArg, serialNumberArg, deviceIdArg, bindingGenerationArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupOnBound$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            val confirmationJsonArg = args[2] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.wifiSetupOnBound(operationIdArg, sessionIdArg, confirmationJsonArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupOnReconnect$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.wifiSetupOnReconnect(operationIdArg, sessionIdArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupHandleHeartbeat$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            val responseJsonArg = args[2] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.wifiSetupHandleHeartbeat(operationIdArg, sessionIdArg, responseJsonArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupScan$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupScan(operationIdArg, sessionIdArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupConnect$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            val credentialsArg = args[2] as BotaWifiCredentialsMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupConnect(operationIdArg, sessionIdArg, credentialsArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupConnectSaved$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            val ssidArg = args[2] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupConnectSaved(operationIdArg, sessionIdArg, ssidArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupDisconnect$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupDisconnect(operationIdArg, sessionIdArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupStatus$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.wifiSetupStatus(operationIdArg, sessionIdArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.closeWifiSetup$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val sessionIdArg = args[1] as String
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                api.closeWifiSetup(operationIdArg, sessionIdArg)
+                listOf(null)
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readAuthNonce$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.readAuthNonce(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.isProvisioned$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.isProvisioned(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.applyCountryConfiguration$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val deliveryArg = args[2] as BotaCountryConfigurationDeliveryMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.applyCountryConfiguration(operationIdArg, deviceArg, deliveryArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readWifiProvisioningVersion$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.readWifiProvisioningVersion(operationIdArg, deviceArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configureSecureWifi$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val operationIdArg = args[0] as String
+            val deviceArg = args[1] as BotaDeviceReferenceMessage
+            val credentialsArg = args[2] as BotaWifiCredentialsMessage
+            val grantArg = args[3] as BotaWifiConfigGrantMessage
+            val useSavedArg = args[4] as Boolean
+            CoroutineScope(Dispatchers.Main).launch {
+              val wrapped: List<Any?> = try {
+                listOf(api.configureSecureWifi(operationIdArg, deviceArg, credentialsArg, grantArg, useSavedArg))
+              } catch (exception: Throwable) {
+                BotaApiPigeonUtils.wrapError(exception)
+              }
+              reply.reply(wrapped)
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configureWifi$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
@@ -5694,6 +7698,45 @@ class BotaFlutterApi(private val binaryMessenger: BinaryMessenger, private val m
       BotaApiPigeonCodec()
     }
   }
+  suspend fun onHandoverState(operationIdArg: String, activeArg: Boolean)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    return suspendCancellableCoroutine { continuation ->
+      val channelName = "dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.onHandoverState$separatedMessageChannelSuffix"
+      val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+      channel.send(listOf(operationIdArg, activeArg)) {
+        if (it is List<*>) {
+          if (it.size > 1) {
+            continuation.resumeWithException(FlutterError(it[0] as String, it[1] as String, it[2] as String?))
+          } else {
+            continuation.resume(Unit)
+          }
+        } else {
+          continuation.resumeWithException(BotaApiPigeonUtils.createConnectionError(channelName))
+        }
+      }
+    }
+  }
+  fun requestCommandGrant(requestArg: BotaCommandGrantRequestMessage, callback: (Result<BotaCommandGrantReplyMessage>) -> Unit)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    val channelName = "dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.requestCommandGrant$separatedMessageChannelSuffix"
+    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+    channel.send(listOf(requestArg)) {
+      if (it is List<*>) {
+        if (it.size > 1) {
+          callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
+        } else if (it[0] == null) {
+          callback(Result.failure(FlutterError("null-error", "Flutter api returned null value for non-null return value.", "")))
+        } else {
+          val output = it[0] as BotaCommandGrantReplyMessage
+          callback(Result.success(output))
+        }
+      } else {
+        callback(Result.failure(BotaApiPigeonUtils.createConnectionError(channelName)))
+      }
+    }
+  }
   suspend fun onEvent(eventArg: BotaEventMessage)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
@@ -5710,6 +7753,26 @@ class BotaFlutterApi(private val binaryMessenger: BinaryMessenger, private val m
         } else {
           continuation.resumeWithException(BotaApiPigeonUtils.createConnectionError(channelName))
         }
+      }
+    }
+  }
+  fun postWifiRequest(requestArg: BotaWifiPostRequestMessage, callback: (Result<BotaWifiPostResponseMessage>) -> Unit)
+{
+    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+    val channelName = "dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.postWifiRequest$separatedMessageChannelSuffix"
+    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
+    channel.send(listOf(requestArg)) {
+      if (it is List<*>) {
+        if (it.size > 1) {
+          callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
+        } else if (it[0] == null) {
+          callback(Result.failure(FlutterError("null-error", "Flutter api returned null value for non-null return value.", "")))
+        } else {
+          val output = it[0] as BotaWifiPostResponseMessage
+          callback(Result.success(output))
+        }
+      } else {
+        callback(Result.failure(BotaApiPigeonUtils.createConnectionError(channelName)))
       }
     }
   }

@@ -1,4 +1,5 @@
 import BotaDeviceSDKC
+import CryptoKit
 @preconcurrency import Foundation
 
 public struct FirmwareImage: @unchecked Sendable {
@@ -8,7 +9,7 @@ public struct FirmwareImage: @unchecked Sendable {
     public let downloadID: UInt64
     public let request: URLRequest
 
-    public init(version: String, sizeBytes: UInt32, crc32: UInt32, downloadID: UInt64, request: URLRequest) {
+    public init(version: String, sizeBytes: UInt32, crc32: UInt32 = 0, downloadID: UInt64, request: URLRequest) {
         self.version = version
         self.sizeBytes = sizeBytes
         self.crc32 = crc32
@@ -46,6 +47,24 @@ public actor OTAManager {
         _ device: ConnectedDevice,
         image: FirmwareImage
     ) async throws -> AsyncThrowingStream<FirmwareUpdateProgress, Error> {
+        try await begin(device, image: image, authorization: nil)
+    }
+
+    /// Resolve the opaque grant only after the downloaded image matches the release.
+    public func updateFirmware(_ device: ConnectedDevice, image: FirmwareImage, sha256: String,
+                               grant: @escaping @Sendable () async throws -> String
+    ) async throws -> AsyncThrowingStream<FirmwareUpdateProgress, Error> {
+        guard let url = image.request.url, url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+              !image.version.isEmpty, image.sizeBytes > 0, sha256.utf8.count == 64,
+              sha256.lowercased().utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw FirmwareAuthorization.invalid
+        }
+        let authorization = FirmwareAuthorization(image: image, sha256: sha256.lowercased(), grant: grant)
+        return try await begin(device, image: image, authorization: authorization)
+    }
+
+    private func begin(_ device: ConnectedDevice, image: FirmwareImage, authorization: FirmwareAuthorization?)
+        async throws -> AsyncThrowingStream<FirmwareUpdateProgress, Error> {
         guard let runtime else { throw facadeNotConfigured() }
         try await runtime.connection.require(device)
         let command = CoreCommand.updateFirmware(
@@ -65,12 +84,21 @@ public actor OTAManager {
         }
         try await runtime.operations.begin(command.cancellationID, operation: .updateFirmware)
         do {
+            if let authorization {
+                let link = try await VerifiedDeviceLink(runtime: runtime, device: device, mapper: CoreModelMapper(),
+                                                        operation: .updateFirmware)
+                try await link.requirePaired()
+                try await runtime.registerFirmwareAuthorization(image.downloadID) { data, crc in
+                    try await authorization.admit(data, crc: crc, on: link)
+                }
+            }
             try await runtime.registerFirmwareDownload(
                 image.downloadID,
                 image.request,
                 runtime.firmwareFileURL(image.downloadID)
             )
         } catch {
+            await runtime.unregisterFirmwareDownload(image.downloadID)
             await runtime.operations.end(command.cancellationID)
             throw error
         }
@@ -171,4 +199,30 @@ private func firmwareProgress(_ notification: CoreNotification) throws -> Firmwa
         completedBytes: try unsigned(notification, UInt32(BOTA_DEVICE_SDK_V1_FIELD_COMPLETED_UNITS)),
         totalBytes: try unsigned(notification, UInt32(BOTA_DEVICE_SDK_V1_FIELD_TOTAL_UNITS))
     )
+}
+
+typealias FirmwareAdmission = @Sendable (Data, UInt32) async throws -> Void
+
+struct FirmwareAuthorization: Sendable {
+    let image: FirmwareImage
+    let sha256: String
+    let grant: @Sendable () async throws -> String
+    static let invalid = BotaSDKError(code: .integrityFailed, operation: .updateFirmware, retryable: false,
+                                      detail: "Invalid firmware release, download or authorization")
+
+    static func verify(_ data: Data, size: UInt32, sha256: String) throws {
+        guard data.count == size, Data(SHA256.hash(data: data)).hexString == sha256 else { throw invalid }
+    }
+
+    func admit(_ data: Data, crc: UInt32, on link: VerifiedDeviceLink) async throws {
+        try Self.verify(data, size: image.sizeBytes, sha256: sha256)
+        guard image.crc32 == 0 || crc == image.crc32 else { throw Self.invalid }
+        try await link.requirePaired()
+        let encoded = try await link.boundedGrant(grant)
+        guard encoded.utf8.count <= 1024, let bytes = Data(base64Encoded: encoded),
+              bytes.base64EncodedString() == encoded else { throw Self.invalid }
+        try link.mapper.validateFirmwareGrant(bytes, capacity: link.capacity)
+        try await link.requirePaired()
+        try await link.write(BotaBluetoothUUIDs.controlService, BotaBluetoothUUIDs.deviceCommand, bytes)
+    }
 }

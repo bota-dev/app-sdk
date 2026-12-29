@@ -88,6 +88,7 @@ struct DeviceRuntime: Sendable {
     let validateEncryptedUploadV2Selection: @Sendable (EncryptedUploadV2Material, EncryptedUploadV2Recording, EncryptedUploadV2CapabilitySnapshot, EncryptedUploadV2Checkpoint?) throws -> Void
     let encryptedUploadV2Checkpoint: @Sendable (String, String, UInt32) async throws -> EncryptedUploadV2Checkpoint?
     let encryptedUploadV2MaximumWriteLength: @Sendable (String) async throws -> Int
+    let localServices: LocalWiFiServices?
     let registerEncryptedUploadV2Material: @Sendable (String, EncryptedUploadV2Material) async throws -> Void
     let terminateEncryptedUploadV2Material: @Sendable (String, EncryptedUploadV2TerminalOutcome) async -> Void
     let delay: @Sendable (UInt64) async throws -> Void
@@ -116,6 +117,7 @@ struct DeviceRuntime: Sendable {
         @escaping StreamingFinalizeHandler
     ) async throws -> Void
     let unregisterStreamingSink: @Sendable (String) async -> Void
+    let registerFirmwareAuthorization: @Sendable (UInt64, @escaping FirmwareAdmission) async throws -> Void
     let registerFirmwareDownload: @Sendable (UInt64, URLRequest, URL) async throws -> Void
     let unregisterFirmwareDownload: @Sendable (UInt64) async -> Void
     let firmwareFileURL: @Sendable (UInt64) -> URL
@@ -178,6 +180,7 @@ struct DeviceRuntime: Sendable {
         encryptedUploadV2MaximumWriteLength: @escaping @Sendable (String) async throws -> Int = { _ in
             throw NativeHostError.missingResource("encrypted upload v2 write limit")
         },
+        localServices: LocalWiFiServices? = nil,
         registerEncryptedUploadV2Material: @escaping @Sendable
             (String, EncryptedUploadV2Material) async throws -> Void = { _, _ in },
         terminateEncryptedUploadV2Material: @escaping @Sendable
@@ -246,6 +249,9 @@ struct DeviceRuntime: Sendable {
             throw NativeHostError.missingResource("streaming sink")
         },
         unregisterStreamingSink: @escaping @Sendable (String) async -> Void = { _ in },
+        registerFirmwareAuthorization: @escaping @Sendable (UInt64, @escaping FirmwareAdmission) async throws -> Void = { _, _ in
+            throw FirmwareAuthorization.invalid
+        },
         registerFirmwareDownload: @escaping @Sendable (UInt64, URLRequest, URL) async throws -> Void = { _, _, _ in
             throw NativeHostError.missingResource("firmware download")
         },
@@ -287,6 +293,7 @@ struct DeviceRuntime: Sendable {
         self.validateEncryptedUploadV2Selection = validateEncryptedUploadV2Selection
         self.encryptedUploadV2Checkpoint = encryptedUploadV2Checkpoint
         self.encryptedUploadV2MaximumWriteLength = encryptedUploadV2MaximumWriteLength
+        self.localServices = localServices
         self.registerEncryptedUploadV2Material = registerEncryptedUploadV2Material
         self.terminateEncryptedUploadV2Material = terminateEncryptedUploadV2Material
         self.delay = delay
@@ -309,6 +316,7 @@ struct DeviceRuntime: Sendable {
         self.recordingFileURL = recordingFileURL
         self.registerStreamingSink = registerStreamingSink
         self.unregisterStreamingSink = unregisterStreamingSink
+        self.registerFirmwareAuthorization = registerFirmwareAuthorization
         self.registerFirmwareDownload = registerFirmwareDownload
         self.unregisterFirmwareDownload = unregisterFirmwareDownload
         self.firmwareFileURL = firmwareFileURL

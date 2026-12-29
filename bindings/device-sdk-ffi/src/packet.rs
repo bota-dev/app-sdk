@@ -182,6 +182,15 @@ pub mod kind {
     pub const PROTOCOL_ENCODE_BYO_BLE: u32 = 0x052e;
     pub const PROTOCOL_DECODE_BYO_BLE: u32 = 0x052f;
     pub const PROTOCOL_BYO_CUSTOMER: u32 = 0x0530;
+    pub const PROTOCOL_PREPARE_COUNTRY: u32 = 0x0531;
+    pub const PROTOCOL_VALIDATE_WIFI_CAPABILITY: u32 = 0x0532;
+    pub const PROTOCOL_BEGIN_SECURE_WIFI: u32 = 0x0533;
+    pub const PROTOCOL_FINISH_SECURE_WIFI: u32 = 0x0534;
+    pub const PROTOCOL_CANCEL_SECURE_WIFI: u32 = 0x0535;
+    pub const PROTOCOL_VALIDATE_LINK_SECURITY: u32 = 0x0536;
+    pub const PROTOCOL_SAVED_WIFI_CAPABILITIES: u32 = 0x0537;
+    pub const PROTOCOL_RECORDING_ACTIVITY: u32 = 0x0538;
+    pub const PROTOCOL_LOCAL_WIFI: u32 = 0x0539;
 }
 
 pub mod field_type {
@@ -416,6 +425,51 @@ pub mod field_id {
     pub const BYO_RETRY_AFTER_MS: u32 = 220;
     pub const BYO_MAY_CLEANUP: u32 = 221;
     pub const BYO_RENEWAL_REVISION: u32 = 222;
+    pub const COUNTRY_ALPHA2: u32 = 224;
+    pub const COUNTRY_REVISION: u32 = 225;
+    pub const BINDING_GENERATION: u32 = 226;
+    pub const EXPECTED_FIRMWARE_VERSION: u32 = 227;
+    pub const WIFI_REQUEST_ID: u32 = 228;
+    pub const WIFI_GRANT_NONCE: u32 = 229;
+    pub const WIFI_GRANT_SERIAL: u32 = 230;
+    pub const WIFI_USE_SAVED: u32 = 231;
+    pub const WIFI_HANDLE: u32 = 232;
+    pub const COUNTRY_DEVICE_ID: u32 = 233;
+    pub const WIFI_LIST_SUPPORTED: u32 = 234;
+    pub const WIFI_FORGET_SUPPORTED: u32 = 235;
+    pub const WIFI_MAX_SSID_BYTES: u32 = 236;
+    pub const WIFI_SNAPSHOT_ID: u32 = 237;
+    pub const WIFI_REFERENCE: u32 = 238;
+    pub const WIFI_SOURCE: u32 = 239;
+    pub const WIFI_CAN_FORGET: u32 = 240;
+    pub const RECORDING_CAPABILITIES: u32 = 241;
+    pub const RECORDING_STATUS: u32 = 242;
+    pub const RECORDING_AFTER: u32 = 243;
+    pub const RECORDING_PHASE: u32 = 244;
+    pub const PAUSE_SUPPORTED: u32 = 245;
+    pub const LOCAL_WIFI: u32 = 246;
+    pub const LOCAL_PATH: u32 = 247;
+    pub const LOCAL_ETAG: u32 = 248;
+    pub const LOCAL_IPV4: u32 = 249;
+    pub const LOCAL_PORT: u32 = 250;
+    pub const LOCAL_EXPIRY: u32 = 251;
+    pub const LOCAL_PIN: u32 = 252;
+    pub const LOCAL_TOKEN: u32 = 253;
+    pub const LOCAL_RANGE: u32 = 254;
+    pub const LOCAL_ENCODING: u32 = 255;
+    pub const MARKER_CAPABILITY: u32 = 256;
+    pub const MARKER_CONTEXT: u32 = 257;
+    pub const HANDOVER_CAPABILITY: u32 = 258;
+    pub const MARKER_INDEX: u32 = 259;
+    pub const MARKER_COUNT: u32 = 260;
+    pub const MARKER_SHA256: u32 = 261;
+    pub const DELIVERY: u32 = 262;
+    pub const OPERATION_NAME: u32 = 263;
+    pub const LINK_STATE: u32 = 264;
+    pub const REASON: u32 = 265;
+    pub const WAKE: u32 = 266;
+    pub const WRITER: u32 = 267;
+    pub const ACK: u32 = 268;
 }
 
 #[repr(C)]

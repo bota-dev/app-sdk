@@ -149,12 +149,59 @@ internal class EncryptedUploadV2TransferControl(
         val confirmationFinished: CompletableDeferred<Unit> = CompletableDeferred(),
         var phase: Phase = Phase.Active,
         var cleanup: CompletableDeferred<Result<Unit>>? = null,
+        val local: Boolean = false,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val sessions = mutableMapOf<ULong, Session>()
     private var cleanupUncertainOwner: ConfirmedBluetoothDisconnect? = null
+
+    /** Keep the same storage owner through receipt CONFIRM. The local Rust receiver
+     * consumes the original manifest frames directly, without a BLE START or ABORT. */
+    suspend fun openLocal(peripheralId: String, id: ULong, markerPhase: () -> Boolean = { false }): suspend () -> ByteArray {
+        val generation = driver.connectionGeneration(peripheralId)
+        val ready = CompletableDeferred<Unit>()
+        val raw = Channel<ByteArray>(1024)
+        val queued = AtomicInteger()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                ensureConnection(peripheralId, generation)
+                val notifications = driver.subscribe(
+                    peripheralId, BotaBluetoothUUIDs.StorageService, BotaBluetoothUUIDs.RecordingTransferV2,
+                )
+                val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+                    notifications.collect {
+                        ensureConnection(peripheralId, generation)
+                        val limit = if (markerPhase()) 1024 else 32
+                        check(it.value.size in 1..MaximumNotificationBytes && queued.incrementAndGet() <= limit)
+                        check(raw.trySend(it.value.copyOf()).isSuccess)
+                    }
+                }
+                ready.complete(Unit)
+                collector.join()
+            } catch (failure: Throwable) {
+                ready.completeExceptionally(failure)
+                raw.close(failure)
+            } finally { raw.close() }
+        }
+        val session = Session(peripheralId, generation, raw, AtomicInteger(), EncryptedUploadV2TransferIntake(id),
+            Channel(1), job, local = true)
+        try {
+            mutex.withLock {
+                if (cleanupUncertainOwner != null) ownershipUnknown()
+                require(id != 0uL && sessions.isEmpty())
+                sessions[id] = session
+            }
+            job.start()
+            ready.await()
+            return { raw.receive().also { queued.decrementAndGet() } }
+        } catch (error: Throwable) {
+            job.cancel()
+            if (mutex.withLock { sessions[id] === session }) releaseSession(id, session, abort = false)
+            throw error
+        }
+    }
 
     suspend fun open(
         peripheralId: String,
@@ -525,7 +572,7 @@ internal class EncryptedUploadV2TransferControl(
             } catch (error: Throwable) {
                 failure = aggregate(failure, error)
             }
-            if (abort && ownsConnection(session)) {
+            if (abort && !session.local && ownsConnection(session)) {
                 try {
                     withTimeout(cleanupTimeoutMilliseconds) {
                         write(session, mapper.createEncryptedUploadV2Abort(id, reason))

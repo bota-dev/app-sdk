@@ -3264,16 +3264,20 @@ class BotaFirmwareUpdateSubscriptionMessage extends BotaSubscriptionRequestMessa
   BotaFirmwareUpdateSubscriptionMessage({
     required this.device,
     required this.image,
+    this.sha256,
   });
 
   BotaDeviceReferenceMessage device;
 
   BotaFirmwareImageMessage image;
 
+  String? sha256;
+
   List<Object?> _toList() {
     return <Object?>[
       device,
       image,
+      sha256,
     ];
   }
 
@@ -3285,6 +3289,7 @@ class BotaFirmwareUpdateSubscriptionMessage extends BotaSubscriptionRequestMessa
     return BotaFirmwareUpdateSubscriptionMessage(
       device: result[0]! as BotaDeviceReferenceMessage,
       image: result[1]! as BotaFirmwareImageMessage,
+      sha256: result[2] as String?,
     );
   }
 
@@ -3297,7 +3302,7 @@ class BotaFirmwareUpdateSubscriptionMessage extends BotaSubscriptionRequestMessa
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(device, other.device) && _deepEquals(image, other.image);
+    return _deepEquals(device, other.device) && _deepEquals(image, other.image) && _deepEquals(sha256, other.sha256);
   }
 
   @override
@@ -3306,7 +3311,7 @@ class BotaFirmwareUpdateSubscriptionMessage extends BotaSubscriptionRequestMessa
 
   @override
   String toString() {
-    return 'BotaFirmwareUpdateSubscriptionMessage(device: $device, image: $image)';
+    return 'BotaFirmwareUpdateSubscriptionMessage(device: $device, image: $image, sha256: $sha256)';
   }
 }
 
@@ -4096,6 +4101,1311 @@ class BotaClientContextMessage {
   @override
   String toString() {
     return 'BotaClientContextMessage(schemaVersion: $schemaVersion, sessionId: $sessionId, sequence: $sequence, platform: $platform, sdkPackage: $sdkPackage, sdkVersion: $sdkVersion)';
+  }
+}
+
+class BotaCountryConfigurationDocumentMessage {
+  BotaCountryConfigurationDocumentMessage({
+    required this.format,
+    required this.encoding,
+    required this.data,
+  });
+
+  String format;
+
+  String encoding;
+
+  String data;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      format,
+      encoding,
+      data,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaCountryConfigurationDocumentMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaCountryConfigurationDocumentMessage(
+      format: result[0]! as String,
+      encoding: result[1]! as String,
+      data: result[2]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaCountryConfigurationDocumentMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(format, other.format) && _deepEquals(encoding, other.encoding) && _deepEquals(data, other.data);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaCountryConfigurationDocumentMessage(format: $format, encoding: $encoding, data: $data)';
+  }
+}
+
+class BotaCountryConfigurationDeliveryMessage {
+  BotaCountryConfigurationDeliveryMessage({
+    required this.protocolVersion,
+    required this.bindingGeneration,
+    required this.countryAlpha2,
+    required this.countryRevision,
+    required this.expectedFirmwareVersion,
+    required this.document,
+  });
+
+  int protocolVersion;
+
+  int bindingGeneration;
+
+  String countryAlpha2;
+
+  String countryRevision;
+
+  String expectedFirmwareVersion;
+
+  BotaCountryConfigurationDocumentMessage document;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      protocolVersion,
+      bindingGeneration,
+      countryAlpha2,
+      countryRevision,
+      expectedFirmwareVersion,
+      document,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaCountryConfigurationDeliveryMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaCountryConfigurationDeliveryMessage(
+      protocolVersion: result[0]! as int,
+      bindingGeneration: result[1]! as int,
+      countryAlpha2: result[2]! as String,
+      countryRevision: result[3]! as String,
+      expectedFirmwareVersion: result[4]! as String,
+      document: result[5]! as BotaCountryConfigurationDocumentMessage,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaCountryConfigurationDeliveryMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(protocolVersion, other.protocolVersion) && _deepEquals(bindingGeneration, other.bindingGeneration) && _deepEquals(countryAlpha2, other.countryAlpha2) && _deepEquals(countryRevision, other.countryRevision) && _deepEquals(expectedFirmwareVersion, other.expectedFirmwareVersion) && _deepEquals(document, other.document);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaCountryConfigurationDeliveryMessage(protocolVersion: $protocolVersion, bindingGeneration: $bindingGeneration, countryAlpha2: $countryAlpha2, countryRevision: $countryRevision, expectedFirmwareVersion: $expectedFirmwareVersion, document: $document)';
+  }
+}
+
+class BotaCountryConfigurationResultMessage {
+  BotaCountryConfigurationResultMessage({
+    required this.result,
+    required this.bindingGeneration,
+    required this.countryAlpha2,
+    required this.countryRevision,
+  });
+
+  int result;
+
+  int bindingGeneration;
+
+  String countryAlpha2;
+
+  String countryRevision;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      result,
+      bindingGeneration,
+      countryAlpha2,
+      countryRevision,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaCountryConfigurationResultMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaCountryConfigurationResultMessage(
+      result: result[0]! as int,
+      bindingGeneration: result[1]! as int,
+      countryAlpha2: result[2]! as String,
+      countryRevision: result[3]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaCountryConfigurationResultMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(result, other.result) && _deepEquals(bindingGeneration, other.bindingGeneration) && _deepEquals(countryAlpha2, other.countryAlpha2) && _deepEquals(countryRevision, other.countryRevision);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaCountryConfigurationResultMessage(result: $result, bindingGeneration: $bindingGeneration, countryAlpha2: $countryAlpha2, countryRevision: $countryRevision)';
+  }
+}
+
+class BotaWifiConfigGrantMessage {
+  BotaWifiConfigGrantMessage({
+    required this.format,
+    required this.grantBlob,
+    required this.keyBase64,
+    required this.requestId,
+    required this.authNonce,
+    required this.action,
+    required this.serialNumber,
+    required this.bindingGeneration,
+    required this.expiresAt,
+  });
+
+  String format;
+
+  String grantBlob;
+
+  String keyBase64;
+
+  String requestId;
+
+  String authNonce;
+
+  String action;
+
+  String serialNumber;
+
+  int bindingGeneration;
+
+  String expiresAt;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      format,
+      grantBlob,
+      keyBase64,
+      requestId,
+      authNonce,
+      action,
+      serialNumber,
+      bindingGeneration,
+      expiresAt,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaWifiConfigGrantMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaWifiConfigGrantMessage(
+      format: result[0]! as String,
+      grantBlob: result[1]! as String,
+      keyBase64: result[2]! as String,
+      requestId: result[3]! as String,
+      authNonce: result[4]! as String,
+      action: result[5]! as String,
+      serialNumber: result[6]! as String,
+      bindingGeneration: result[7]! as int,
+      expiresAt: result[8]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaWifiConfigGrantMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(format, other.format) && _deepEquals(grantBlob, other.grantBlob) && _deepEquals(keyBase64, other.keyBase64) && _deepEquals(requestId, other.requestId) && _deepEquals(authNonce, other.authNonce) && _deepEquals(action, other.action) && _deepEquals(serialNumber, other.serialNumber) && _deepEquals(bindingGeneration, other.bindingGeneration) && _deepEquals(expiresAt, other.expiresAt);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaWifiConfigGrantMessage(format: $format, grantBlob: $grantBlob, keyBase64: $keyBase64, requestId: $requestId, authNonce: $authNonce, action: $action, serialNumber: $serialNumber, bindingGeneration: $bindingGeneration, expiresAt: $expiresAt)';
+  }
+}
+
+class BotaRecordingActivityMessage {
+  BotaRecordingActivityMessage({
+    required this.state,
+    this.recordingUuid,
+    this.mediaDurationMs,
+    required this.pauseSupported,
+  });
+
+  String state;
+
+  String? recordingUuid;
+
+  int? mediaDurationMs;
+
+  bool pauseSupported;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      state,
+      recordingUuid,
+      mediaDurationMs,
+      pauseSupported,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaRecordingActivityMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaRecordingActivityMessage(
+      state: result[0]! as String,
+      recordingUuid: result[1] as String?,
+      mediaDurationMs: result[2] as int?,
+      pauseSupported: result[3]! as bool,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaRecordingActivityMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(state, other.state) && _deepEquals(recordingUuid, other.recordingUuid) && _deepEquals(mediaDurationMs, other.mediaDurationMs) && _deepEquals(pauseSupported, other.pauseSupported);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaRecordingActivityMessage(state: $state, recordingUuid: $recordingUuid, mediaDurationMs: $mediaDurationMs, pauseSupported: $pauseSupported)';
+  }
+}
+
+class BotaRecordingControlResultMessage {
+  BotaRecordingControlResultMessage({
+    required this.success,
+    this.error,
+  });
+
+  bool success;
+
+  String? error;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      success,
+      error,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaRecordingControlResultMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaRecordingControlResultMessage(
+      success: result[0]! as bool,
+      error: result[1] as String?,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaRecordingControlResultMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(success, other.success) && _deepEquals(error, other.error);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaRecordingControlResultMessage(success: $success, error: $error)';
+  }
+}
+
+class BotaSavedWifiCapabilitiesMessage {
+  BotaSavedWifiCapabilitiesMessage({
+    required this.list,
+    required this.forget,
+    required this.maxForgetSsidBytes,
+  });
+
+  bool list;
+
+  bool forget;
+
+  int maxForgetSsidBytes;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      list,
+      forget,
+      maxForgetSsidBytes,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaSavedWifiCapabilitiesMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaSavedWifiCapabilitiesMessage(
+      list: result[0]! as bool,
+      forget: result[1]! as bool,
+      maxForgetSsidBytes: result[2]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaSavedWifiCapabilitiesMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(list, other.list) && _deepEquals(forget, other.forget) && _deepEquals(maxForgetSsidBytes, other.maxForgetSsidBytes);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaSavedWifiCapabilitiesMessage(list: $list, forget: $forget, maxForgetSsidBytes: $maxForgetSsidBytes)';
+  }
+}
+
+class BotaSavedWifiNetworkMessage {
+  BotaSavedWifiNetworkMessage({
+    required this.reference,
+    required this.source,
+    required this.isCurrent,
+    required this.canForget,
+    required this.ssid,
+  });
+
+  int reference;
+
+  String source;
+
+  bool isCurrent;
+
+  bool canForget;
+
+  String ssid;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      reference,
+      source,
+      isCurrent,
+      canForget,
+      ssid,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaSavedWifiNetworkMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaSavedWifiNetworkMessage(
+      reference: result[0]! as int,
+      source: result[1]! as String,
+      isCurrent: result[2]! as bool,
+      canForget: result[3]! as bool,
+      ssid: result[4]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaSavedWifiNetworkMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(reference, other.reference) && _deepEquals(source, other.source) && _deepEquals(isCurrent, other.isCurrent) && _deepEquals(canForget, other.canForget) && _deepEquals(ssid, other.ssid);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaSavedWifiNetworkMessage(reference: $reference, source: $source, isCurrent: $isCurrent, canForget: $canForget, ssid: $ssid)';
+  }
+}
+
+class BotaSavedWifiListMessage {
+  BotaSavedWifiListMessage({
+    required this.snapshotId,
+    required this.networks,
+  });
+
+  String snapshotId;
+
+  List<BotaSavedWifiNetworkMessage> networks;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      snapshotId,
+      networks,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaSavedWifiListMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaSavedWifiListMessage(
+      snapshotId: result[0]! as String,
+      networks: (result[1]! as List<Object?>).cast<BotaSavedWifiNetworkMessage>(),
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaSavedWifiListMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(snapshotId, other.snapshotId) && _deepEquals(networks, other.networks);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaSavedWifiListMessage(snapshotId: $snapshotId, networks: $networks)';
+  }
+}
+
+class BotaEncryptedUploadV2RecordingMessage {
+  BotaEncryptedUploadV2RecordingMessage({
+    required this.uuid,
+    required this.generation,
+    required this.ciphertextLength,
+    required this.ciphertextSha256,
+    required this.startedAtMs,
+    required this.durationMs,
+    required this.plaintextLength,
+    required this.storageFormat,
+    required this.markersRequired,
+  });
+
+  String uuid;
+
+  int generation;
+
+  int ciphertextLength;
+
+  String ciphertextSha256;
+
+  int startedAtMs;
+
+  int durationMs;
+
+  int plaintextLength;
+
+  int storageFormat;
+
+  bool markersRequired;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      uuid,
+      generation,
+      ciphertextLength,
+      ciphertextSha256,
+      startedAtMs,
+      durationMs,
+      plaintextLength,
+      storageFormat,
+      markersRequired,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaEncryptedUploadV2RecordingMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaEncryptedUploadV2RecordingMessage(
+      uuid: result[0]! as String,
+      generation: result[1]! as int,
+      ciphertextLength: result[2]! as int,
+      ciphertextSha256: result[3]! as String,
+      startedAtMs: result[4]! as int,
+      durationMs: result[5]! as int,
+      plaintextLength: result[6]! as int,
+      storageFormat: result[7]! as int,
+      markersRequired: result[8]! as bool,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaEncryptedUploadV2RecordingMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(uuid, other.uuid) && _deepEquals(generation, other.generation) && _deepEquals(ciphertextLength, other.ciphertextLength) && _deepEquals(ciphertextSha256, other.ciphertextSha256) && _deepEquals(startedAtMs, other.startedAtMs) && _deepEquals(durationMs, other.durationMs) && _deepEquals(plaintextLength, other.plaintextLength) && _deepEquals(storageFormat, other.storageFormat) && _deepEquals(markersRequired, other.markersRequired);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaEncryptedUploadV2RecordingMessage(uuid: $uuid, generation: $generation, ciphertextLength: $ciphertextLength, ciphertextSha256: $ciphertextSha256, startedAtMs: $startedAtMs, durationMs: $durationMs, plaintextLength: $plaintextLength, storageFormat: $storageFormat, markersRequired: $markersRequired)';
+  }
+}
+
+class BotaDeviceDiagnosticFaultMessage {
+  BotaDeviceDiagnosticFaultMessage({
+    required this.cpuId,
+    required this.cpuEmu,
+    required this.coreEmu,
+    required this.hsbEmu,
+    required this.audioEmu,
+    required this.wirelessEmu,
+  });
+
+  int cpuId;
+
+  String cpuEmu;
+
+  String coreEmu;
+
+  String hsbEmu;
+
+  String audioEmu;
+
+  String wirelessEmu;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      cpuId,
+      cpuEmu,
+      coreEmu,
+      hsbEmu,
+      audioEmu,
+      wirelessEmu,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticFaultMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticFaultMessage(
+      cpuId: result[0]! as int,
+      cpuEmu: result[1]! as String,
+      coreEmu: result[2]! as String,
+      hsbEmu: result[3]! as String,
+      audioEmu: result[4]! as String,
+      wirelessEmu: result[5]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticFaultMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(cpuId, other.cpuId) && _deepEquals(cpuEmu, other.cpuEmu) && _deepEquals(coreEmu, other.coreEmu) && _deepEquals(hsbEmu, other.hsbEmu) && _deepEquals(audioEmu, other.audioEmu) && _deepEquals(wirelessEmu, other.wirelessEmu);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticFaultMessage(cpuId: $cpuId, cpuEmu: $cpuEmu, coreEmu: $coreEmu, hsbEmu: $hsbEmu, audioEmu: $audioEmu, wirelessEmu: $wirelessEmu)';
+  }
+}
+
+class BotaDeviceDiagnosticExecutionMessage {
+  BotaDeviceDiagnosticExecutionMessage({
+    this.task,
+    this.reti,
+    this.rets,
+    required this.pcTrace,
+  });
+
+  String? task;
+
+  String? reti;
+
+  String? rets;
+
+  List<String> pcTrace;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      task,
+      reti,
+      rets,
+      pcTrace,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticExecutionMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticExecutionMessage(
+      task: result[0] as String?,
+      reti: result[1] as String?,
+      rets: result[2] as String?,
+      pcTrace: (result[3]! as List<Object?>).cast<String>(),
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticExecutionMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(task, other.task) && _deepEquals(reti, other.reti) && _deepEquals(rets, other.rets) && _deepEquals(pcTrace, other.pcTrace);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticExecutionMessage(task: $task, reti: $reti, rets: $rets, pcTrace: $pcTrace)';
+  }
+}
+
+class BotaDeviceDiagnosticRuntimeMessage {
+  BotaDeviceDiagnosticRuntimeMessage({
+    this.heapFreeBytes,
+    this.taskStackRemainingBytes,
+  });
+
+  int? heapFreeBytes;
+
+  int? taskStackRemainingBytes;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      heapFreeBytes,
+      taskStackRemainingBytes,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticRuntimeMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticRuntimeMessage(
+      heapFreeBytes: result[0] as int?,
+      taskStackRemainingBytes: result[1] as int?,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticRuntimeMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(heapFreeBytes, other.heapFreeBytes) && _deepEquals(taskStackRemainingBytes, other.taskStackRemainingBytes);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticRuntimeMessage(heapFreeBytes: $heapFreeBytes, taskStackRemainingBytes: $taskStackRemainingBytes)';
+  }
+}
+
+class BotaDeviceDiagnosticBreadcrumbMessage {
+  BotaDeviceDiagnosticBreadcrumbMessage({
+    required this.deltaMs,
+    required this.code,
+    required this.arg0,
+  });
+
+  int deltaMs;
+
+  String code;
+
+  int arg0;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      deltaMs,
+      code,
+      arg0,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticBreadcrumbMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticBreadcrumbMessage(
+      deltaMs: result[0]! as int,
+      code: result[1]! as String,
+      arg0: result[2]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticBreadcrumbMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(deltaMs, other.deltaMs) && _deepEquals(code, other.code) && _deepEquals(arg0, other.arg0);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticBreadcrumbMessage(deltaMs: $deltaMs, code: $code, arg0: $arg0)';
+  }
+}
+
+class BotaDeviceDiagnosticReportMessage {
+  BotaDeviceDiagnosticReportMessage({
+    required this.fault,
+    required this.execution,
+    this.runtime,
+    this.breadcrumbs,
+  });
+
+  BotaDeviceDiagnosticFaultMessage fault;
+
+  BotaDeviceDiagnosticExecutionMessage execution;
+
+  BotaDeviceDiagnosticRuntimeMessage? runtime;
+
+  List<BotaDeviceDiagnosticBreadcrumbMessage>? breadcrumbs;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      fault,
+      execution,
+      runtime,
+      breadcrumbs,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticReportMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticReportMessage(
+      fault: result[0]! as BotaDeviceDiagnosticFaultMessage,
+      execution: result[1]! as BotaDeviceDiagnosticExecutionMessage,
+      runtime: result[2] as BotaDeviceDiagnosticRuntimeMessage?,
+      breadcrumbs: (result[3] as List<Object?>?)?.cast<BotaDeviceDiagnosticBreadcrumbMessage>(),
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticReportMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(fault, other.fault) && _deepEquals(execution, other.execution) && _deepEquals(runtime, other.runtime) && _deepEquals(breadcrumbs, other.breadcrumbs);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticReportMessage(fault: $fault, execution: $execution, runtime: $runtime, breadcrumbs: $breadcrumbs)';
+  }
+}
+
+class BotaDeviceDiagnosticEventMessage {
+  BotaDeviceDiagnosticEventMessage({
+    required this.eventId,
+    required this.eventType,
+    required this.reasonCode,
+    required this.uptimeMs,
+    required this.signature,
+    required this.firmwareBuildId,
+    required this.subsystem,
+    required this.stateBeforeEvent,
+    this.report,
+  });
+
+  String eventId;
+
+  String eventType;
+
+  String reasonCode;
+
+  int uptimeMs;
+
+  String signature;
+
+  String firmwareBuildId;
+
+  String subsystem;
+
+  String stateBeforeEvent;
+
+  BotaDeviceDiagnosticReportMessage? report;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      eventId,
+      eventType,
+      reasonCode,
+      uptimeMs,
+      signature,
+      firmwareBuildId,
+      subsystem,
+      stateBeforeEvent,
+      report,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticEventMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticEventMessage(
+      eventId: result[0]! as String,
+      eventType: result[1]! as String,
+      reasonCode: result[2]! as String,
+      uptimeMs: result[3]! as int,
+      signature: result[4]! as String,
+      firmwareBuildId: result[5]! as String,
+      subsystem: result[6]! as String,
+      stateBeforeEvent: result[7]! as String,
+      report: result[8] as BotaDeviceDiagnosticReportMessage?,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticEventMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(eventId, other.eventId) && _deepEquals(eventType, other.eventType) && _deepEquals(reasonCode, other.reasonCode) && _deepEquals(uptimeMs, other.uptimeMs) && _deepEquals(signature, other.signature) && _deepEquals(firmwareBuildId, other.firmwareBuildId) && _deepEquals(subsystem, other.subsystem) && _deepEquals(stateBeforeEvent, other.stateBeforeEvent) && _deepEquals(report, other.report);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticEventMessage(eventId: $eventId, eventType: $eventType, reasonCode: $reasonCode, uptimeMs: $uptimeMs, signature: $signature, firmwareBuildId: $firmwareBuildId, subsystem: $subsystem, stateBeforeEvent: $stateBeforeEvent, report: $report)';
+  }
+}
+
+class BotaDeviceDiagnosticsBatchMessage {
+  BotaDeviceDiagnosticsBatchMessage({
+    required this.schemaVersion,
+    required this.events,
+  });
+
+  int schemaVersion;
+
+  List<BotaDeviceDiagnosticEventMessage> events;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      schemaVersion,
+      events,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeviceDiagnosticsBatchMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeviceDiagnosticsBatchMessage(
+      schemaVersion: result[0]! as int,
+      events: (result[1]! as List<Object?>).cast<BotaDeviceDiagnosticEventMessage>(),
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeviceDiagnosticsBatchMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(schemaVersion, other.schemaVersion) && _deepEquals(events, other.events);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeviceDiagnosticsBatchMessage(schemaVersion: $schemaVersion, events: $events)';
+  }
+}
+
+class BotaCommandGrantRequestMessage {
+  BotaCommandGrantRequestMessage({
+    required this.operationId,
+    required this.requestId,
+    required this.serialNumber,
+    required this.action,
+    this.recordingUuid,
+    this.nonce,
+    this.sha256,
+  });
+
+  String operationId;
+
+  String requestId;
+
+  String serialNumber;
+
+  String action;
+
+  String? recordingUuid;
+
+  String? nonce;
+
+  String? sha256;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      operationId,
+      requestId,
+      serialNumber,
+      action,
+      recordingUuid,
+      nonce,
+      sha256,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaCommandGrantRequestMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaCommandGrantRequestMessage(
+      operationId: result[0]! as String,
+      requestId: result[1]! as String,
+      serialNumber: result[2]! as String,
+      action: result[3]! as String,
+      recordingUuid: result[4] as String?,
+      nonce: result[5] as String?,
+      sha256: result[6] as String?,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaCommandGrantRequestMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(operationId, other.operationId) && _deepEquals(requestId, other.requestId) && _deepEquals(serialNumber, other.serialNumber) && _deepEquals(action, other.action) && _deepEquals(recordingUuid, other.recordingUuid) && _deepEquals(nonce, other.nonce) && _deepEquals(sha256, other.sha256);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaCommandGrantRequestMessage(operationId: $operationId, requestId: $requestId, serialNumber: $serialNumber, action: $action, recordingUuid: $recordingUuid, nonce: $nonce, sha256: $sha256)';
+  }
+}
+
+class BotaCommandGrantReplyMessage {
+  BotaCommandGrantReplyMessage({
+    required this.requestId,
+    required this.grantBlob,
+  });
+
+  String requestId;
+
+  String grantBlob;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      requestId,
+      grantBlob,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaCommandGrantReplyMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaCommandGrantReplyMessage(
+      requestId: result[0]! as String,
+      grantBlob: result[1]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaCommandGrantReplyMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(requestId, other.requestId) && _deepEquals(grantBlob, other.grantBlob);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaCommandGrantReplyMessage(requestId: $requestId, grantBlob: $grantBlob)';
+  }
+}
+
+class BotaWifiPostRequestMessage {
+  BotaWifiPostRequestMessage({
+    required this.requestId,
+    required this.sessionId,
+    required this.operationId,
+    required this.path,
+    required this.bodyJson,
+  });
+
+  String requestId;
+
+  String sessionId;
+
+  String operationId;
+
+  String path;
+
+  String bodyJson;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      requestId,
+      sessionId,
+      operationId,
+      path,
+      bodyJson,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaWifiPostRequestMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaWifiPostRequestMessage(
+      requestId: result[0]! as String,
+      sessionId: result[1]! as String,
+      operationId: result[2]! as String,
+      path: result[3]! as String,
+      bodyJson: result[4]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaWifiPostRequestMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(requestId, other.requestId) && _deepEquals(sessionId, other.sessionId) && _deepEquals(operationId, other.operationId) && _deepEquals(path, other.path) && _deepEquals(bodyJson, other.bodyJson);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaWifiPostRequestMessage(requestId: $requestId, sessionId: $sessionId, operationId: $operationId, path: $path, bodyJson: $bodyJson)';
+  }
+}
+
+class BotaWifiPostResponseMessage {
+  BotaWifiPostResponseMessage({
+    required this.requestId,
+    required this.responseJson,
+  });
+
+  String requestId;
+
+  String responseJson;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      requestId,
+      responseJson,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaWifiPostResponseMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaWifiPostResponseMessage(
+      requestId: result[0]! as String,
+      responseJson: result[1]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaWifiPostResponseMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(requestId, other.requestId) && _deepEquals(responseJson, other.responseJson);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaWifiPostResponseMessage(requestId: $requestId, responseJson: $responseJson)';
   }
 }
 
@@ -4930,6 +6240,111 @@ class BotaRecordingSpeechEventMessage {
   }
 }
 
+class BotaDeliveryKeyMessage {
+  BotaDeliveryKeyMessage({
+    required this.deviceId,
+    required this.serialNumber,
+    required this.bindingGeneration,
+    required this.operationId,
+  });
+
+  String deviceId;
+
+  String serialNumber;
+
+  int bindingGeneration;
+
+  String operationId;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      deviceId,
+      serialNumber,
+      bindingGeneration,
+      operationId,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeliveryKeyMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeliveryKeyMessage(
+      deviceId: result[0]! as String,
+      serialNumber: result[1]! as String,
+      bindingGeneration: result[2]! as int,
+      operationId: result[3]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeliveryKeyMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(deviceId, other.deviceId) && _deepEquals(serialNumber, other.serialNumber) && _deepEquals(bindingGeneration, other.bindingGeneration) && _deepEquals(operationId, other.operationId);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeliveryKeyMessage(deviceId: $deviceId, serialNumber: $serialNumber, bindingGeneration: $bindingGeneration, operationId: $operationId)';
+  }
+}
+
+class BotaDeliveryStatusMessage {
+  BotaDeliveryStatusMessage({
+    required this.name,
+  });
+
+  String name;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      name,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static BotaDeliveryStatusMessage decode(Object result) {
+    result as List<Object?>;
+    return BotaDeliveryStatusMessage(
+      name: result[0]! as String,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! BotaDeliveryStatusMessage || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(name, other.name);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'BotaDeliveryStatusMessage(name: $name)';
+  }
+}
+
 
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
@@ -5163,38 +6578,107 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is BotaClientContextMessage) {
       buffer.putUint8(203);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechSelectionMessage) {
+    }    else if (value is BotaCountryConfigurationDocumentMessage) {
       buffer.putUint8(204);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechTrackMessage) {
+    }    else if (value is BotaCountryConfigurationDeliveryMessage) {
       buffer.putUint8(205);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechRecoveryMessage) {
+    }    else if (value is BotaCountryConfigurationResultMessage) {
       buffer.putUint8(206);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechFinishedSourceMessage) {
+    }    else if (value is BotaWifiConfigGrantMessage) {
       buffer.putUint8(207);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechFinishMessage) {
+    }    else if (value is BotaRecordingActivityMessage) {
       buffer.putUint8(208);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechStateMessage) {
+    }    else if (value is BotaRecordingControlResultMessage) {
       buffer.putUint8(209);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechCaptionMessage) {
+    }    else if (value is BotaSavedWifiCapabilitiesMessage) {
       buffer.putUint8(210);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechOriginalMessage) {
+    }    else if (value is BotaSavedWifiNetworkMessage) {
       buffer.putUint8(211);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaSpeechEventMessage) {
+    }    else if (value is BotaSavedWifiListMessage) {
       buffer.putUint8(212);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaRecordingSpeechCaptionMessage) {
+    }    else if (value is BotaEncryptedUploadV2RecordingMessage) {
       buffer.putUint8(213);
       writeValue(buffer, value.encode());
-    }    else if (value is BotaRecordingSpeechEventMessage) {
+    }    else if (value is BotaDeviceDiagnosticFaultMessage) {
       buffer.putUint8(214);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeviceDiagnosticExecutionMessage) {
+      buffer.putUint8(215);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeviceDiagnosticRuntimeMessage) {
+      buffer.putUint8(216);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeviceDiagnosticBreadcrumbMessage) {
+      buffer.putUint8(217);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeviceDiagnosticReportMessage) {
+      buffer.putUint8(218);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeviceDiagnosticEventMessage) {
+      buffer.putUint8(219);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeviceDiagnosticsBatchMessage) {
+      buffer.putUint8(220);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaCommandGrantRequestMessage) {
+      buffer.putUint8(221);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaCommandGrantReplyMessage) {
+      buffer.putUint8(222);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaWifiPostRequestMessage) {
+      buffer.putUint8(223);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaWifiPostResponseMessage) {
+      buffer.putUint8(224);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechSelectionMessage) {
+      buffer.putUint8(225);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechTrackMessage) {
+      buffer.putUint8(226);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechRecoveryMessage) {
+      buffer.putUint8(227);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechFinishedSourceMessage) {
+      buffer.putUint8(228);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechFinishMessage) {
+      buffer.putUint8(229);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechStateMessage) {
+      buffer.putUint8(230);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechCaptionMessage) {
+      buffer.putUint8(231);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechOriginalMessage) {
+      buffer.putUint8(232);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaSpeechEventMessage) {
+      buffer.putUint8(233);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaRecordingSpeechCaptionMessage) {
+      buffer.putUint8(234);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaRecordingSpeechEventMessage) {
+      buffer.putUint8(235);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeliveryKeyMessage) {
+      buffer.putUint8(236);
+      writeValue(buffer, value.encode());
+    }    else if (value is BotaDeliveryStatusMessage) {
+      buffer.putUint8(237);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -5357,27 +6841,73 @@ class _PigeonCodec extends StandardMessageCodec {
       case 203:
         return BotaClientContextMessage.decode(readValue(buffer)!);
       case 204:
-        return BotaSpeechSelectionMessage.decode(readValue(buffer)!);
+        return BotaCountryConfigurationDocumentMessage.decode(readValue(buffer)!);
       case 205:
-        return BotaSpeechTrackMessage.decode(readValue(buffer)!);
+        return BotaCountryConfigurationDeliveryMessage.decode(readValue(buffer)!);
       case 206:
-        return BotaSpeechRecoveryMessage.decode(readValue(buffer)!);
+        return BotaCountryConfigurationResultMessage.decode(readValue(buffer)!);
       case 207:
-        return BotaSpeechFinishedSourceMessage.decode(readValue(buffer)!);
+        return BotaWifiConfigGrantMessage.decode(readValue(buffer)!);
       case 208:
-        return BotaSpeechFinishMessage.decode(readValue(buffer)!);
+        return BotaRecordingActivityMessage.decode(readValue(buffer)!);
       case 209:
-        return BotaSpeechStateMessage.decode(readValue(buffer)!);
+        return BotaRecordingControlResultMessage.decode(readValue(buffer)!);
       case 210:
-        return BotaSpeechCaptionMessage.decode(readValue(buffer)!);
+        return BotaSavedWifiCapabilitiesMessage.decode(readValue(buffer)!);
       case 211:
-        return BotaSpeechOriginalMessage.decode(readValue(buffer)!);
+        return BotaSavedWifiNetworkMessage.decode(readValue(buffer)!);
       case 212:
-        return BotaSpeechEventMessage.decode(readValue(buffer)!);
+        return BotaSavedWifiListMessage.decode(readValue(buffer)!);
       case 213:
-        return BotaRecordingSpeechCaptionMessage.decode(readValue(buffer)!);
+        return BotaEncryptedUploadV2RecordingMessage.decode(readValue(buffer)!);
       case 214:
+        return BotaDeviceDiagnosticFaultMessage.decode(readValue(buffer)!);
+      case 215:
+        return BotaDeviceDiagnosticExecutionMessage.decode(readValue(buffer)!);
+      case 216:
+        return BotaDeviceDiagnosticRuntimeMessage.decode(readValue(buffer)!);
+      case 217:
+        return BotaDeviceDiagnosticBreadcrumbMessage.decode(readValue(buffer)!);
+      case 218:
+        return BotaDeviceDiagnosticReportMessage.decode(readValue(buffer)!);
+      case 219:
+        return BotaDeviceDiagnosticEventMessage.decode(readValue(buffer)!);
+      case 220:
+        return BotaDeviceDiagnosticsBatchMessage.decode(readValue(buffer)!);
+      case 221:
+        return BotaCommandGrantRequestMessage.decode(readValue(buffer)!);
+      case 222:
+        return BotaCommandGrantReplyMessage.decode(readValue(buffer)!);
+      case 223:
+        return BotaWifiPostRequestMessage.decode(readValue(buffer)!);
+      case 224:
+        return BotaWifiPostResponseMessage.decode(readValue(buffer)!);
+      case 225:
+        return BotaSpeechSelectionMessage.decode(readValue(buffer)!);
+      case 226:
+        return BotaSpeechTrackMessage.decode(readValue(buffer)!);
+      case 227:
+        return BotaSpeechRecoveryMessage.decode(readValue(buffer)!);
+      case 228:
+        return BotaSpeechFinishedSourceMessage.decode(readValue(buffer)!);
+      case 229:
+        return BotaSpeechFinishMessage.decode(readValue(buffer)!);
+      case 230:
+        return BotaSpeechStateMessage.decode(readValue(buffer)!);
+      case 231:
+        return BotaSpeechCaptionMessage.decode(readValue(buffer)!);
+      case 232:
+        return BotaSpeechOriginalMessage.decode(readValue(buffer)!);
+      case 233:
+        return BotaSpeechEventMessage.decode(readValue(buffer)!);
+      case 234:
+        return BotaRecordingSpeechCaptionMessage.decode(readValue(buffer)!);
+      case 235:
         return BotaRecordingSpeechEventMessage.decode(readValue(buffer)!);
+      case 236:
+        return BotaDeliveryKeyMessage.decode(readValue(buffer)!);
+      case 237:
+        return BotaDeliveryStatusMessage.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
@@ -5396,6 +6926,270 @@ class BotaHostApi {
   static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
 
   final String pigeonVar_messageChannelSuffix;
+
+  Future<BotaPairingStateMessage> readPairingState(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readPairingState$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaPairingStateMessage;
+  }
+
+  Future<BotaRecordingActivityMessage?> readRecordingActivity(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readRecordingActivity$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as BotaRecordingActivityMessage?;
+  }
+
+  Future<BotaRecordingControlResultMessage> requestRecordingControl(String operationId, BotaDeviceReferenceMessage device, String action, String? recordingUuid) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.requestRecordingControl$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, action, recordingUuid]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaRecordingControlResultMessage;
+  }
+
+  Future<BotaDeprovisionResultMessage> deprovisionAuthorized(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.deprovisionAuthorized$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaDeprovisionResultMessage;
+  }
+
+  Future<BotaDeviceDiagnosticsBatchMessage> readDiagnosticEvents(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readDiagnosticEvents$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaDeviceDiagnosticsBatchMessage;
+  }
+
+  Future<void> acknowledgeDiagnosticEvents(String operationId, BotaDeviceReferenceMessage device, List<String> acceptedEventIds) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.acknowledgeDiagnosticEvents$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, acceptedEventIds]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<BotaSavedWifiCapabilitiesMessage> wifiSetupSavedCapabilities(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupSavedCapabilities$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaSavedWifiCapabilitiesMessage;
+  }
+
+  Future<BotaSavedWifiListMessage> wifiSetupListSaved(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupListSaved$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaSavedWifiListMessage;
+  }
+
+  Future<BotaWifiConfigResultMessage> wifiSetupForget(String operationId, String sessionId, String snapshotId, int reference, String ssid) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupForget$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId, snapshotId, reference, ssid]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiConfigResultMessage;
+  }
+
+  Future<List<BotaEncryptedUploadV2RecordingMessage>> listEncryptedUploadV2Recordings(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.listEncryptedUploadV2Recordings$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return (pigeonVar_replyValue! as List<Object?>).cast<BotaEncryptedUploadV2RecordingMessage>();
+  }
+
+  Future<BotaDeliveryStatusMessage> startLocalWifiHandover(String operationId, BotaDeviceReferenceMessage device, BotaEncryptedUploadV2RecordingMessage recording, BotaDeliveryKeyMessage delivery) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.startLocalWifiHandover$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, recording, delivery]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaDeliveryStatusMessage;
+  }
+
+  Future<BotaDeliveryStatusMessage> resumeLocalWifiDelivery(String operationId, BotaDeliveryKeyMessage delivery, bool wake) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.resumeLocalWifiDelivery$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, delivery, wake]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaDeliveryStatusMessage;
+  }
+
+  Future<BotaDeliveryStatusMessage> confirmLocalWifiDelivery(String operationId, BotaDeviceReferenceMessage device, BotaDeliveryKeyMessage delivery) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.confirmLocalWifiDelivery$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, delivery]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaDeliveryStatusMessage;
+  }
+
+  Future<void> syncEncryptedRecordingV2(String operationId, BotaDeviceReferenceMessage device, BotaEncryptedUploadV2RecordingMessage recording, String deviceId, int bindingGeneration, String uploadOperationId, String transport) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.syncEncryptedRecordingV2$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, recording, deviceId, bindingGeneration, uploadOperationId, transport]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
 
   Future<void> configure(String operationId, BotaConfigurationMessage configuration) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configure$pigeonVar_messageChannelSuffix';
@@ -5877,6 +7671,286 @@ class BotaHostApi {
     ;
   }
 
+  Future<void> openWifiSetup(String operationId, BotaDeviceReferenceMessage device, String serialNumber, String deviceId, int bindingGeneration) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.openWifiSetup$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, serialNumber, deviceId, bindingGeneration]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<void> wifiSetupOnBound(String operationId, String sessionId, String confirmationJson) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupOnBound$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId, confirmationJson]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<void> wifiSetupOnReconnect(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupOnReconnect$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<void> wifiSetupHandleHeartbeat(String operationId, String sessionId, String responseJson) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupHandleHeartbeat$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId, responseJson]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<BotaWifiScanResultMessage> wifiSetupScan(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupScan$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiScanResultMessage;
+  }
+
+  Future<BotaWifiConfigResultMessage> wifiSetupConnect(String operationId, String sessionId, BotaWifiCredentialsMessage credentials) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupConnect$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId, credentials]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiConfigResultMessage;
+  }
+
+  Future<BotaWifiConfigResultMessage> wifiSetupConnectSaved(String operationId, String sessionId, String ssid) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupConnectSaved$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId, ssid]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiConfigResultMessage;
+  }
+
+  Future<BotaWifiConfigResultMessage> wifiSetupDisconnect(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupDisconnect$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiConfigResultMessage;
+  }
+
+  Future<BotaWifiStatusMessage> wifiSetupStatus(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.wifiSetupStatus$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiStatusMessage;
+  }
+
+  Future<void> closeWifiSetup(String operationId, String sessionId) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.closeWifiSetup$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, sessionId]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<String?> readAuthNonce(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readAuthNonce$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as String?;
+  }
+
+  Future<bool> isProvisioned(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.isProvisioned$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
+  Future<BotaCountryConfigurationResultMessage> applyCountryConfiguration(String operationId, BotaDeviceReferenceMessage device, BotaCountryConfigurationDeliveryMessage delivery) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.applyCountryConfiguration$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, delivery]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaCountryConfigurationResultMessage;
+  }
+
+  Future<int> readWifiProvisioningVersion(String operationId, BotaDeviceReferenceMessage device) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.readWifiProvisioningVersion$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as int;
+  }
+
+  Future<BotaWifiConfigResultMessage> configureSecureWifi(String operationId, BotaDeviceReferenceMessage device, BotaWifiCredentialsMessage credentials, BotaWifiConfigGrantMessage grant, bool useSaved) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configureSecureWifi$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[operationId, device, credentials, grant, useSaved]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as BotaWifiConfigResultMessage;
+  }
+
   Future<BotaWifiConfigResultMessage> configureWifi(String operationId, BotaDeviceReferenceMessage device, BotaWifiCredentialsMessage credentials, String grantBlob) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.bota_flutter_sdk.BotaHostApi.configureWifi$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -6011,7 +8085,13 @@ class BotaHostApi {
 abstract class BotaFlutterApi {
   static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
 
+  void onHandoverState(String operationId, bool active);
+
+  Future<BotaCommandGrantReplyMessage> requestCommandGrant(BotaCommandGrantRequestMessage request);
+
   void onEvent(BotaEventMessage event);
+
+  Future<BotaWifiPostResponseMessage> postWifiRequest(BotaWifiPostRequestMessage request);
 
   Future<BotaMaterialResponseMessage> requestMaterial(BotaMaterialRequestMessage request);
 
@@ -6021,6 +8101,49 @@ abstract class BotaFlutterApi {
 
   static void setUp(BotaFlutterApi? api, {BinaryMessenger? binaryMessenger, String messageChannelSuffix = '',}) {
     messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.onHandoverState$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final String arg_operationId = args[0]! as String;
+          final bool arg_active = args[1]! as bool;
+          try {
+            api.onHandoverState(arg_operationId, arg_active);
+            return wrapResponse(empty: true);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.requestCommandGrant$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final BotaCommandGrantRequestMessage arg_request = args[0]! as BotaCommandGrantRequestMessage;
+          try {
+            final BotaCommandGrantReplyMessage output = await api.requestCommandGrant(arg_request);
+            return wrapResponse(result: output);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
     {
       final pigeonVar_channel = BasicMessageChannel<Object?>(
           'dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.onEvent$messageChannelSuffix', pigeonChannelCodec,
@@ -6034,6 +8157,27 @@ abstract class BotaFlutterApi {
           try {
             api.onEvent(arg_event);
             return wrapResponse(empty: true);
+          } on PlatformException catch (e) {
+            return wrapResponse(error: e);
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
+          }
+        });
+      }
+    }
+    {
+      final pigeonVar_channel = BasicMessageChannel<Object?>(
+          'dev.flutter.pigeon.bota_flutter_sdk.BotaFlutterApi.postWifiRequest$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
+      if (api == null) {
+        pigeonVar_channel.setMessageHandler(null);
+      } else {
+        pigeonVar_channel.setMessageHandler((Object? message) async {
+          final List<Object?> args = message! as List<Object?>;
+          final BotaWifiPostRequestMessage arg_request = args[0]! as BotaWifiPostRequestMessage;
+          try {
+            final BotaWifiPostResponseMessage output = await api.postWifiRequest(arg_request);
+            return wrapResponse(result: output);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
           }          catch (e) {

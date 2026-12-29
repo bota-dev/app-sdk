@@ -19,6 +19,35 @@ import org.junit.Test
 
 class EncryptedUploadV2SignedBlobWriterTest {
     @Test
+    fun aRevokedAppBindingStillCleansUpOnTheSamePhysicalLink() = runTest {
+        val driver = WaitingResultDriver()
+        val mapper = CoreModelMapper(EncodingOnlyCore())
+        val writer = EncryptedUploadV2SignedBlobWriter(driver, mapper)
+
+        val error = runCatching {
+            writer.send("device", 8u, 7u, ByteArray(8), 408u, isCurrent = { driver.writeCount == 0 },
+                sameConnection = { true })
+        }.exceptionOrNull() as EncryptedUploadV2HostException
+        assertEquals(12u, error.errorCode)
+        assertEquals(listOf("subscribe", "write", "write", "unsubscribe"), driver.actions)
+        mapper.close()
+    }
+
+    @Test
+    fun countryWriteStopsAfterConnectionReplacementWithoutAbortingOnTheNewLink() = runTest {
+        val driver = WaitingResultDriver()
+        val mapper = CoreModelMapper(EncodingOnlyCore())
+        val writer = EncryptedUploadV2SignedBlobWriter(driver, mapper)
+
+        val error = runCatching {
+            writer.send("device", 8u, 7u, ByteArray(8), 408u, isCurrent = { driver.writeCount == 0 })
+        }.exceptionOrNull() as EncryptedUploadV2HostException
+        assertEquals(12u, error.errorCode)
+        assertEquals(listOf("subscribe", "write"), driver.actions)
+        mapper.close()
+    }
+
+    @Test
     fun immediateResultIsObservedBecauseCollectionIsAttachedBeforeBeginWrite() = runTest {
         val driver = WaitingResultDriver(immediateResult = true)
         val mapper = CoreModelMapper(SignedResultCore())

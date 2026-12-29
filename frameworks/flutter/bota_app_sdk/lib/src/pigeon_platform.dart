@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -9,6 +10,8 @@ import 'sdk_identity.dart';
 import 'errors.dart';
 import 'generated/bota_api.g.dart';
 import 'models/device.dart';
+import 'models/device_operations.dart';
+import 'operations_mapper.dart';
 import 'models/ota.dart';
 import 'models/recording.dart';
 import 'models/security.dart';
@@ -41,6 +44,13 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   Future<void>? _destroyFuture;
   bool _destroying = false;
   bool _destroyed = false;
+  _WifiSetup? _wifiSetup;
+  final _handovers = <String, void Function(BotaHandoverState)>{};
+  final _grants =
+      <
+        String,
+        ({String serial, String action, String? uuid, BotaCommandGrant issue})
+      >{};
 
   @override
   Set<BotaCapability> get capabilities => BotaCapabilities.firstBeta;
@@ -107,6 +117,9 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   }
 
   Future<void> _performDestroy() async {
+    _wifiSetup = null;
+    _handovers.clear();
+    _grants.clear();
     _configuration = null;
     _configuring = null;
     _configureFuture = null;
@@ -165,20 +178,29 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   Future<BotaConnectedDevice> connect(
     BotaDiscoveredDevice device, {
     String? serialNumber,
-  }) => _runOperation<BotaConnectedDevice>(
-    BotaOperation.connect,
-    (String operationId) async => BridgeMapper.connectedDevice(
+  }) => _runOperation<BotaConnectedDevice>(BotaOperation.connect, (
+    String operationId,
+  ) async {
+    _retireCommands();
+    final previous = _wifiSetup;
+    if (previous != null) await previous.close();
+    return BridgeMapper.connectedDevice(
       await _hostApi.connect(
         operationId,
         BridgeMapper.discoveredDeviceMessage(device),
         serialNumber,
       ),
-    ),
-  );
+    );
+  });
 
   @override
   Future<void> disconnect() =>
-      _runVoid(BotaOperation.connect, _hostApi.disconnect);
+      _runVoid(BotaOperation.connect, (operationId) async {
+        _retireCommands();
+        final previous = _wifiSetup;
+        if (previous != null) await previous.close();
+        await _hostApi.disconnect(operationId);
+      });
 
   Future<T> _runOperation<T>(
     BotaOperation operation,
@@ -242,16 +264,20 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   Future<BotaConnectedDevice> reconnect(
     String serialNumber, {
     BotaReconnectHint hint = const BotaReconnectHint(),
-  }) => _runOperation<BotaConnectedDevice>(
-    BotaOperation.reconnect,
-    (String operationId) async => BridgeMapper.connectedDevice(
+  }) => _runOperation<BotaConnectedDevice>(BotaOperation.reconnect, (
+    String operationId,
+  ) async {
+    _retireCommands();
+    final previous = _wifiSetup;
+    if (previous != null) await previous.close();
+    return BridgeMapper.connectedDevice(
       await _hostApi.reconnect(
         operationId,
         serialNumber,
         BridgeMapper.reconnectHint(hint),
       ),
-    ),
-  );
+    );
+  });
 
   @override
   Stream<BotaConnectedDevice?> get connections => _stream<BotaConnectedDevice?>(
@@ -259,6 +285,10 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
     BotaConnectionSubscriptionMessage(),
     (BotaEventPayloadMessage payload) {
       if (payload case BotaConnectionEventMessage(:final device)) {
+        if (device == null) {
+          _retireCommands();
+          _wifiSetup?._retire();
+        }
         return device == null ? null : BridgeMapper.connectedDevice(device);
       }
       throw const FormatException('Unexpected connection event.');
@@ -564,11 +594,32 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   Stream<BotaFirmwareProgress> updateFirmware(
     BotaConnectedDevice device,
     BotaFirmwareImage image,
-  ) => _stream<BotaFirmwareProgress>(
+  ) => _firmware(device, image);
+
+  @override
+  Stream<BotaFirmwareProgress> updateAuthorized(
+    BotaConnectedDevice device,
+    BotaFirmwareImage image, {
+    required String sha256,
+    required Future<String> Function() grant,
+  }) {
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(sha256)) {
+      throw ArgumentError('Expected the exact image digest.');
+    }
+    return _firmware(device, image, sha256: sha256, grant: grant);
+  }
+
+  Stream<BotaFirmwareProgress> _firmware(
+    BotaConnectedDevice device,
+    BotaFirmwareImage image, {
+    String? sha256,
+    Future<String> Function()? grant,
+  }) => _stream<BotaFirmwareProgress>(
     BotaOperation.updateFirmware,
     BotaFirmwareUpdateSubscriptionMessage(
       device: BridgeMapper.deviceReference(device),
       image: BridgeMapper.firmwareImageMessage(image),
+      sha256: sha256,
     ),
     (BotaEventPayloadMessage payload) {
       if (payload case BotaFirmwareProgressEventMessage(:final progress)) {
@@ -576,6 +627,9 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
       }
       throw const FormatException('Unexpected firmware event.');
     },
+    firmware: grant == null
+        ? null
+        : (serial: device.serialNumber, sha256: sha256!, issue: grant),
   );
 
   @override
@@ -600,6 +654,482 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   @override
   Future<void> stopLogs() =>
       _runVoid(BotaOperation.readDeviceLogs, _hostApi.stopLogs);
+
+  @override
+  Future<BotaWifiSetupSession> openWifiSetup(
+    BotaConnectedDevice device,
+    String deviceId,
+    int bindingGeneration,
+    BotaWifiPost post,
+  ) => _runOperation(BotaOperation.provision, (id) async {
+    if (deviceId.length > 128 ||
+        !RegExp(r'^dev_[A-Za-z0-9]+$').hasMatch(deviceId) ||
+        bindingGeneration <= 0 ||
+        device.connectionState != BotaConnectionState.connected ||
+        device.serialNumber.isEmpty) {
+      throw const BotaSdkException(
+        code: BotaErrorCode.invalidInput,
+        operation: BotaOperation.provision,
+        retryable: false,
+        detail: 'A verified binding is required.',
+      );
+    }
+    await _hostApi.openWifiSetup(
+      id,
+      BridgeMapper.deviceReference(device),
+      device.serialNumber,
+      deviceId,
+      bindingGeneration,
+    );
+    if (_destroying || _destroyed) {
+      throw _clientDestroyed(BotaOperation.provision);
+    }
+    _wifiSetup?._retire();
+    return _wifiSetup = _WifiSetup(this, id, deviceId, post);
+  });
+
+  @override
+  Future<BotaWifiPostResponseMessage> postWifiRequest(
+    BotaWifiPostRequestMessage request,
+  ) async {
+    final session = _wifiSetup;
+    if (session == null ||
+        session.id != request.sessionId ||
+        session._operation != request.operationId ||
+        !_pendingOperations.containsKey(request.operationId) ||
+        _pendingCallbacks.containsKey(request.requestId) ||
+        !session._routes.contains(request.path) ||
+        session._callback != null) {
+      throw _callbackUnavailable();
+    }
+    session._callback = request.requestId;
+    try {
+      return await _runCallback<
+        BotaWifiPostResponseMessage,
+        BotaWifiPostResponseMessage
+      >(
+        requestId: request.requestId,
+        kind: _CallbackKind.wifiPost,
+        invoke: () async {
+          final body = jsonDecode(request.bodyJson) as Map<String, dynamic>;
+          final value = await session
+              .post(request.path, body)
+              .timeout(const Duration(seconds: 20));
+          if (!identical(session, _wifiSetup) ||
+              session._operation != request.operationId) {
+            throw _callbackUnavailable();
+          }
+          return BotaWifiPostResponseMessage(
+            requestId: request.requestId,
+            responseJson: jsonEncode(value),
+          );
+        },
+        responseId: (value) => value.requestId,
+        map: (value) => value,
+      );
+    } finally {
+      if (session._callback == request.requestId) session._callback = null;
+    }
+  }
+
+  @override
+  Future<BotaPairingState> readPairingState(BotaConnectedDevice device) =>
+      _runOperation(
+        BotaOperation.readStatus,
+        (op) async => BridgeMapper.pairingState(
+          await _hostApi.readPairingState(
+            op,
+            BridgeMapper.deviceReference(device),
+          ),
+        ),
+      );
+
+  @override
+  Future<BotaRecordingActivity?> readRecordingActivity(
+    BotaConnectedDevice device,
+  ) => _runOperation(BotaOperation.readStatus, (op) async {
+    final result = await _hostApi.readRecordingActivity(
+      op,
+      BridgeMapper.deviceReference(device),
+    );
+    return result == null ? null : OperationsMapper.recordingActivity(result);
+  });
+
+  void _retireCommands() {
+    _grants.clear();
+    for (final stream in _activeStreams.values) {
+      stream.firmware = null;
+    }
+    final pending = _pendingCallbacks.entries
+        .where((entry) => entry.value.kind == _CallbackKind.commandGrant)
+        .map((entry) => entry.key)
+        .toList();
+    for (final key in pending) {
+      _pendingCallbacks.remove(key)?.reject(_callbackUnavailable());
+    }
+  }
+
+  Future<T> _authorized<T>(
+    BotaConnectedDevice device,
+    String action,
+    String? recordingUuid,
+    BotaCommandGrant grant,
+    Future<T> Function(String op) invoke,
+  ) => _runOperation(BotaOperation.provision, (op) async {
+    _grants[op] = (
+      serial: device.serialNumber,
+      action: action,
+      uuid: recordingUuid,
+      issue: grant,
+    );
+    try {
+      return await invoke(op);
+    } finally {
+      _grants.remove(op);
+    }
+  });
+
+  @override
+  Future<BotaCommandGrantReplyMessage> requestCommandGrant(
+    BotaCommandGrantRequestMessage request,
+  ) async {
+    if (request.action == 'updateFirmware') {
+      final stream = _activeStreams[request.operationId];
+      final firmware = stream?.firmware;
+      if (stream == null ||
+          firmware == null ||
+          request.serialNumber != firmware.serial ||
+          request.sha256 != firmware.sha256 ||
+          request.nonce != null ||
+          request.recordingUuid != null) {
+        throw _callbackUnavailable();
+      }
+      stream.firmware = null;
+      return _runCallback<
+        BotaCommandGrantReplyMessage,
+        BotaCommandGrantReplyMessage
+      >(
+        requestId: request.requestId,
+        kind: _CallbackKind.commandGrant,
+        invoke: () async {
+          final grant = await firmware.issue().timeout(
+            const Duration(seconds: 20),
+          );
+          if (grant.trim().isEmpty ||
+              !identical(stream, _activeStreams[request.operationId])) {
+            throw _callbackUnavailable();
+          }
+          return BotaCommandGrantReplyMessage(
+            requestId: request.requestId,
+            grantBlob: grant,
+          );
+        },
+        responseId: (r) => r.requestId,
+        map: (r) => r,
+      );
+    }
+    final owner = _grants[request.operationId];
+    final nonce = request.nonce;
+    if (owner == null ||
+        owner.serial != request.serialNumber ||
+        owner.action != request.action ||
+        owner.uuid != request.recordingUuid ||
+        request.sha256 != null ||
+        nonce == null ||
+        nonce.isEmpty ||
+        !_pendingOperations.containsKey(request.operationId)) {
+      throw _callbackUnavailable();
+    }
+    _grants.remove(request.operationId);
+    return _runCallback<
+      BotaCommandGrantReplyMessage,
+      BotaCommandGrantReplyMessage
+    >(
+      requestId: request.requestId,
+      kind: _CallbackKind.commandGrant,
+      invoke: () async {
+        final grant = await owner
+            .issue(nonce)
+            .timeout(const Duration(seconds: 20));
+        if (grant.isEmpty ||
+            !_pendingOperations.containsKey(request.operationId)) {
+          throw _callbackUnavailable();
+        }
+        return BotaCommandGrantReplyMessage(
+          requestId: request.requestId,
+          grantBlob: grant,
+        );
+      },
+      responseId: (r) => r.requestId,
+      map: (r) => r,
+    );
+  }
+
+  @override
+  Future<BotaRecordingControlResult> requestRecordingControl(
+    BotaConnectedDevice device,
+    String action,
+    String? recordingUuid,
+    BotaCommandGrant grant,
+  ) => _authorized(
+    device,
+    action,
+    recordingUuid,
+    grant,
+    (op) async => OperationsMapper.recordingControlResult(
+      await _hostApi.requestRecordingControl(
+        op,
+        BridgeMapper.deviceReference(device),
+        action,
+        recordingUuid,
+      ),
+    ),
+  );
+
+  @override
+  Future<BotaDeprovisionResult> deprovisionAuthorized(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  }) => _authorized(
+    device,
+    'deprovision',
+    null,
+    grant,
+    (op) async => BridgeMapper.deprovisionResult(
+      await _hostApi.deprovisionAuthorized(
+        op,
+        BridgeMapper.deviceReference(device),
+      ),
+    ),
+  );
+
+  @override
+  Future<BotaDeviceDiagnosticsBatch> readDiagnosticEvents(
+    BotaConnectedDevice device,
+  ) => _runOperation(
+    BotaOperation.readDeviceLogs,
+    (op) async => OperationsMapper.deviceDiagnosticsBatch(
+      await _hostApi.readDiagnosticEvents(
+        op,
+        BridgeMapper.deviceReference(device),
+      ),
+    ),
+  );
+
+  @override
+  Future<void> acknowledgeDiagnosticEvents(
+    BotaConnectedDevice device, {
+    required List<String> acceptedEventIds,
+  }) => _runVoid(
+    BotaOperation.readDeviceLogs,
+    (op) => _hostApi.acknowledgeDiagnosticEvents(
+      op,
+      BridgeMapper.deviceReference(device),
+      acceptedEventIds,
+    ),
+  );
+
+  @override
+  Future<List<BotaEncryptedUploadV2Recording>> listEncryptedUploadV2Recordings(
+    BotaConnectedDevice device,
+  ) => _runOperation(
+    BotaOperation.transferRecording,
+    (op) async => List.unmodifiable(
+      (await _hostApi.listEncryptedUploadV2Recordings(
+        op,
+        BridgeMapper.deviceReference(device),
+      )).map(OperationsMapper.encryptedUploadV2Recording),
+    ),
+  );
+
+  @override
+  void onHandoverState(String operationId, bool active) {
+    if (_pendingOperations.containsKey(operationId)) {
+      final notify = active
+          ? _handovers.remove(operationId)
+          : _handovers[operationId];
+      notify?.call(
+        active ? BotaHandoverState.active : BotaHandoverState.pending,
+      );
+    }
+  }
+
+  @override
+  Future<BotaDeliveryStatus> startLocalWifiHandover(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording,
+    BotaLocalWifiDelivery delivery, {
+    void Function(BotaHandoverState)? onState,
+  }) async {
+    if (recording.markersRequired) {
+      throw ArgumentError(
+        'Use local Wi-Fi with BLE retained for marked recordings.',
+      );
+    }
+    if (device.serialNumber != delivery.serialNumber) {
+      throw ArgumentError('The recovery key belongs to a different device.');
+    }
+    return _runOperation(BotaOperation.transferRecording, (id) async {
+      final setup = _wifiSetup;
+      if (setup != null) await setup.close();
+      if (!_pendingOperations.containsKey(id)) {
+        throw _clientDestroyed(BotaOperation.transferRecording);
+      }
+      if (onState != null) _handovers[id] = onState;
+      try {
+        return OperationsMapper.deliveryStatus(
+          await _hostApi.startLocalWifiHandover(
+            id,
+            BridgeMapper.deviceReference(device),
+            OperationsMapper.selection(recording),
+            OperationsMapper.deliveryKey(delivery),
+          ),
+        );
+      } finally {
+        _handovers.remove(id);
+      }
+    });
+  }
+
+  @override
+  Future<BotaDeliveryStatus> resumeLocalWifiDelivery(
+    BotaLocalWifiDelivery delivery, {
+    bool wake = false,
+  }) => _runOperation(
+    BotaOperation.transferRecording,
+    (id) async => OperationsMapper.deliveryStatus(
+      await _hostApi.resumeLocalWifiDelivery(
+        id,
+        OperationsMapper.deliveryKey(delivery),
+        wake,
+      ),
+    ),
+  );
+
+  @override
+  Future<BotaDeliveryStatus> confirmLocalWifiDelivery(
+    BotaConnectedDevice device,
+    BotaLocalWifiDelivery delivery,
+  ) async {
+    if (device.serialNumber != delivery.serialNumber) {
+      throw ArgumentError('The recovery key belongs to a different device.');
+    }
+    return _runOperation(
+      BotaOperation.transferRecording,
+      (id) async => OperationsMapper.deliveryStatus(
+        await _hostApi.confirmLocalWifiDelivery(
+          id,
+          BridgeMapper.deviceReference(device),
+          OperationsMapper.deliveryKey(delivery),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<void> syncEncryptedRecordingV2(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording, {
+    required String deviceId,
+    required int bindingGeneration,
+    required String operationId,
+    BotaUploadTransport transport = BotaUploadTransport.ble,
+  }) => _runVoid(
+    BotaOperation.transferRecording,
+    (op) => _hostApi.syncEncryptedRecordingV2(
+      op,
+      BridgeMapper.deviceReference(device),
+      OperationsMapper.selection(recording),
+      deviceId,
+      bindingGeneration,
+      operationId,
+      transport.name,
+    ),
+  );
+
+  @override
+  Future<bool> isProvisioned(BotaConnectedDevice device) => _runOperation<bool>(
+    BotaOperation.readStatus,
+    (id) => _hostApi.isProvisioned(id, BridgeMapper.deviceReference(device)),
+  );
+
+  @override
+  Future<String?> readAuthNonce(BotaConnectedDevice device) =>
+      _runOperation<String?>(
+        BotaOperation.readStatus,
+        (id) =>
+            _hostApi.readAuthNonce(id, BridgeMapper.deviceReference(device)),
+      );
+
+  @override
+  Future<BotaCountryConfigurationResult> applyCountryConfiguration(
+    BotaConnectedDevice device,
+    BotaCountryConfigurationDelivery delivery,
+  ) => _runOperation<BotaCountryConfigurationResult>(BotaOperation.provision, (
+    id,
+  ) async {
+    final result = await _hostApi.applyCountryConfiguration(
+      id,
+      BridgeMapper.deviceReference(device),
+      BotaCountryConfigurationDeliveryMessage(
+        protocolVersion: delivery.protocolVersion,
+        bindingGeneration: delivery.bindingGeneration,
+        countryAlpha2: delivery.countryAlpha2,
+        countryRevision: delivery.countryRevision,
+        expectedFirmwareVersion: delivery.expectedFirmwareVersion,
+        document: BotaCountryConfigurationDocumentMessage(
+          format: delivery.document.format,
+          encoding: delivery.document.encoding,
+          data: delivery.document.data,
+        ),
+      ),
+    );
+    return BotaCountryConfigurationResult(
+      result: result.result,
+      bindingGeneration: result.bindingGeneration,
+      countryAlpha2: result.countryAlpha2,
+      countryRevision: result.countryRevision,
+    );
+  });
+
+  @override
+  Future<int> readWifiProvisioningVersion(BotaConnectedDevice device) =>
+      _runOperation<int>(
+        BotaOperation.readStatus,
+        (id) => _hostApi.readWifiProvisioningVersion(
+          id,
+          BridgeMapper.deviceReference(device),
+        ),
+      );
+
+  @override
+  Future<BotaWifiConfigResult> configureSecureWifi(
+    BotaConnectedDevice device,
+    BotaWifiCredentials credentials, {
+    required BotaWifiConfigGrant grant,
+    required bool useSaved,
+  }) => _runOperation<BotaWifiConfigResult>(
+    BotaOperation.provision,
+    (id) async => BridgeMapper.wifiConfigResult(
+      await _hostApi.configureSecureWifi(
+        id,
+        BridgeMapper.deviceReference(device),
+        BridgeMapper.wifiCredentials(credentials),
+        BotaWifiConfigGrantMessage(
+          format: grant.format,
+          grantBlob: grant.grantBlob,
+          keyBase64: grant.keyBase64,
+          requestId: grant.requestId,
+          authNonce: grant.authNonce,
+          action: grant.action,
+          serialNumber: grant.serialNumber,
+          bindingGeneration: grant.bindingGeneration,
+          expiresAt: grant.expiresAt,
+        ),
+        useSaved,
+      ),
+    ),
+  );
 
   @override
   Future<BotaWifiConfigResult> configureWifi(
@@ -708,8 +1238,9 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   Stream<T> _stream<T>(
     BotaOperation operation,
     BotaSubscriptionRequestMessage request,
-    T Function(BotaEventPayloadMessage payload) map,
-  ) {
+    T Function(BotaEventPayloadMessage payload) map, {
+    _FirmwareGrant? firmware,
+  }) {
     final String subscriptionId = RequestId.next();
     late final StreamController<T> controller;
     late final _ActiveStream active;
@@ -743,6 +1274,7 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
     );
     active = _ActiveStream(
       operation: operation,
+      firmware: firmware,
       add: (BotaEventPayloadMessage payload) => controller.add(map(payload)),
       addError: controller.addError,
       close: controller.close,
@@ -958,6 +1490,168 @@ final class PigeonBotaPlatform implements BotaPlatform, BotaFlutterApi {
   }
 }
 
+/// Native owns synchronization and grants. Dart owns callback routing only.
+final class _WifiSetup implements BotaWifiSetupSession {
+  _WifiSetup(this.platform, this.id, this.deviceId, this.post);
+  final PigeonBotaPlatform platform;
+  final String id;
+  final String deviceId;
+  final BotaWifiPost post;
+  BotaHostApi get _host => platform._hostApi;
+  String? _operation;
+  String? _callback;
+  Set<String> _routes = const {};
+  Future<void>? _closing;
+
+  void _check() {
+    if (!identical(platform._wifiSetup, this)) {
+      throw const BotaSdkException(
+        code: BotaErrorCode.notConnected,
+        operation: BotaOperation.provision,
+        retryable: false,
+        detail: 'The Wi-Fi setup session has ended.',
+      );
+    }
+  }
+
+  Future<T> _run<T>(
+    Future<T> Function(String op) invoke, {
+    bool sync = false,
+    bool grant = false,
+  }) => platform._runOperation<T>(BotaOperation.provision, (op) async {
+    _check();
+    if (_operation != null) {
+      throw const BotaSdkException(
+        code: BotaErrorCode.operationInProgress,
+        operation: BotaOperation.provision,
+        retryable: true,
+        detail: 'Wait for the active Wi-Fi request.',
+      );
+    }
+    _operation = op;
+    _routes = {
+      if (sync) '/api/devices/$deviceId/country-sync',
+      if (grant) '/api/devices/$deviceId/wifi-config/grant',
+    };
+    try {
+      final value = await invoke(op);
+      _check();
+      return value;
+    } finally {
+      _operation = null;
+      _routes = const {};
+      _rejectPost();
+    }
+  });
+
+  @override
+  Future<BotaSavedWifiCapabilities> savedCapabilities() => _run(
+    (op) async => OperationsMapper.savedWifiCapabilities(
+      await _host.wifiSetupSavedCapabilities(op, id),
+    ),
+  );
+
+  @override
+  Future<BotaSavedWifiList> listSaved() => _run(
+    (op) async =>
+        OperationsMapper.savedWifiList(await _host.wifiSetupListSaved(op, id)),
+    grant: true,
+  );
+
+  @override
+  Future<BotaWifiConfigResult> forget({
+    required String snapshotId,
+    required int reference,
+    required String ssid,
+  }) => _run(
+    (op) async => BridgeMapper.wifiConfigResult(
+      await _host.wifiSetupForget(op, id, snapshotId, reference, ssid),
+    ),
+    grant: true,
+  );
+
+  @override
+  Future<void> onBound(Map<String, dynamic> confirmation) => _run(
+    (op) => _host.wifiSetupOnBound(op, id, jsonEncode(confirmation)),
+    sync: true,
+  );
+  @override
+  Future<void> onReconnect() =>
+      _run((op) => _host.wifiSetupOnReconnect(op, id), sync: true);
+  @override
+  Future<void> handleHeartbeat(Map<String, dynamic> response) => _run(
+    (op) => _host.wifiSetupHandleHeartbeat(op, id, jsonEncode(response)),
+    sync: true,
+  );
+  @override
+  Future<BotaWifiScanResult> scan() => _run(
+    (op) async =>
+        BridgeMapper.wifiScanResult(await _host.wifiSetupScan(op, id)),
+    sync: true,
+  );
+  @override
+  Future<BotaWifiConfigResult> connect({
+    required String ssid,
+    required String password,
+  }) => _run(
+    (op) async => BridgeMapper.wifiConfigResult(
+      await _host.wifiSetupConnect(
+        op,
+        id,
+        BotaWifiCredentialsMessage(ssid: ssid, password: password),
+      ),
+    ),
+    sync: true,
+    grant: true,
+  );
+  @override
+  Future<BotaWifiConfigResult> connectSaved({required String ssid}) => _run(
+    (op) async => BridgeMapper.wifiConfigResult(
+      await _host.wifiSetupConnectSaved(op, id, ssid),
+    ),
+    sync: true,
+    grant: true,
+  );
+  @override
+  Future<BotaWifiConfigResult> disconnect() => _run(
+    (op) async =>
+        BridgeMapper.wifiConfigResult(await _host.wifiSetupDisconnect(op, id)),
+    grant: true,
+  );
+  @override
+  Future<BotaWifiStatus> status() => _run(
+    (op) async => BridgeMapper.wifiStatus(await _host.wifiSetupStatus(op, id)),
+  );
+
+  void _rejectPost() {
+    final callback = _callback;
+    _callback = null;
+    if (callback != null) {
+      platform._pendingCallbacks
+          .remove(callback)
+          ?.reject(_callbackUnavailable());
+    }
+  }
+
+  void _retire() {
+    if (identical(platform._wifiSetup, this)) platform._wifiSetup = null;
+    _rejectPost();
+  }
+
+  @override
+  Future<void> close() {
+    if (!identical(platform._wifiSetup, this)) {
+      return _closing ?? Future.value();
+    }
+    _closing = platform._runVoid(
+      BotaOperation.provision,
+      (op) => _host.closeWifiSetup(op, id),
+    );
+    _retire();
+    return _closing!;
+  }
+}
+
 final class _PendingOperation {
   const _PendingOperation({
     required this.operation,
@@ -970,14 +1664,22 @@ final class _PendingOperation {
   final void Function(Object error, [StackTrace? stackTrace]) fail;
 }
 
+typedef _FirmwareGrant = ({
+  String serial,
+  String sha256,
+  Future<String> Function() issue,
+});
+
 final class _ActiveStream {
-  const _ActiveStream({
+  _ActiveStream({
     required this.operation,
+    this.firmware,
     required this.add,
     required this.addError,
     required this.close,
   });
 
+  _FirmwareGrant? firmware;
   final BotaOperation operation;
   final void Function(BotaEventPayloadMessage payload) add;
   final void Function(Object error, [StackTrace? stackTrace]) addError;
@@ -985,6 +1687,8 @@ final class _ActiveStream {
 }
 
 enum _CallbackKind {
+  commandGrant,
+  wifiPost,
   provisioningMaterial,
   factoryResetGrant,
   factoryResetResult,
