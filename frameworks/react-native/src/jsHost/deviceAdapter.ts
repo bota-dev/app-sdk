@@ -104,7 +104,7 @@ interface QueuedControl {
 
 const controls = [
   'signFactoryChallenge', 'writeDeviceCertificateWithReceipt',
-  'applyCountryConfiguration', 'deliverCloudCommandEnvelope',
+  'applyCountryConfiguration', 'deliverCloudCommandEnvelope', 'readFactoryResetEvidence',
   'readRegulatoryCapabilities', 'readRegulatoryStatus', 'readRegulatoryChallenge', 'applyRegulatoryConfiguration',
   'readStatus', 'isProvisioned', 'readPublicKey', 'readAuthNonce', 'setApiEndpoint',
   'deliverCertificate', 'deliverBackendPublicKey', 'writeGrant', 'syncTime',

@@ -2416,6 +2416,30 @@ async function cloudRelayFixture(t, mtu = 67) {
     readLowLevelNonce, nonceReads };
 }
 
+test('signed reset reads opaque device evidence and sends the sealed offer on the same connection', async t => {
+  const { f, manager, device, delivery, frames, vector } = await cloudRelayFixture(t);
+  const mailbox = f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2;
+  const packet = Buffer.alloc(56);
+  packet.write('BRS1');
+  f.values.set(mailbox, packet);
+  const evidence = await manager.readFactoryResetEvidence(device);
+  assert.equal(evidence, packet.toString('hex'));
+  assert.equal(frames.length, 0);
+  await manager.relayCloudCommand(device, async nonce => {
+    assert.equal(nonce, vector.nonceHex);
+    return delivery;
+  });
+  assert.equal(frames.at(-1)[0], 0x62);
+  assert.equal(frames.at(-1)[2], 9);
+  f.values.set(mailbox, packet.subarray(0, 55));
+  assert.equal(await manager.readFactoryResetEvidence(device), null);
+  await assert.rejects(manager.readFactoryResetEvidence({ ...device }));
+  f.values.set(mailbox, packet);
+  const caps = f.values.get(f.metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_V2);
+  caps.writeUInt16LE(1024, 8);
+  assert.equal(await manager.readFactoryResetEvidence(device), null);
+});
+
 test('runtime keeps a competing low-level nonce read outside grant issuance and signed RESULT', { timeout: 5000 }, async t => {
   const { f, manager, device, delivery, state, frames, vector, readLowLevelNonce, nonceReads } = await cloudRelayFixture(t);
   const grant = f.gate();

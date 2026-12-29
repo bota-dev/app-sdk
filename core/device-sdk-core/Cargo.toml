@@ -17,7 +17,7 @@ publish = true
 local-mode = ["dep:p256", "dep:webpki", "dep:rustls-pki-types", "dep:x509-cert"]
 
 [dependencies]
-base64 = "0.22.1"
+base64 = "0.23.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 sha2 = "0.11.0"

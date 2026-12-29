@@ -16,7 +16,7 @@ listing a component does not assert that every optional component is used.
 | Component | Version | Upstream license expression | Full license texts |
 | --- | --- | --- | --- |
 | [aead](https://github.com/RustCrypto/traits) | 0.6.1 | MIT OR Apache-2.0 | [LICENSE-APACHE](THIRD_PARTY_NOTICES/aead-0.6.1-LICENSE-APACHE), [LICENSE-MIT](THIRD_PARTY_NOTICES/aead-0.6.1-LICENSE-MIT) |
-| [base64](https://github.com/marshallpierce/rust-base64) | 0.22.1 | MIT OR Apache-2.0 | [LICENSE-APACHE](THIRD_PARTY_NOTICES/base64-0.22.1-LICENSE-APACHE), [LICENSE-MIT](THIRD_PARTY_NOTICES/base64-0.22.1-LICENSE-MIT) |
+| [base64](https://github.com/marshallpierce/rust-base64) | 0.23.1 | MIT OR Apache-2.0 | [LICENSE-APACHE](THIRD_PARTY_NOTICES/base64-0.23.1-LICENSE-APACHE), [LICENSE-MIT](THIRD_PARTY_NOTICES/base64-0.23.1-LICENSE-MIT) |
 | [base64-js](https://github.com/beatgammit/base64-js.git) | 1.5.1 | MIT | [LICENSE](THIRD_PARTY_NOTICES/base64-js-1.5.1-LICENSE) |
 | [binaryen](https://github.com/AssemblyScript/binaryen.js.git) | 132.0.0 | Apache-2.0 | [LICENSE](THIRD_PARTY_NOTICES/binaryen-132.0.0-LICENSE) |
 | [block-buffer](https://github.com/RustCrypto/utils) | 0.12.1 | MIT OR Apache-2.0 | [LICENSE-APACHE](THIRD_PARTY_NOTICES/block-buffer-0.12.1-LICENSE-APACHE), [LICENSE-MIT](THIRD_PARTY_NOTICES/block-buffer-0.12.1-LICENSE-MIT) |
