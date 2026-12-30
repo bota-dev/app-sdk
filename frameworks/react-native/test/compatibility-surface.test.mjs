@@ -41,6 +41,8 @@ test('preserves all 80 frozen exports plus exact maintenance and completion-reco
     ['getAutoReconnectState', '(serialNumber: string) => AutoReconnectState'],
     ['retryAutoReconnect', '(serialNumber: string) => void'],
     ['onAutoReconnectStateChanged', '(listener: (serialNumber: string, state: AutoReconnectState) => void) => { remove: () => void; }'],
+    ['readResetHttpsState', '(device: ConnectedDevice) => Promise<number | null>'],
+    ['relayResetHttps', '(device: ConnectedDevice, claim: import("../jsHost/resetHttps").ResetClaim | null) => Promise<void>'],
     ['readWiFiProvisioningVersion', '(deviceId: string) => Promise<2 | 3>'],
     ['configureSecureWiFi', '(deviceId: string, credentials: WiFiCredentials, grant: WiFiConfigGrant) => Promise<WiFiConfigResult>'],
     ['readSavedWiFiCapabilities', '(deviceId: string) => Promise<SavedWiFiCapabilities>'],

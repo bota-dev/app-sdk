@@ -135,7 +135,18 @@ services:
     characteristics:
       - { name: CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, uuid: B07A000D-0001-1000-8000-00805F9B34FB, introduced: encrypted-upload-v2-generic-target-v1 }
 
+  - name: SERVICE_BOTA_RESET_HTTPS
+    uuid: B07A000E-0000-1000-8000-00805F9B34FB
+    characteristics:
+      - { name: CHAR_RESET_HTTPS, uuid: B07A000E-0001-1000-8000-00805F9B34FB, introduced: reset-https-v1 }
+
 constantGroups:
+  reset_https:
+    RESET_HTTPS_VERSION: 1
+    RESET_HTTPS_OPEN: 1
+    RESET_HTTPS_READY: 2
+    RESET_HTTPS_DATA: 3
+    RESET_HTTPS_CLOSE: 4
   local_wifi:
     LOCAL_WIFI_HANDOVER_VERSION: 1
     LOCAL_WIFI_HANDOVER_TAKEOVER: 1

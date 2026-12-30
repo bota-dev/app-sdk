@@ -810,6 +810,28 @@ for release and verification boundaries.
 ## Authenticated Factory Reset
 
 Remove-only deprovision (`05`) is not destructive-reset authorization.
+
+### Enrolled devices
+
+[PROTO-001 section 6](https://app.notion.com/p/3f3fb1290ea0816d93c8d3b1193bdffb) specifies
+`reset-https-v1`. The React Native JS host uses service `B07A000E-0000` and
+characteristic `B07A000E-0001` with the common Bluetooth base suffix. Verify
+the secure connection, full serial and four-byte capability on every attempt.
+Read state 00 for a user-confirmed claim, or 03 for device-only ACK recovery.
+States 01, 02 and 04 cannot open either stream. A missing service leaves
+delivery to the device's own network. Never retry a signed-lifecycle 409 with
+a different grant or treat a link event as proof of erasure.
+
+The device initiates TLS after READY. The phone carries opaque bytes via a
+restricted TCP port and acknowledged GATT writes and indications. Rust owns
+OPEN, READY, DATA and CLOSE encoding, limits, direction offsets and session
+IDs. Drop partial streams on cancellation, malformed frames, link change or
+30 seconds without progress. Reconnect with a fresh stream and re-read state.
+Only the device may submit the authenticated completion for the original
+command. Never forward credentials or a completion token as an app request.
+
+### Unenrolled devices and legacy receipt recovery
+
 Use the current nonce, exact backend reset command and binding generation to
 obtain the dedicated 179-byte reset envelope. It contains a generation u32BE
 prefix, HPKE P-256 encapsulation[65], and authenticated ciphertext[110]. The
