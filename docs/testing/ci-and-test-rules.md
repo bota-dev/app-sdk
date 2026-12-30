@@ -97,6 +97,12 @@ generated artifact. Job selection and build time are in
   Apple checksums after main is merged.
 - A synchronized version bump regenerates the canonical JavaScript, the Apple
   metadata, and the complete Flutter inventory.
+- `THIRD_PARTY_NOTICES.md` and its license texts in the React Native package
+  must match the locked crates, JavaScript dependencies, Binaryen and Terser.
+  A lock update that changes one of them renames the texts, compares them with
+  the new upstream files and updates the index in the same change. The runtime
+  fixture keeps an exact copy.
+  `tools/react-native/third-party-notices.test.mjs` fails when they differ.
 
 ## Tooling locks
 
