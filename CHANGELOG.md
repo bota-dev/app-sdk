@@ -32,6 +32,9 @@
   the API accepts. Before, the API rejected the ID, and a device could show
   Offline while the app relayed its heartbeats.
 
+- The license notices in the React Native package name the exact versions of
+  the Rust crates and build tools that it ships.
+
 ## 2.0.0-beta.28 (candidate)
 
 - React Native apps can start one foreground Bluetooth connection from a

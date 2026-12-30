@@ -153,6 +153,8 @@ export type BotaDeprovisionResult = {
 export type BotaDeviceSDKControlClient = {
   signFactoryChallenge(device: ConnectedDevice, request: FactoryProofRequest): Promise<string>;
   writeDeviceCertificateWithReceipt(device: ConnectedDevice, certPem: string, privkeyPem: string): Promise<void>;
+  readResetHttpsState(device: ConnectedDevice): Promise<number | null>;
+  relayResetHttps(device: ConnectedDevice, claim: import('./jsHost/resetHttps').ResetClaim | null): Promise<void>;
   deliverCloudCommandEnvelope(device: ConnectedDevice, delivery: CloudCommandEnvelope): Promise<void>;
   applyCountryConfiguration(device: ConnectedDevice, delivery: CountryConfigurationDelivery): Promise<CountryConfigurationResult>;
   readRegulatoryCapabilities(device: ConnectedDevice): Promise<RegulatoryCapabilities>;
@@ -1127,6 +1129,12 @@ export const createBotaDeviceSDK = (
 
     async readRegulatoryCapabilities(_device) {
       throw new BotaRuntimeCompatibilityError('native_operation_unavailable', 'readRegulatoryCapabilities');
+    },
+    async readResetHttpsState(device) {
+      return requireNativeModule('readResetHttpsState').readResetHttpsState(toNativeConnectedDevice(device));
+    },
+    async relayResetHttps(device, claim) {
+      await requireNativeModule('relayResetHttps').relayResetHttps(toNativeConnectedDevice(device), claim);
     },
     async deliverCloudCommandEnvelope(device, delivery) {
       await requireNativeModule('deliverCloudCommandEnvelope').deliverCloudCommandEnvelope(toNativeConnectedDevice(device), delivery);
