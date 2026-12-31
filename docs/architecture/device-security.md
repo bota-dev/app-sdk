@@ -28,9 +28,20 @@ still decides identity. See [BLE naming](../parity/ble-advertising-name.md).
 
 ## Link security
 
-The generated RN runtime requires security admission for first-party apps. This
-does not extend to unmodified Flutter or native facades, and it does not claim
-physical acceptance. See [BLE link security](../parity/ble-link-security.md).
+The secure React Native runtime and the native Swift and Kotlin facades verify
+the current connection after public serial verification, before publishing a
+device or reading firmware. Repeat the protected read after reconnect and OTA
+recovery. Flutter delegates to those native facades. See [BLE link
+security](../parity/ble-link-security.md) for firmware prerequisites and
+hardware acceptance.
+
+OTA recovery verifies each replacement connection once, before reading the
+firmware version. Repeated version polls on that connection reuse that proof.
+An explicit security failure at this boundary uses the existing BLE failure
+event with host platform code `-5306`. Rust terminates the update with
+`ProtocolRejected` to avoid repeated pairing prompts. Genuine transport loss
+keeps the normal reboot recovery path. This code stays inside the host ABI
+and never appears in a device RESULT.
 
 ## Provisioning
 

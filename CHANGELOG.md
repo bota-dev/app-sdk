@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Swift and Kotlin now verify the protected BLE link on each connection,
+  reconnect and firmware update recovery. Flutter uses the same native checks.
+  Devices must support [LINK_SECURITY](FIRMWARE_PROTOCOL.md#ble-link-security).
+  Signed writes, including project country delivery, ignore premature replies
+  and require a matching device success from COMMIT submission onward.
+
 - Swift and Kotlin apps can pass a function to `requestStartRecording` and
   `requestStopRecording` instead of a ready grant. The SDK reads the nonce,
   asks the function for the grant and sends the command while it keeps the

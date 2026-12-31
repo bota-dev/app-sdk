@@ -219,7 +219,7 @@ func transferRuntime(
         directWrite: { _, service, characteristic, data in
             await recorder.write(service: service, characteristic: characteristic, data: data)
         },
-        directSubscribe: { _, _, characteristic in
+        directSubscribe: { _, _, characteristic, _ in
             await recorder.subscribe(characteristic)
             return AsyncThrowingStream { continuation in
                 continuation.yield(notificationData)

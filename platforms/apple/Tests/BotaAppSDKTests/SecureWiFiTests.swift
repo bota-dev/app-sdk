@@ -39,6 +39,12 @@ private actor WiFiProbe {
     var failCleanup = false
     var replaceAfterGrant = false
     var countryStatus: UInt8 = 0
+    var securityReads = 0
+    var readsAtSubscription: [Int] = []
+    var replaceOnCommit = false
+    func replaceWhenCommitting() { replaceOnCommit = true }
+    var earlyCountryStatus: UInt8?
+    func sendBeforeCommit(_ status: UInt8) { earlyCountryStatus = status }
 
     func prepare(version: Int = 2, replies: [Data] = [], failCleanup: Bool = false,
                  replace: Bool = false, secure: Bool = true, countryStatus: UInt8 = 0) {
@@ -52,7 +58,9 @@ private actor WiFiProbe {
 
     func read(_ characteristic: String) -> Data {
         switch characteristic {
-        case ProtocolIdentifiers.CHAR_LINK_SECURITY: return security
+        case ProtocolIdentifiers.CHAR_LINK_SECURITY:
+            securityReads += 1
+            return security
         case GATT.firmwareRevision: return Data("1.0.17".utf8)
         case GATT.pairingState: return Data([paired ? 2 : 0])
         case GATT.authNonce: nonceReads += 1; return Data(repeating: nonceByte, count: 16)
@@ -61,17 +69,23 @@ private actor WiFiProbe {
         }
     }
 
-    var subscription: AsyncThrowingStream<Data, Error>.Continuation?
-    func subscribe() -> AsyncThrowingStream<Data, Error> {
+    var subscription: BluetoothNotificationSubscription?
+    func subscribe(afterWrite: Data?) -> AsyncThrowingStream<Data, Error> {
         let pair = AsyncThrowingStream<Data, Error>.makeStream()
-        subscription = pair.continuation
+        readsAtSubscription.append(securityReads)
+        subscription = BluetoothNotificationSubscription(pair.continuation, afterWrite: afterWrite)
         return pair.stream
     }
 
     func write(_ characteristic: String, _ data: Data) {
+        subscription?.willSubmit(data)
         writes.append((characteristic, data))
         if characteristic == GATT.wifiGrant && replaceAfterGrant { transport = "replaced" }
+        if characteristic == GATT.transferSignedBlobV2, data.first == 0x60, let earlyCountryStatus {
+            subscription?.yield(Data([0x64, 2, 8, 0]) + data[4..<8] + Data([earlyCountryStatus, 0]))
+        }
         if characteristic == GATT.transferSignedBlobV2, data.first == 0x62 {
+            if replaceOnCommit { replaceConnection() }
             subscription?.yield(Data([0x64, 2, 1, 0]) + data.suffix(4) + Data([0, 0]))
             subscription?.yield(Data([0x64, 2, 8, 0]) + data.suffix(4) + Data([countryStatus, 0]))
         }
@@ -100,7 +114,7 @@ private actor WiFiProbe {
             readStatus: { _ in await self.status() },
             directRead: { _, _, characteristic in await self.read(characteristic) },
             directWrite: { _, _, characteristic, data in await self.write(characteristic, data) },
-            directSubscribe: { _, _, _ in await self.subscribe() },
+            directSubscribe: { _, _, _, commit in await self.subscribe(afterWrite: commit) },
             directUnsubscribe: { _, _, characteristic in try await self.unsubscribe(characteristic) },
             parseWiFiStatusInfo: { _ in WiFiStatusInfo(status: .connected) },
             parseWiFiScanResult: { _ in .done(DeviceWiFiScanResult(networks: [], currentSSID: nil)) },
@@ -138,6 +152,40 @@ private func grant(_ version: Int, expired: Bool = false) throws -> (WiFiConfigG
         authNonce: String(repeating: "09", count: 16), action: "set", serialNumber: "TEST000001",
         bindingGeneration: 2, expiresAt: expired ? "2000-01-01T00:00:00Z" : "2099-01-01T00:00:00.000Z")
     return try (value, bytes("credentialHex"), bytes("successHex"))
+}
+
+@Test func countryUsesOnlyResultsReceivedFromCommitSubmissionOnward() async throws {
+    let probe = WiFiProbe()
+    let (wifi, device) = await probe.attach()
+    await probe.sendBeforeCommit(0)
+    await probe.prepare(countryStatus: 19)
+    do {
+        _ = try await wifi.applyCountryConfiguration(device, delivery: country())
+        Issue.record("A premature success must not authorize a rejected country")
+    } catch let error as BotaSDKError {
+        #expect(error.protocolStatus == 19)
+    }
+    await probe.sendBeforeCommit(19)
+    await probe.prepare(countryStatus: 0)
+    let applied = try await wifi.applyCountryConfiguration(device, delivery: country())
+    #expect(applied.result == 0)
+    #expect(await probe.readsAtSubscription == [1, 2])
+    #expect(await probe.closed == [GATT.transferSignedBlobV2, GATT.transferSignedBlobV2])
+}
+
+@Test func successOnReplacedConnectionCannotConfirmCountry() async throws {
+    let probe = WiFiProbe()
+    let (wifi, device) = await probe.attach()
+    await probe.replaceWhenCommitting()
+    do {
+        _ = try await wifi.applyCountryConfiguration(device, delivery: country())
+        Issue.record("The receipt belongs to the retired connection")
+    } catch let error as BotaSDKError {
+        #expect(error.code == .notConnected)
+    }
+    #expect(await probe.readsAtSubscription == [1])
+    #expect(await probe.writes.last?.1.first == 0x62)
+    #expect(await probe.closed.isEmpty)
 }
 
 @Test func countryRequiresMatchingFirmwareAndSignedBlobResult() async throws {
@@ -186,6 +234,7 @@ private func grant(_ version: Int, expired: Bool = false) throws -> (WiFiConfigG
     await probe.prepare(secure: false)
     await #expect(throws: BotaSDKError.self) { try await wifi.applyCountryConfiguration(device, delivery: country()) }
     await #expect(throws: BotaSDKError.self) { try await wifi.readProvisioningVersion(device) }
+    #expect(await probe.readsAtSubscription.isEmpty)
     #expect(await probe.writes.isEmpty)
 }
 
@@ -658,7 +707,7 @@ private actor TransitionProbe {
                 await self.write(id, data)
                 if id == ProtocolIdentifiers.CHAR_LOCAL_WIFI_CONTROL { throw LocalWiFiTransportError.closed }
             },
-            directSubscribe: { _, _, _ in await self.subscribe() },
+            directSubscribe: { _, _, _, _ in await self.subscribe() },
             directUnsubscribe: { _, _, _ in await self.close() })
     }
 }

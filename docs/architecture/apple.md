@@ -124,6 +124,11 @@ Wi-Fi setup](../secure-wifi.md).
 - Apple reports the usable without-response write payload plus the three-byte
   ATT header as MTU, not the possibly larger long-write limit. Android reports
   the negotiated MTU.
+- After public serial verification, validate the protected `LINK_SECURITY`
+  value for that CoreBluetooth connection, including during OTA recovery.
+  For signed writes, subscribe before BEGIN and discard early values on the
+  CoreBluetooth queue until the exact COMMIT is submitted. A RESULT may arrive
+  while the write acknowledgement is outstanding.
 - Finish every serial-verified connection with a fresh firmware revision read
   (`180A/2A26`). Do not reuse a scan-time firmware string after reconnect or
   OTA. The read stays inside connection ownership, and a failure tears down the

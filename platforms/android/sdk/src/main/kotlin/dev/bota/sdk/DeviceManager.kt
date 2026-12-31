@@ -2,7 +2,10 @@ package dev.bota.sdk
 
 import dev.bota.sdk.internal.DeviceRuntime
 import dev.bota.sdk.internal.bluetooth.BotaBluetoothUUIDs
+import dev.bota.sdk.internal.bluetooth.BluetoothCharacteristicNotFoundException
+import dev.bota.sdk.internal.bluetooth.BluetoothTransportException
 import dev.bota.sdk.internal.bluetooth.ConfirmedBluetoothDisconnect
+import dev.bota.sdk.internal.bluetooth.verifyBleLink
 import dev.bota.sdk.internal.core.CoreCapabilities
 import dev.bota.sdk.internal.core.CoreCommand
 import dev.bota.sdk.internal.core.CoreNotification
@@ -24,6 +27,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -344,8 +349,15 @@ public class DeviceManager internal constructor() {
         synchronized(lock) { presence.disconnected(presence.sessionId) }
         var established: ConnectedDevice? = null
         var transportIdentity: String? = null
+        fun ownsLink(id: String): Boolean =
+            transportIdentity != null && lease.runtime.connectionIdentity(id) == transportIdentity
+        suspend fun disconnectOwnedLink() {
+            val identity = transportIdentity ?: return
+            val device = established ?: return
+            if (ownsLink(device.id)) runCatching { lease.runtime.disconnectGeneration(device.id, identity) }
+        }
         try {
-            source?.let { disconnectDifferentDevice(it.id) }
+            invalidatePreviousConnection(lease, operation)
             lease.runtime.engine.run(command, lease.runtime.capabilities).collect { notification ->
                 when (notification.kind) {
                     CoreNotificationKind.ConnectionEstablished -> {
@@ -354,7 +366,7 @@ public class DeviceManager internal constructor() {
                             throw identityMismatch(expectedSerial, operation)
                         }
                         established = candidate
-                        transportIdentity = lease.runtime.connectionIdentity(candidate.id)
+                        transportIdentity = lease.runtime.serialConnectionIdentity(candidate.id, command.cancellationId)
                     }
                     CoreNotificationKind.Failed -> throw notification.workflowError()
                     CoreNotificationKind.Cancelled -> throw cancelled(operation)
@@ -362,25 +374,25 @@ public class DeviceManager internal constructor() {
                 }
             }
             established?.let { device ->
-                val firmware = lease.runtime.directRead(
-                    device.id,
-                    BotaBluetoothUUIDs.DeviceInformationService,
-                    BotaBluetoothUUIDs.FirmwareRevision,
-                ).toString(Charsets.UTF_8).replace("\u0000", "")
-                established = device.copy(
-                    firmwareVersion = firmware,
-                    mtu = lease.runtime.connectionMtu(device.id),
-                )
+                val identity = transportIdentity ?: throw cancelled(operation)
+                established = coroutineScope {
+                    synchronized(lock) {
+                        if (activeOperation !== active) throw cancelled(operation)
+                        active.task = coroutineContext.job
+                    }
+                    val firmware = verifyAndReadFirmware(lease.runtime, device.id, identity, operation)
+                    device.copy(firmwareVersion = firmware, mtu = lease.runtime.connectionMtu(device.id))
+                }
             }
         } catch (error: CancellationException) {
             withContext(NonCancellable) {
-                established?.let { runCatching { lease.runtime.disconnect(it.id) } }
+                disconnectOwnedLink()
                 cancelIfActive(command.cancellationId)
             }
             throw error
         } catch (error: Throwable) {
             withContext(NonCancellable) {
-                established?.let { runCatching { lease.runtime.disconnect(it.id) } }
+                disconnectOwnedLink()
             }
             finishOperation(command.cancellationId)
             throw error.toPublicError()
@@ -397,8 +409,7 @@ public class DeviceManager internal constructor() {
         val accepted = synchronized(lock) {
             if (runtime !== active.lease.runtime || runtimeGeneration != active.lease.generation ||
                 activeOperation?.cancellationId != command.cancellationId ||
-                (transportIdentity != null &&
-                    active.lease.runtime.connectionIdentity(connected.id) != transportIdentity)
+                !ownsLink(connected.id)
             ) {
                 false
             } else {
@@ -413,12 +424,42 @@ public class DeviceManager internal constructor() {
             }
         }
         if (!accepted) {
-            runCatching { active.lease.runtime.disconnect(connected.id) }
+            disconnectOwnedLink()
             finishOperation(command.cancellationId)
             throw cancelled(operation)
         }
         finishOperation(command.cancellationId)
         return connected
+    }
+
+    private suspend fun verifyAndReadFirmware(
+        runtime: DeviceRuntime, id: String, identity: String, operation: BotaOperation,
+    ): String {
+        try {
+            verifyBleLink(
+                id,
+                isCurrent = { runtime.connectionIdentity(id) == identity },
+                ensureBond = { runtime.ensureBond(id, identity, operation) },
+                read = { peripheral, service, uuid -> runtime.readOnLink(peripheral, identity, service, uuid) },
+                mapper = checkNotNull(runtime.wifiCodec),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: BotaSDKError.Core) {
+            throw error.copy(operation = operation)
+        } catch (error: BotaSDKError.AuthorizationRequired) {
+            throw error
+        } catch (_: BluetoothCharacteristicNotFoundException) {
+            throw coreError(BotaErrorCode.UnsupportedCapability, operation, false, "Firmware lacks BLE link verification")
+        } catch (error: BluetoothTransportException) {
+            val code = if (error.platformCode == 408) BotaErrorCode.Timeout else BotaErrorCode.ConnectionFailed
+            throw coreError(code, operation, true, "BLE link verification failed")
+        } catch (_: Exception) {
+            throw coreError(BotaErrorCode.ConnectionFailed, operation, true, "BLE link verification failed")
+        }
+        return runtime.readOnLink(
+            id, identity, BotaBluetoothUUIDs.DeviceInformationService, BotaBluetoothUUIDs.FirmwareRevision,
+        ).toString(Charsets.UTF_8).replace("\u0000", "")
     }
 
     private fun configuredRuntime(): DeviceRuntime = synchronized(lock) { runtime } ?: throw coreError(
@@ -492,16 +533,25 @@ public class DeviceManager internal constructor() {
         }
     }
 
-    private suspend fun disconnectDifferentDevice(nextId: String) {
-        val configured = configuredRuntime()
-        val current = synchronized(lock) { connectedDevice } ?: return
-        if (current.id == nextId) return
-        configured.authorize(BotaOperation.Connect)
-        stopAllStatusObservers()
-        configured.disconnect(current.id)
-        synchronized(lock) { if (connectedDevice?.id == current.id) connectedDevice = null }
-        configured.connection.clear()
-        publishConnection()
+    private suspend fun invalidatePreviousConnection(lease: RuntimeLease, operation: BotaOperation) {
+        val (id, identity, observers) = synchronized(lock) {
+            if (runtime !== lease.runtime || runtimeGeneration != lease.generation) throw cancelled(operation)
+            val device = connectedDevice ?: return
+            val previous = connectedTransportIdentity
+            connectedDevice = null
+            connectedTransportIdentity = null
+            lease.runtime.connection.clear()
+            publishConnection()
+            Triple(device.id, previous, statusObservers.values.toList().also { statusObservers.clear() })
+        }
+        observers.forEach {
+            it.task.cancel()
+            it.channel.close()
+        }
+        if (identity != null && lease.runtime.connectionIdentity(id) == identity) {
+            stopStatusTransports(observers)
+            lease.runtime.disconnectGeneration(id, identity)
+        }
     }
 
     private fun requireConnected(): ConnectedDevice = synchronized(lock) { connectedDevice } ?: throw coreError(

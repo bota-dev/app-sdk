@@ -55,6 +55,12 @@ exchange and shares the signed-blob transport for country delivery. See
 
 ## Bluetooth transport
 
+- Complete or reuse the Android bond after verifying the public serial. Verify
+  the protected `LINK_SECURITY` value on this GATT connection before firmware
+  readback, including after reconnection and OTA. For signed writes, compare
+  notification arrival order with COMMIT submission at the transport boundary.
+  A collector can receive buffered notifications after the write.
+
 - Keep Android Bluetooth framework objects and mutable callback state on the
   `bota-bluetooth` HandlerThread. Serialize GATT work per peripheral, preserve
   generation checks, and let disconnect cancel queued work. Advertised names are

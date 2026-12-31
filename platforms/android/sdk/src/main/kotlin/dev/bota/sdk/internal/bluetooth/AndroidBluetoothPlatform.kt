@@ -80,10 +80,10 @@ internal class AndroidDisconnectBuffer(private val capacity: Int = 64) {
     }
 }
 
-internal class AndroidNotificationBuffer(private val capacity: Int = 64) {
+internal class AndroidNotificationBuffer(private val generation: Long, private val capacity: Int = 64) {
     private val lock = Any()
-    private val pending = ArrayDeque<ByteArray>()
-    private val subscribers = linkedSetOf<Channel<ByteArray>>()
+    private val pending = ArrayDeque<BluetoothNotification>()
+    private val subscribers = linkedSetOf<Channel<BluetoothNotification>>()
     private var closed = false
     private var terminalError: Throwable? = null
 
@@ -94,9 +94,9 @@ internal class AndroidNotificationBuffer(private val capacity: Int = 64) {
             if (value.size > MaximumNotificationBytes) {
                 failLocked(overflow)
             } else if (subscribers.isEmpty()) {
-                if (pending.size >= capacity) failLocked(overflow) else pending.addLast(value.copyOf())
+                if (pending.size >= capacity) failLocked(overflow) else pending.addLast(BluetoothNotification(generation, value))
             } else {
-                val failed = subscribers.filter { it.trySend(value.copyOf()).isFailure }
+                val failed = subscribers.filter { it.trySend(BluetoothNotification(generation, value)).isFailure }
                 failed.forEach {
                     subscribers.remove(it)
                     it.close(overflow)
@@ -116,8 +116,8 @@ internal class AndroidNotificationBuffer(private val capacity: Int = 64) {
         }
     }
 
-    fun flow(generation: Long): Flow<BluetoothNotification> = flow {
-        val channel = Channel<ByteArray>(capacity)
+    fun flow(): Flow<BluetoothNotification> = flow {
+        val channel = Channel<BluetoothNotification>(capacity)
         synchronized(lock) {
             val error = terminalError
             if (closed) channel.close(error) else {
@@ -127,7 +127,7 @@ internal class AndroidNotificationBuffer(private val capacity: Int = 64) {
             }
         }
         try {
-            for (value in channel) emit(BluetoothNotification(generation, value))
+            for (value in channel) emit(value)
         } finally {
             synchronized(lock) { subscribers.remove(channel) }
             channel.cancel()
@@ -154,6 +154,7 @@ internal interface AndroidBluetoothPlatform : AutoCloseable {
     suspend fun stopScan()
     suspend fun connect(peripheralId: String, generation: Long): GattResult<Unit>
     suspend fun requestMtu(peripheralId: String, generation: Long, mtu: Int): GattResult<Int>
+    suspend fun ensureBond(peripheralId: String, generation: Long)
     suspend fun discoverServices(peripheralId: String, generation: Long): GattResult<GattDiscovery>
     suspend fun read(
         peripheralId: String,
@@ -169,6 +170,7 @@ internal interface AndroidBluetoothPlatform : AutoCloseable {
         value: ByteArray,
         withResponse: Boolean,
         api: GattWriteApi,
+        onSubmit: (() -> Unit)? = null,
     ): GattResult<Unit>
     suspend fun setNotification(
         peripheralId: String,
@@ -216,6 +218,7 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
     private val gattGenerations = IdentityHashMap<BluetoothGatt, Long>()
     private val connects = mutableMapOf<OperationKey, CancellableContinuation<GattResult<Unit>>>()
     private val mtus = mutableMapOf<OperationKey, CancellableContinuation<GattResult<Int>>>()
+    private val bonds = mutableMapOf<OperationKey, CancellableContinuation<Unit>>()
     private val discoveries = mutableMapOf<OperationKey, CancellableContinuation<GattResult<GattDiscovery>>>()
     private val reads = mutableMapOf<CharacteristicKey, CancellableContinuation<GattResult<ByteArray>>>()
     private val writes = mutableMapOf<CharacteristicKey, CancellableContinuation<GattResult<Unit>>>()
@@ -229,7 +232,26 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
     private var closed = false
     private val adapterReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (closed || intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            if (closed) return
+            if (intent.action == BluetoothDevice.ACTION_BOND_STATE_CHANGED) {
+                @Suppress("DEPRECATION")
+                val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                val gatt = gatts[device.address] ?: return
+                val key = OperationKey(device.address, gattGenerations[gatt] ?: return)
+                val waiting = bonds[key] ?: return
+                when (intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)) {
+                    BluetoothDevice.BOND_BONDED -> {
+                        bonds.remove(key)
+                        waiting.resume(Unit)
+                    }
+                    BluetoothDevice.BOND_NONE -> {
+                        bonds.remove(key)
+                        waiting.resumeWithException(BluetoothTransportException(403, "BLE pairing rejected"))
+                    }
+                }
+                return
+            }
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
             val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
             if (state != BluetoothAdapter.STATE_TURNING_OFF && state != BluetoothAdapter.STATE_OFF) return
             // A delayed OFF broadcast must not retire a session created after Bluetooth was restored.
@@ -240,8 +262,10 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
     }
 
     init {
-        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
-        // This is a protected system action sent by the privileged Bluetooth process.
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+        }
+        // Protected system actions sent by the privileged Bluetooth process.
         if (Build.VERSION.SDK_INT >= 33) {
             applicationContext.registerReceiver(adapterReceiver, filter, null, handler, Context.RECEIVER_EXPORTED)
         } else {
@@ -340,6 +364,34 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
     override suspend fun requestMtu(peripheralId: String, generation: Long, mtu: Int): GattResult<Int> =
         pending(peripheralId, generation, mtus) { gatt -> gatt.requestMtu(mtu) }
 
+    override suspend fun ensureBond(peripheralId: String, generation: Long): Unit =
+        suspendCancellableCoroutine { continuation ->
+            handler.post {
+                if (!continuation.isActive) return@post
+                val key = OperationKey(peripheralId, generation)
+                try {
+                    val device = requireGatt(peripheralId, generation).device
+                    check(key !in bonds)
+                    bonds[key] = continuation
+                    continuation.invokeOnCancellation { handler.post { bonds.remove(key, continuation) } }
+                    when (device.bondState) {
+                        BluetoothDevice.BOND_BONDED -> {
+                            bonds.remove(key)
+                            continuation.resume(Unit)
+                        }
+                        BluetoothDevice.BOND_BONDING -> Unit
+                        BluetoothDevice.BOND_NONE -> if (!device.createBond()) {
+                            throw BluetoothTransportException(403, "BLE pairing did not start")
+                        }
+                        else -> throw BluetoothTransportException(403, "BLE pairing state unavailable")
+                    }
+                } catch (error: Throwable) {
+                    bonds.remove(key, continuation)
+                    continuation.resumeWithException(error)
+                }
+            }
+        }
+
     override suspend fun discoverServices(peripheralId: String, generation: Long): GattResult<GattDiscovery> =
         pending(peripheralId, generation, discoveries, BluetoothGatt::discoverServices)
 
@@ -361,6 +413,7 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
         value: ByteArray,
         withResponse: Boolean,
         api: GattWriteApi,
+        onSubmit: (() -> Unit)?,
     ): GattResult<Unit> {
         val key = CharacteristicKey(peripheralId, generation, serviceUuid, characteristicUuid)
         return suspendCancellableCoroutine { continuation ->
@@ -381,6 +434,7 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
                         }
                     }
                     // NO_RESPONSE still has a local Android completion callback; initiation is not completion.
+                    onSubmit?.invoke()
                     val status = writeCharacteristic(gatt, characteristic, value, withResponse, api)
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         writes.remove(key)?.resume(GattResult(generation, status, Unit))
@@ -403,7 +457,7 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
         val key = CharacteristicKey(peripheralId, generation, serviceUuid, characteristicUuid)
         val (gatt, characteristic) = characteristic(key)
         if (enabled) {
-            if (key !in notificationStreams) notificationStreams[key] = AndroidNotificationBuffer(NotificationBufferCapacity)
+            if (key !in notificationStreams) notificationStreams[key] = AndroidNotificationBuffer(generation, NotificationBufferCapacity)
         } else {
             notificationStreams.remove(key)?.close()
         }
@@ -457,7 +511,7 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
         val key = CharacteristicKey(peripheralId, generation, serviceUuid, characteristicUuid)
         val stream = onHandler { notificationStreams[key] }
             ?: throw BluetoothTransportException(404, "notification stream was not enabled")
-        return stream.flow(generation)
+        return stream.flow()
     }
 
     override suspend fun disconnect(peripheralId: String, generation: Long): GattResult<Unit> =
@@ -621,6 +675,7 @@ internal class FrameworkAndroidBluetoothPlatform(context: Context) : AndroidBlue
         val error = BluetoothTransportException(status, "device disconnected")
         connects.remove(key)?.resume(GattResult(generation, status.takeIf { it != 0 } ?: ImmediateFailure, Unit))
         disconnects.remove(key)?.resume(GattResult(generation, status, Unit))
+        bonds.remove(key)?.resumeWithException(error)
         mtus.remove(key)?.resumeWithException(error)
         discoveries.remove(key)?.resumeWithException(error)
         failPending(reads, peripheralId, generation, error)

@@ -21,6 +21,17 @@ actor FakeCentralDriver: CentralDriver {
     private var suspendReads = false
     private var subscriptionNotifications = [Data([2])]
     private var pendingReads: [CheckedContinuation<Data, Error>] = []
+    private var connectionID: String? = "test-link"
+    private var replacementAtDisconnect: String?
+    private var securityProof = Data([1, 1, 16, 0])
+    private var readFailure: (String, CentralDriverError)?
+    private(set) var readCharacteristics: [String] = []
+
+    func connectionIdentity(peripheralID: String) async -> String? { connectionID }
+    func setConnectionID(_ value: String?) { connectionID = value }
+    func replaceBeforeDisconnect(_ value: String) { replacementAtDisconnect = value }
+    func setSecurityProof(_ data: Data) { securityProof = data }
+    func failRead(_ characteristic: String, error: CentralDriverError) { readFailure = (characteristic, error) }
 
     init(
         connected: [CentralAdvertisement] = [],
@@ -65,7 +76,9 @@ actor FakeCentralDriver: CentralDriver {
         log.append("characteristics:\(peripheralID)")
     }
 
-    func disconnect(peripheralID: String) async throws {
+    func disconnect(peripheralID: String, ifCurrent transport: String?) async throws {
+        if let replacementAtDisconnect { connectionID = replacementAtDisconnect }
+        if let transport, connectionID != transport { throw CentralDriverError.disconnected(peripheralID) }
         disconnectCount += 1
         log.append("disconnect:\(peripheralID)")
         let reads = pendingReads
@@ -75,10 +88,13 @@ actor FakeCentralDriver: CentralDriver {
     }
 
     func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) async throws -> Data {
+        readCharacteristics.append(characteristicUUID)
+        if let (characteristic, error) = readFailure, characteristic == characteristicUUID { throw error }
         if suspendReads {
             return try await withCheckedThrowingContinuation { pendingReads.append($0) }
         }
         try await operation("read", peripheralID: peripheralID)
+        if characteristicUUID == ProtocolIdentifiers.CHAR_LINK_SECURITY { return securityProof }
         return Data([1])
     }
 
@@ -108,7 +124,8 @@ actor FakeCentralDriver: CentralDriver {
     func subscribe(
         peripheralID: String,
         serviceUUID: String,
-        characteristicUUID: String
+        characteristicUUID: String,
+        afterWrite: Data? = nil
     ) async throws -> AsyncThrowingStream<Data, Error> {
         characteristicLog.append("subscribe:\(serviceUUID):\(characteristicUUID)")
         try await operation("subscribe", peripheralID: peripheralID)

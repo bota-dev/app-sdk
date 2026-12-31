@@ -126,7 +126,7 @@ private struct WiFiRuntimeFixture: Sendable {
             directWrite: { _, _, characteristic, data in
                 await recorder.append(.write(characteristic, data))
             },
-            directSubscribe: { _, _, characteristic in
+            directSubscribe: { _, _, characteristic, _ in
                 await recorder.append(.subscribe(characteristic))
                 let values = notifications[characteristic] ?? []
                 let pair = AsyncThrowingStream<Data, Error>.makeStream()

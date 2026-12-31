@@ -26,7 +26,7 @@ struct VerifiedDeviceLink: Sendable {
         capacity = min(mtu - 3, 512)
         self.mapper = mapper
         let security = try await read(BotaBluetoothUUIDs.authService, ProtocolIdentifiers.CHAR_LINK_SECURITY)
-        try mapper.validateWiFiLink(security)
+        try mapper.validateLinkSecurity(security)
     }
 
     private static let lost = BotaSDKError(code: .notConnected, operation: .provision, retryable: true,
@@ -69,9 +69,9 @@ struct VerifiedDeviceLink: Sendable {
         try await check()
     }
 
-    func subscribe(_ service: String, _ characteristic: String) async throws -> AsyncThrowingStream<Data, Error> {
+    func subscribe(_ service: String, _ characteristic: String, afterWrite: Data? = nil) async throws -> AsyncThrowingStream<Data, Error> {
         try await check()
-        return try await runtime.directSubscribe(device.id, service, characteristic)
+        return try await runtime.directSubscribe(device.id, service, characteristic, afterWrite: afterWrite)
     }
 
     func unsubscribe(_ service: String, _ characteristic: String) async throws {

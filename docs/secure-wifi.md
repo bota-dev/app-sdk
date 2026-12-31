@@ -10,6 +10,12 @@ Native runtime exposes the individual operations. The beta.28 Android, Apple
 and Flutter packages support status and scanning on an already configured
 device. The session APIs require a future coordinated SDK release.
 
+For a Swift source preview, build the Rust XCFramework from the same revision
+with `tools/apple/build-xcframework.sh` and use the local [Apple package](../platforms/apple/Package.swift).
+The root package still downloads the beta.28 binary. It lacks the protected-link
+and country operations required by the new Swift sources. Use a coordinated
+SDK release for customer builds.
+
 ## Choose an entry point
 
 | Platform | Session factory | Example |
@@ -97,6 +103,16 @@ the negotiated [v2 or v3 protocol](../protocol/wifi-config-v2.md) for that
 attempt. Never downgrade or reuse a grant.
 
 ## Behavior and troubleshooting
+
+Await a successful connection before calling the session. The SDK verifies
+[the protected Bluetooth link](parity/ble-link-security.md) on every connection.
+A system pairing prompt may appear. The device must expose `LINK_SECURITY`.
+Flutter uses the same native Bluetooth session as Swift or Kotlin.
+
+The SDK subscribes before BEGIN. It accepts a country RESULT only from COMMIT
+submission onward, including while the GATT write acknowledgement is pending.
+The result must match kind 8 and the current write ID. Only status zero confirms
+application. An acknowledgement alone leaves the SDK waiting for the device.
 
 | Observation | SDK behavior and next check |
 | --- | --- |

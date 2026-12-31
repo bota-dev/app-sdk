@@ -30,9 +30,10 @@ protocol CentralDriver: Sendable {
     func startScan(allowDuplicates: Bool) async throws -> AsyncThrowingStream<CentralAdvertisement, Error>
     func stopScan() async throws
     func connect(peripheralID: String) async throws
+    func connectionIdentity(peripheralID: String) async -> String?
     func discoverServices(peripheralID: String, serviceUUIDs: [String]) async throws -> [String]
     func discoverCharacteristics(peripheralID: String, serviceUUIDs: [String]) async throws
-    func disconnect(peripheralID: String) async throws
+    func disconnect(peripheralID: String, ifCurrent transport: String?) async throws
     func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) async throws -> Data
     func maximumWriteValueLength(peripheralID: String, withResponse: Bool) async throws -> Int
     func write(
@@ -45,7 +46,8 @@ protocol CentralDriver: Sendable {
     func subscribe(
         peripheralID: String,
         serviceUUID: String,
-        characteristicUUID: String
+        characteristicUUID: String,
+        afterWrite: Data?
     ) async throws -> AsyncThrowingStream<Data, Error>
     func unsubscribe(peripheralID: String, serviceUUID: String, characteristicUUID: String) async throws
 }

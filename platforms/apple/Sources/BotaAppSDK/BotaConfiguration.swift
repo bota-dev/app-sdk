@@ -146,7 +146,8 @@ public struct BotaConfiguration: @unchecked Sendable {
                 disconnect: { peripheralID in
                     try await bluetooth.disconnect(peripheralID: peripheralID)
                 },
-                connectionIdentity: { await driver.connectionIdentity(peripheralID: $0) },
+                connectionIdentity: { await bluetooth.serialConnectionIdentity(peripheralID: $0) },
+                disconnectIfCurrent: { try await bluetooth.disconnect(peripheralID: $0, ifCurrent: $1) },
                 readStatus: { peripheralID in
                     let data = try await bluetooth.read(
                         peripheralID: peripheralID,
@@ -197,11 +198,12 @@ public struct BotaConfiguration: @unchecked Sendable {
                         data: data
                     )
                 },
-                directSubscribe: { peripheralID, serviceUUID, characteristicUUID in
+                directSubscribe: { peripheralID, serviceUUID, characteristicUUID, afterWrite in
                     try await bluetooth.subscribe(
                         peripheralID: peripheralID,
                         serviceUUID: serviceUUID,
-                        characteristicUUID: characteristicUUID
+                        characteristicUUID: characteristicUUID,
+                        afterWrite: afterWrite
                     )
                 },
                 directUnsubscribe: { peripheralID, serviceUUID, characteristicUUID in

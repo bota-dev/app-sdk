@@ -1,6 +1,7 @@
 package dev.bota.sdk.internal.bluetooth
 
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
@@ -37,6 +38,65 @@ class FrameworkAndroidBluetoothPlatformTest {
     private val application get() = RuntimeEnvironment.getApplication()
     private val adapter get() = application.getSystemService(BluetoothManager::class.java).adapter
     private val address = "00:11:22:33:44:55"
+
+    @Test
+    fun bondingWaitsForTheCurrentDeviceAndReleasesWaitersOnCancellationAndLoss() = runBlocking {
+        shadowOf(adapter).setState(BluetoothAdapter.STATE_ON)
+        val platform = FrameworkAndroidBluetoothPlatform(application)
+        val device = adapter.getRemoteDevice(address)
+        suspend fun bondEvent(target: BluetoothDevice, state: Int) {
+            shadowOf(target).setBondState(state)
+            application.sendBroadcast(Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                .putExtra(BluetoothDevice.EXTRA_DEVICE, target)
+                .putExtra(BluetoothDevice.EXTRA_BOND_STATE, state))
+            shadowOf(Looper.getMainLooper()).idle()
+            platform.connectedAdvertisements()
+        }
+        fun waitForBond() = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { withTimeout(5_000) { platform.ensureBond(address, 1) } }
+        }
+        try {
+            val created = CompletableDeferred<BluetoothGatt>()
+            shadowOf(device).setGattConnectionInterceptor { created.complete(it) }
+            val connecting = async(start = CoroutineStart.UNDISPATCHED) { platform.connect(address, 1) }
+            val gatt = withTimeout(5_000) { created.await() }
+            assertTrue(gatt.connect())
+            withTimeout(5_000) { connecting.await() }
+
+            shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
+            shadowOf(device).setCreatedBond(false)
+            assertTrue(waitForBond().await().exceptionOrNull() is BluetoothTransportException)
+            shadowOf(device).setCreatedBond(true)
+            val started = waitForBond()
+            platform.connectedAdvertisements()
+            bondEvent(adapter.getRemoteDevice("00:11:22:33:44:99"), BluetoothDevice.BOND_BONDED)
+            assertFalse(started.isCompleted)
+            bondEvent(device, BluetoothDevice.BOND_BONDED)
+            started.await().getOrThrow()
+            shadowOf(device).setCreatedBond(false)
+            waitForBond().await().getOrThrow()
+
+            shadowOf(device).setBondState(BluetoothDevice.BOND_BONDING)
+            val joined = waitForBond()
+            platform.connectedAdvertisements()
+            assertFalse(joined.isCompleted)
+            bondEvent(device, BluetoothDevice.BOND_NONE)
+            assertTrue(joined.await().exceptionOrNull() is BluetoothTransportException)
+
+            shadowOf(device).setBondState(BluetoothDevice.BOND_BONDING)
+            val cancelled = waitForBond()
+            platform.connectedAdvertisements()
+            cancelled.cancel()
+            cancelled.join()
+            val disconnected = waitForBond()
+            platform.connectedAdvertisements()
+            assertFalse(disconnected.isCompleted)
+            shadowOf(gatt).gattCallback.onConnectionStateChange(gatt, 0, BluetoothProfile.STATE_DISCONNECTED)
+            assertTrue(disconnected.await().exceptionOrNull() is BluetoothTransportException)
+        } finally {
+            platform.close()
+        }
+    }
 
     @Test
     fun writeWithoutResponseWaitsForAndroidCompletionBeforeNextWrite() = runBlocking {

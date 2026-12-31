@@ -1,6 +1,9 @@
 package dev.bota.sdk
 
 import dev.bota.sdk.internal.bluetooth.ConfirmedBluetoothDisconnect
+import dev.bota.sdk.internal.bluetooth.BluetoothCharacteristicNotFoundException
+import dev.bota.sdk.internal.bluetooth.BotaBluetoothUUIDs as Gatt
+import dev.bota.sdk.internal.core.CoreModelMapper
 import dev.bota.sdk.internal.DeviceRuntime
 import dev.bota.sdk.internal.core.CoreCapabilities
 import dev.bota.sdk.internal.core.CoreCommand
@@ -240,6 +243,148 @@ class DeviceManagerTest {
         client.destroy()
         assertEquals(null, client.clientPresence.nextReport("peripheral-1"))
         assertEquals(2, runner.commands.size)
+    }
+
+    @Test
+    fun everyConnectionRequiresFreshLinkSecurityBeforeMetadataAndPublication() = runTest {
+        val reads = mutableListOf<String>()
+        val fixture = RuntimeFixture(
+            runner = FakeWorkflowRunner(connectionResponses()),
+            bond = { reads += "bond" },
+            securityRead = { reads += "link"; byteArrayOf(1, 1, 16, 0) },
+            firmwareRead = { reads += "firmware"; "1.0.17".toByteArray() },
+        )
+        val manager = DeviceManager()
+        manager.attach(fixture.runtime)
+        val device = DiscoveredDevice("peripheral-1", rssi = -30)
+        manager.connect(device)
+        manager.connect("SERIAL-1", device)
+        manager.reconnect("SERIAL-1")
+        assertEquals(List(3) { listOf("bond", "link", "firmware") }.flatten(), reads)
+        manager.detach()
+    }
+
+    @Test
+    fun cancellingWhileBondingReleasesTheRequestWithoutReadingSecurityOrFirmware() = runTest {
+        val waiting = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        var reads = 0
+        val fixture = RuntimeFixture(
+            runner = FakeWorkflowRunner(connectionResponses()),
+            bond = {
+                waiting.complete(Unit)
+                try { awaitCancellation() } finally { released.complete(Unit) }
+            },
+            securityRead = { reads++; byteArrayOf(1, 1, 16, 0) },
+            firmwareRead = { reads++; "1.0.17".toByteArray() },
+        )
+        val manager = DeviceManager()
+        manager.attach(fixture.runtime)
+        val attempt = async { runCatching { manager.reconnect("SERIAL-1") } }
+        waiting.await()
+        manager.cancelCurrentOperation()
+        withTimeout(1_000) { released.await() }
+        assertTrue(attempt.await().exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(0, reads)
+        assertEquals(listOf("peripheral-1"), fixture.disconnects)
+        assertEquals(null, fixture.runtime.connection.current())
+        manager.detach()
+    }
+
+    @Test
+    fun missingSecurityCharacteristicRequiresFirmwareSupport() = runTest {
+        val fixture = RuntimeFixture(
+            runner = FakeWorkflowRunner(connectionResponses()),
+            securityRead = { throw BluetoothCharacteristicNotFoundException() },
+        )
+        val manager = DeviceManager()
+        manager.attach(fixture.runtime)
+        val error = runCatching { manager.reconnect("SERIAL-1") }.exceptionOrNull() as BotaSDKError.Core
+        assertEquals(BotaOperation.Reconnect, error.operation)
+        assertEquals(BotaErrorCode.UnsupportedCapability, error.code)
+        assertTrue(!error.retryable)
+        assertEquals(null, fixture.runtime.connection.current())
+        manager.detach()
+    }
+
+    @Test
+    fun stalledBondTimesOutWithoutAttemptingProtectedOrBusinessReads() = runTest {
+        val reads = mutableListOf<String>()
+        val fixture = RuntimeFixture(
+            runner = FakeWorkflowRunner(connectionResponses()),
+            bond = { awaitCancellation() },
+            securityRead = { reads += "link"; byteArrayOf(1, 1, 16, 0) },
+            firmwareRead = { reads += "firmware"; "1.0.17".toByteArray() },
+        )
+        val manager = DeviceManager()
+        manager.attach(fixture.runtime)
+        val error = runCatching { manager.reconnect("SERIAL-1") }.exceptionOrNull()
+        assertEquals(BotaErrorCode.Timeout, (error as BotaSDKError.Core).code)
+        assertEquals(BotaOperation.Reconnect, error.operation)
+        assertTrue(reads.isEmpty())
+        assertEquals(listOf("peripheral-1"), fixture.disconnects)
+        assertEquals(null, fixture.runtime.connection.current())
+        manager.detach()
+    }
+
+    @Test
+    fun missingOrUnprotectedLinkCannotPublishOrReadFirmware() = runTest {
+        for (proof in listOf(null, ByteArray(4), byteArrayOf(1, 1, 8, 0), byteArrayOf(1))) {
+            var firmwareReads = 0
+            val fixture = RuntimeFixture(
+                runner = FakeWorkflowRunner(connectionResponses()),
+                securityRead = { proof ?: error("read failed") },
+                firmwareRead = { firmwareReads++; "1.0.17".toByteArray() },
+            )
+            val manager = DeviceManager()
+            manager.attach(fixture.runtime)
+            val error = runCatching { manager.reconnect("SERIAL-1") }.exceptionOrNull()
+            assertEquals(BotaOperation.Reconnect, (error as BotaSDKError.Core).operation)
+            assertEquals(if (proof == null) BotaErrorCode.ConnectionFailed else BotaErrorCode.ProtocolRejected, error.code)
+            assertEquals(0, firmwareReads)
+            assertEquals(listOf("peripheral-1"), fixture.disconnects)
+            assertEquals(null, fixture.runtime.connection.current())
+            assertEquals(null, manager.nextClientReport("peripheral-1"))
+            manager.detach()
+        }
+    }
+
+    @Test
+    fun failedReadmissionRevokesTheOldVerifiedSession() = runTest {
+        var secure = true
+        val fixture = RuntimeFixture(
+            runner = FakeWorkflowRunner(connectionResponses()),
+            securityRead = { if (secure) byteArrayOf(1, 1, 16, 0) else ByteArray(4) },
+        )
+        val manager = DeviceManager()
+        manager.attach(fixture.runtime)
+        val device = manager.connect(DiscoveredDevice("peripheral-1", rssi = -30))
+        val oldGeneration = fixture.runtime.connection.generation(device)
+        secure = false
+        assertTrue(runCatching { manager.reconnect("SERIAL-1") }.isFailure)
+        assertTrue(!fixture.runtime.connection.ownsGeneration(oldGeneration))
+        assertEquals(null, fixture.runtime.connection.current())
+        assertEquals(null, manager.nextClientReport(device.id))
+        manager.detach()
+    }
+
+    @Test
+    fun replacementDuringSecurityReadCannotReuseProofOrDisconnectNewLink() = runTest {
+        var transport = "1"
+        var firmwareReads = 0
+        val fixture = RuntimeFixture(
+            runner = FakeWorkflowRunner(connectionResponses()),
+            connectionIdentity = { transport },
+            securityRead = { transport = "2"; byteArrayOf(1, 1, 16, 0) },
+            firmwareRead = { firmwareReads++; "1.0.17".toByteArray() },
+        )
+        val manager = DeviceManager()
+        manager.attach(fixture.runtime)
+        assertTrue(runCatching { manager.reconnect("SERIAL-1") }.isFailure)
+        assertEquals(0, firmwareReads)
+        assertEquals(null, fixture.runtime.connection.current())
+        assertTrue(fixture.disconnects.isEmpty())
+        manager.detach()
     }
 
     @Test
@@ -687,6 +832,8 @@ internal class RuntimeFixture(
     statusUpdates: suspend (String) -> Flow<ByteArray> = { flowOf() },
     decodeStatus: (ByteArray) -> DeviceStatus = { error("decoder unavailable") },
     connectionIdentity: (String) -> String? = { "connection" },
+    bond: suspend (String) -> Unit = {},
+    securityRead: suspend (String) -> ByteArray = { byteArrayOf(1, 1, 16, 0) },
     firmwareRead: suspend (String) -> ByteArray = { "1.0.17\u0000".toByteArray() },
     confirmedDisconnects: Flow<ConfirmedBluetoothDisconnect> = kotlinx.coroutines.flow.emptyFlow(),
     disconnectAction: suspend (String) -> Unit = {},
@@ -694,7 +841,10 @@ internal class RuntimeFixture(
     var closeCount = 0
     val disconnects = mutableListOf<String>()
     val stoppedStatusUpdates = mutableListOf<String>()
+    private val mapper = CoreModelMapper()
     val runtime = DeviceRuntime(
+        wifiCodec = mapper,
+        ensureBond = { id, _, _ -> bond(id) },
         engine = runner,
         capabilities = capabilities,
         authorize = authorize,
@@ -705,12 +855,17 @@ internal class RuntimeFixture(
         statusUpdates = statusUpdates,
         stopStatusUpdates = { stoppedStatusUpdates += it },
         decodeStatus = decodeStatus,
-        closeResources = { closeCount += 1 },
+        closeResources = { closeCount += 1; mapper.close() },
         connectionMtu = { 512 },
         directRead = { id, service, characteristic ->
-            assertEquals(UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb"), service)
-            assertEquals(UUID.fromString("00002a26-0000-1000-8000-00805f9b34fb"), characteristic)
-            firmwareRead(id)
+            if (characteristic == Gatt.LinkSecurity) {
+                assertEquals(Gatt.AuthService, service)
+                securityRead(id)
+            } else {
+                assertEquals(Gatt.DeviceInformationService, service)
+                assertEquals(Gatt.FirmwareRevision, characteristic)
+                firmwareRead(id)
+            }
         },
     )
 }

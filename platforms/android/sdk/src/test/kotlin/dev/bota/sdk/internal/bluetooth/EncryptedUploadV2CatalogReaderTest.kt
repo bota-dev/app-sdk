@@ -120,7 +120,8 @@ private class CatalogDriver(private val reject: Boolean = false, private val rej
         calls += "unsubscribe-${label(characteristicUuid)}"
         channels.remove(characteristicUuid)?.close()
     }
-    override suspend fun write(peripheralId: String, serviceUuid: UUID, characteristicUuid: UUID, value: ByteArray, withResponse: Boolean) {
+    override suspend fun write(peripheralId: String, serviceUuid: UUID, characteristicUuid: UUID, value: ByteArray, withResponse: Boolean, onSubmit: (() -> Unit)?) {
+        onSubmit?.invoke()
         calls += "write"
         val channel = if (reject && (!rejectOnce || calls.count { it == "write" } == 1)) BotaBluetoothUUIDs.RecordingTransferV2 else BotaBluetoothUUIDs.RecordingListV2
         channels.getValue(channel).send(BluetoothNotification(1, byteArrayOf(1)))
