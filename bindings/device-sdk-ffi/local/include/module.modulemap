@@ -1,0 +1,4 @@
+module BotaLocalHostC {
+    header "local_host.h"
+    export *
+}

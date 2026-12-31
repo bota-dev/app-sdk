@@ -9,6 +9,10 @@ protocol KeychainBackend: Sendable {
 }
 
 struct SecurityKeychainBackend: KeychainBackend {
+    #if BOTA_LOCAL_MODE
+    var localSlots = false
+    #endif
+
     func read(service: String, key: String) throws -> Data? {
         var query = baseQuery(service: service, key: key)
         query[kSecReturnData as String] = true
@@ -30,6 +34,9 @@ struct SecurityKeychainBackend: KeychainBackend {
             var item = query
             item[kSecValueData as String] = value
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #if BOTA_LOCAL_MODE
+            if localSlots { item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
+            #endif
             let addStatus = SecItemAdd(item as CFDictionary, nil)
             guard addStatus == errSecSuccess else { throw NativeHostError.keychainStatus(addStatus) }
         } else if status != errSecSuccess {
@@ -45,11 +52,20 @@ struct SecurityKeychainBackend: KeychainBackend {
     }
 
     private func baseQuery(service: String, key: String) -> [String: Any] {
-        [
+        let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
+        #if BOTA_LOCAL_MODE
+        if localSlots {
+            var query = base
+            query[kSecUseDataProtectionKeychain as String] = true
+            query[kSecAttrSynchronizable as String] = false
+            return query
+        }
+        #endif
+        return base
     }
 }
 

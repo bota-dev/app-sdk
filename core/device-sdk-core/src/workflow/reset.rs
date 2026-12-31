@@ -184,7 +184,7 @@ mod local {
                 self.commands,
                 self.receipts,
                 self.serial,
-                Some(self.binding),
+                Some((RetirementAction::FactoryReset, self.binding)),
             )?)
         }
     }

@@ -250,3 +250,57 @@ fn only_original_installation_can_open_verified_catalog_after_lost_commit() {
     }
     assert_eq!(dev.prompts, 1);
 }
+
+#[test]
+fn protection_reads_only_stable_public_identity_and_never_claims() {
+    let mut dev = Device::new();
+    let fixture = dev.fixture.clone();
+    let policy = fixture.policy();
+    for reason in 1..=4 {
+        dev.diagnostic = Some((3, [1, 0, 3, reason, 0, 0]));
+        let report = Radio::link(&mut dev, CatalogFault::None)
+            .inspect_protection(&policy, COMMANDS, Some(SN))
+            .unwrap();
+        assert_eq!(report.serial, SN);
+        assert_eq!(report.reason as u8, reason);
+        assert_eq!(dev.commands, [2]);
+        assert_eq!(dev.closed.last(), Some(&dev.generation));
+        dev.commands.clear();
+    }
+    assert!(
+        Radio::link(&mut dev, CatalogFault::None)
+            .inspect_protection(&policy, COMMANDS, Some("OTHER"))
+            .is_err()
+    );
+    for state in [
+        (3, [2, 0, 3, 4, 3, 0]),
+        (0, [1, 0, 3, 4, 3, 0]),
+        (3, [1, 2, 3, 4, 3, 0]),
+        (3, [1, 0, 3, 0, 3, 0]),
+        (3, [1, 0, 3, 5, 3, 0]),
+        (0, [1, 0, 0, 0, 3, 0]),
+    ] {
+        dev.diagnostic = Some(state);
+        assert!(
+            Radio::link(&mut dev, CatalogFault::None)
+                .inspect_protection(&policy, COMMANDS, None)
+                .is_err()
+        );
+    }
+    dev.diagnostic = Some((3, [1, 0, 3, 4, 3, 0]));
+    let mut disk = None;
+    for intent in [BIND, Intent::Reconnect { serial: SN }] {
+        assert!(
+            Radio::link(&mut dev, CatalogFault::None)
+                .connect(
+                    &mut InstallationStore::new(Slots(&mut disk)),
+                    &policy,
+                    COMMANDS,
+                    intent
+                )
+                .is_err()
+        );
+    }
+    assert!(disk.is_none() && dev.commands.is_empty());
+    assert_eq!(dev.draws, 0);
+}

@@ -1,6 +1,8 @@
 mod command;
 mod error;
 mod event;
+#[cfg(feature = "local-mode")]
+pub mod local;
 mod output;
 mod packet;
 mod protocol;

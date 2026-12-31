@@ -42,7 +42,7 @@ mod workflow;
 pub use identity::{DEVICE_IDENTITY_SIGNING_OID, FactoryPolicy};
 pub use transport::{Field, Gatt, LocalTransport};
 pub use workflow::retirement::{RetirementAction, RetirementCommands, RetirementStatus};
-pub use workflow::{Authenticated, Commands, Intent};
+pub use workflow::{Authenticated, Commands, Intent, ProtectionReason, ProtectionReport};
 mod storage;
 pub use storage::{InstallationStore, SecureSlots};
 mod session;

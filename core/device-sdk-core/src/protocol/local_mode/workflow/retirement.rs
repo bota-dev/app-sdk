@@ -200,6 +200,27 @@ impl<G: Gatt> LocalTransport<G> {
         self.recover_matching_retirement(store, policy, commands, ops, serial, None)
     }
 
+    /// Recover only a revoke-only result for the original installation binding.
+    /// Reset requests and receipts must use the unified reset workflow.
+    pub fn recover_revoke(
+        &mut self,
+        store: &mut InstallationStore<impl SecureSlots>,
+        policy: &FactoryPolicy<'_>,
+        commands: Commands,
+        ops: RetirementCommands,
+        serial: &str,
+        binding: [u8; 16],
+    ) -> Result<RetirementStatus, DeviceSdkError> {
+        self.recover_matching_retirement(
+            store,
+            policy,
+            commands,
+            ops,
+            serial,
+            Some((RetirementAction::RevokeOnly, binding)),
+        )
+    }
+
     pub(crate) fn recover_matching_retirement<H: SecureSlots>(
         &mut self,
         store: &mut InstallationStore<H>,
@@ -207,7 +228,7 @@ impl<G: Gatt> LocalTransport<G> {
         commands: Commands,
         ops: RetirementCommands,
         serial: &str,
-        reset_binding: Option<[u8; 16]>,
+        expected: Option<(RetirementAction, [u8; 16])>,
     ) -> Result<RetirementStatus, DeviceSdkError> {
         let mut link = Link {
             generation: self.generation(),
@@ -227,8 +248,8 @@ impl<G: Gatt> LocalTransport<G> {
         }
         let identity = link.identity(serial, policy)?;
         let pending = store.pending_retirement(serial, identity.leaf_hash())?;
-        if let Some(binding) = reset_binding
-            && (pending.action() != RetirementAction::FactoryReset || pending.binding() != binding)
+        if let Some((action, binding)) = expected
+            && (pending.action() != action || pending.binding() != binding)
         {
             return Err(invalid());
         }

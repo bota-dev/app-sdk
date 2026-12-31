@@ -65,6 +65,16 @@ try {
   });
   process.stdout.write(report);
   assert.match(report, /test result: ok\. 1 passed/);
+  if (process.env.BOTA_TEST_LOCAL_APPLE === '1') {
+    const apple = execFileSync(join(sdk, 'target/local-apple/smoke'), [], {
+      cwd: sdk, env: { ...process.env, BOTA_TEST_FACTORY_DIR: temp },
+      stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8',
+    });
+    process.stdout.write(apple);
+    // A stale smoke binary that ignores the fixture directory must not pass.
+    assert.match(apple, /PASS: PIN-C-US issuer,/);
+    assert.match(apple, /PASS: NOTE issuer,/);
+  }
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

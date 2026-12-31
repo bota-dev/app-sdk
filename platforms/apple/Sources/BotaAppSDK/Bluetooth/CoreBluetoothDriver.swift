@@ -202,6 +202,13 @@ struct BluetoothNotificationSubscription {
         continuation.yield(value)
     }
 
+    #if BOTA_LOCAL_MODE
+    func enqueueLocal(_ value: Data) -> Bool {
+        guard pendingWrite == nil, case .enqueued = continuation.yield(value) else { return false }
+        return true
+    }
+    #endif
+
     func finish(throwing error: Error? = nil) {
         continuation.finish(throwing: error)
     }
@@ -260,6 +267,13 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
     private var writeCallbacks = CoreBluetoothPendingCallbacks<CharacteristicKey, Void>()
     private var notificationSetups: [CharacteristicKey: NotificationSetup] = [:]
     private var subscriptions: [CharacteristicKey: BluetoothNotificationSubscription] = [:]
+
+    #if BOTA_LOCAL_MODE
+    // Populated only on a dedicated Local driver. All access stays on queue.
+    private var localControl: CharacteristicKey?
+    private var localStartedWrite = false
+    private var localRetired = false
+    #endif
 
     init(queue: DispatchQueue = DispatchQueue(label: "dev.bota.device-sdk.bluetooth")) {
         self.queue = queue
@@ -482,6 +496,14 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                         characteristicUUID: characteristicUUID
                     )
                     guard request.isPending else { return }
+                    #if BOTA_LOCAL_MODE
+                    if self.localControl == key,
+                       self.localRetired || !withResponse || self.subscriptions[key] == nil || !characteristic.isNotifying {
+                        request.fail(LocalBLEFailure.lost)
+                        self.retireLocalOnQueue(id)
+                        return
+                    }
+                    #endif
                     guard withResponse else {
                         peripheral.writeValue(data, for: characteristic, type: .withoutResponse)
                         request.succeed(())
@@ -494,6 +516,9 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                     }
                     // A device can notify before the write acknowledgement arrives.
                     self.subscriptions[key]?.willSubmit(data)
+                    #if BOTA_LOCAL_MODE
+                    if self.localControl == key { self.localStartedWrite = true }
+                    #endif
                     peripheral.writeValue(data, for: characteristic, type: .withResponse)
                 } catch {
                     request.fail(error)
@@ -511,7 +536,14 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
         afterWrite: Data?
     ) async throws -> AsyncThrowingStream<Data, Error> {
         let id = try uuid(peripheralID)
+        #if BOTA_LOCAL_MODE
+        let bounded = await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.localControl != nil) }
+        }
+        let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: bounded ? .bufferingOldest(64) : .unbounded)
+        #else
         let pair = AsyncThrowingStream<Data, Error>.makeStream()
+        #endif
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
@@ -557,6 +589,9 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
     }
 
     private func peripheral(_ id: UUID) -> CBPeripheral? {
+        #if BOTA_LOCAL_MODE
+        if localRetired { return nil }
+        #endif
         if let known = peripherals[id] { return known }
         let retrieved = manager.retrievePeripherals(withIdentifiers: [id]).first
         if let retrieved {
@@ -624,6 +659,9 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
 extension CoreBluetoothDriver: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central.state != .poweredOn else { return }
+        #if BOTA_LOCAL_MODE
+        if let localControl { retireLocalOnQueue(localControl.peripheralID) }
+        #endif
         connections.clear(error: CentralDriverError.bluetoothUnavailable)
         scanContinuation?.finish(throwing: CentralDriverError.bluetoothUnavailable)
         scanContinuation = nil
@@ -668,6 +706,14 @@ extension CoreBluetoothDriver: CBCentralManagerDelegate {
 }
 
 extension CoreBluetoothDriver: CBPeripheralDelegate {
+    #if BOTA_LOCAL_MODE
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        if localControl?.peripheralID == peripheral.identifier {
+            retireLocalOnQueue(peripheral.identifier)
+        }
+    }
+    #endif
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let continuation = serviceContinuations.removeValue(forKey: peripheral.identifier) else { return }
         if let error {
@@ -720,6 +766,16 @@ extension CoreBluetoothDriver: CBPeripheralDelegate {
         case .unowned:
             break
         }
+        #if BOTA_LOCAL_MODE
+        if key == localControl {
+            guard error == nil, let value = characteristic.value, !value.isEmpty,
+                  localStartedWrite, let receiver = subscriptions[key], receiver.enqueueLocal(value) else {
+                retireLocalOnQueue(peripheral.identifier)
+                return
+            }
+            return
+        }
+        #endif
         if let error {
             subscriptions.removeValue(forKey: key)?.finish(throwing: error)
         } else if let value = characteristic.value {
@@ -735,13 +791,104 @@ extension CoreBluetoothDriver: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard let key = currentKey(peripheral, characteristic) else { return }
-        guard let setup = notificationSetups.removeValue(forKey: key) else { return }
+        guard let setup = notificationSetups.removeValue(forKey: key) else {
+            #if BOTA_LOCAL_MODE
+            if key == localControl, error != nil || !characteristic.isNotifying {
+                retireLocalOnQueue(peripheral.identifier)
+            }
+            #endif
+            return
+        }
         if let error {
             subscriptions.removeValue(forKey: key)?.finish(throwing: error)
             setup.continuation.resume(throwing: error)
             return
         }
+        #if BOTA_LOCAL_MODE
+        if key == localControl, setup.enabling != characteristic.isNotifying {
+            subscriptions.removeValue(forKey: key)?.finish(throwing: LocalBLEFailure.profile)
+            setup.continuation.resume(throwing: LocalBLEFailure.profile)
+            return
+        }
+        #endif
         if !setup.enabling { subscriptions.removeValue(forKey: key)?.finish() }
         setup.continuation.resume()
     }
 }
+
+#if BOTA_LOCAL_MODE
+extension CoreBluetoothDriver: LocalBLEDriver {
+    func prepareForLocal() async throws {
+        // CBCentralManager starts in .unknown. The host imposes the outer deadline.
+        while true {
+            try Task.checkCancellation()
+            let ready: Bool = try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    guard !self.localRetired else { return continuation.resume(throwing: LocalBLEFailure.lost) }
+                    switch self.manager.state {
+                    case .poweredOn: continuation.resume(returning: true)
+                    case .unknown, .resetting: continuation.resume(returning: false)
+                    default: continuation.resume(throwing: CentralDriverError.bluetoothUnavailable)
+                    }
+                }
+            }
+            if ready { return }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+    }
+
+    func validateLocalProfile(_ profile: LocalBLEProfile, peripheralID: String) async throws {
+        let id = try uuid(peripheralID)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                guard let services = self.peripherals[id]?.services, !self.localRetired else {
+                    return continuation.resume(throwing: LocalBLEFailure.lost)
+                }
+                // Keep the Local qualification profile strict. Reject duplicates
+                // or mismatched services before the first ATT read, including serial aliases.
+                let values = services.flatMap { $0.characteristics ?? [] }
+                for (i, field) in profile.reads.enumerated() {
+                    let matches = values.filter { $0.uuid == CBUUID(string: field.characteristic) }
+                    if matches.isEmpty, i == 1 || i == 2 { continue }
+                    guard matches.count == 1, matches[0].service?.uuid == CBUUID(string: field.service),
+                          matches[0].properties.contains(.read) else {
+                        return continuation.resume(throwing: LocalBLEFailure.profile)
+                    }
+                }
+                let control = CBUUID(string: profile.control)
+                let matches = values.filter { $0.uuid == control }
+                // If notify and indicate are both offered, CoreBluetooth selects notify.
+                guard matches.count == 1, matches[0].service?.uuid == CBUUID(string: profile.service),
+                      matches[0].properties.contains([.write, .indicate]),
+                      !matches[0].properties.contains(.notify) else {
+                    return continuation.resume(throwing: LocalBLEFailure.profile)
+                }
+                self.localControl = CharacteristicKey(peripheralID: id, serviceUUID: CBUUID(string: profile.service), characteristicUUID: control)
+                continuation.resume()
+            }
+        }
+    }
+
+    func retireLocal(peripheralID: String, identity: String?) async {
+        guard let id = UUID(uuidString: peripheralID) else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                defer { continuation.resume() }
+                if let identity, let live = self.connections.identity(id), live != identity { return }
+                self.retireLocalOnQueue(id)
+            }
+        }
+    }
+
+    private func retireLocalOnQueue(_ id: UUID) {
+        guard !localRetired else { return }
+        localRetired = true
+        let failure = CentralDriverError.disconnected(id.uuidString)
+        connections.didDisconnect(id, error: failure)
+        failPending(id, error: failure)
+        if let peripheral = peripherals[id], peripheral.state != .disconnected {
+            manager.cancelPeripheralConnection(peripheral)
+        }
+    }
+}
+#endif
