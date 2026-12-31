@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- React Native reads a firmware file's metadata once per transfer pass instead
+  of before every chunk. Bluetooth firmware updates no longer slow down in apps
+  whose file port computes checksums for metadata.
+
 - Swift and Kotlin now verify the protected BLE link on each connection,
   reconnect and firmware update recovery. Flutter uses the same native checks.
   Devices must support [LINK_SECURITY](FIRMWARE_PROTOCOL.md#ble-link-security).
