@@ -20,8 +20,9 @@ specification or proof that every firmware build or SDK package enables them.
 
 ## BLE link security
 
-The generated RN App connection profile requires OS pairing/bonding and current
-link encryption before initialization or sensitive GATT. This source contract
+The secure React Native runtime and the Swift and Kotlin SDKs, including
+Flutter through its native adapters, require OS pairing and current link
+encryption before initialization or sensitive GATT. This source contract
 requires firmware implementation and joint acceptance before release; it does
 not establish support in existing device images. Business binding and HPKE
 credential envelopes keep their existing ordering and formats.

@@ -5,6 +5,7 @@ import dev.bota.sdk.BotaOperation
 import dev.bota.sdk.BotaSDKError
 import dev.bota.sdk.internal.bluetooth.BluetoothTransportException
 import dev.bota.sdk.internal.bluetooth.EncryptedUploadV2TransferReceiverException
+import dev.bota.sdk.internal.bluetooth.FirmwareLinkSecurityException
 import dev.bota.sdk.internal.core.CoreCancellationId
 import dev.bota.sdk.internal.core.CoreEffect
 import dev.bota.sdk.internal.core.CoreEffectKind
@@ -81,6 +82,14 @@ class HostEffectExecutorTest {
         }
         val events = executor(invalidPorts).execute(connect).toList()
         assertEquals(listOf(HostEventKind.BleConnected, HostEventKind.BleFailed), events.map { it.kind })
+    }
+
+    @Test
+    fun otaSecurityFailureRetainsTheTerminalPlatformCode() = runTest {
+        val failed = ports(mutableListOf()) { flow { throw FirmwareLinkSecurityException() } }
+        val event = executor(failed).execute(effect(CoreEffectKind.BluetoothRead)).toList().single()
+        assertEquals(HostEventKind.BleFailed, event.kind)
+        assertEquals(-5306L, event.packet.requiredSigned(52))
     }
 
     @Test

@@ -13,6 +13,7 @@ final class HostCall {
 
 final class InMemoryBotaHostApi extends BotaHostApi {
   Completer<void>? wifiRefresh;
+  Completer<BotaCountryConfigurationResultMessage>? countryResult;
   Future<void> Function(String, String, String)? savedGrant;
   Future<void> Function(String operationId, String action, String? uuid)?
   command;
@@ -391,9 +392,9 @@ final class InMemoryBotaHostApi extends BotaHostApi {
     String operationId,
     String serialNumber,
     BotaReconnectHintMessage hint,
-  ) async {
+  ) {
     _record('reconnect', operationId, <Object>[serialNumber, hint]);
-    return connectedDeviceMessage();
+    return connectCompleter?.future ?? Future.value(connectedDeviceMessage());
   }
 
   @override
@@ -609,6 +610,7 @@ final class InMemoryBotaHostApi extends BotaHostApi {
     BotaCountryConfigurationDeliveryMessage delivery,
   ) async {
     _record('applyCountryConfiguration', operationId, delivery);
+    if (countryResult case final pending?) return pending.future;
     return BotaCountryConfigurationResultMessage(
       result: 0,
       bindingGeneration: delivery.bindingGeneration,

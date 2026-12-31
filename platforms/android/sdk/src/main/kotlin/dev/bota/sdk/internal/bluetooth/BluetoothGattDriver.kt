@@ -73,6 +73,23 @@ internal class BluetoothGattDriver(
         Unit
     }
 
+    // The enclosing verification deadline allows time for the system pairing dialog.
+    suspend fun ensureBond(peripheralId: String, expected: Long) = queue.run(peripheralId) {
+        requireGeneration(peripheralId, expected)
+        platform.ensureBond(peripheralId, expected)
+    }
+
+    suspend fun readOnLink(
+        peripheralId: String, expected: Long, service: UUID, characteristic: UUID,
+    ): ByteArray = operation(peripheralId) {
+        requireGeneration(peripheralId, expected)
+        validate(peripheralId, expected, platform.read(peripheralId, expected, service, characteristic))
+    }
+
+    private fun requireGeneration(peripheralId: String, expected: Long) {
+        if (generation(peripheralId) != expected) throw BluetoothTransportException(409, "BLE connection replaced")
+    }
+
     override suspend fun discoverServices(peripheralId: String) = operation(peripheralId) {
         val generation = generation(peripheralId)
         val discovery = validate(peripheralId, generation, platform.discoverServices(peripheralId, generation))
@@ -96,6 +113,7 @@ internal class BluetoothGattDriver(
         characteristicUuid: UUID,
         value: ByteArray,
         withResponse: Boolean,
+        onSubmit: (() -> Unit)?,
     ) = operation(peripheralId) {
         val generation = generation(peripheralId)
         validate(
@@ -109,6 +127,7 @@ internal class BluetoothGattDriver(
                 value,
                 withResponse,
                 writeApi,
+                onSubmit,
             ),
         )
     }
@@ -157,6 +176,12 @@ internal class BluetoothGattDriver(
     override suspend fun disconnect(peripheralId: String) {
         queue.cancel(peripheralId)
         val generation = synchronized(generationLock) { generations[peripheralId] } ?: return
+        disconnectGeneration(peripheralId, generation)
+    }
+
+    // A failed verification must never cancel the queue or disconnect a new GATT for the same address.
+    suspend fun disconnectGeneration(peripheralId: String, generation: Long) {
+        if (synchronized(generationLock) { generations[peripheralId] != generation }) return
         try {
             withTimeout(operationTimeoutMilliseconds) {
                 validate(peripheralId, generation, platform.disconnect(peripheralId, generation))

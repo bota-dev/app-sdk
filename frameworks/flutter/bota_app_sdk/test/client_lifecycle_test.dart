@@ -568,6 +568,99 @@ void main() {
     }
   });
 
+  for (final operation in [BotaOperation.connect, BotaOperation.reconnect]) {
+    test(
+      '${operation.name} propagates native link verification failure',
+      () async {
+        final link = Completer<BotaConnectedDeviceMessage>();
+        final host = InMemoryBotaHostApi()..connectCompleter = link;
+        final client = BotaDeviceClient.forTesting(
+          PigeonBotaPlatform(hostApi: host),
+        );
+        await client.configure();
+        addTearDown(client.destroy);
+        final pending = operation == BotaOperation.connect
+            ? client.devices.connect(discoveredDevice)
+            : client.devices.reconnect(connectedDevice.serialNumber);
+        final failure = BotaSdkException(
+          code: BotaErrorCode.connectionFailed,
+          operation: operation,
+          retryable: false,
+          detail: 'Link verification failed.',
+        );
+        final rejected = expectLater(pending, throwsA(failure));
+        link.completeError(_nativeFailure(failure));
+        await rejected;
+        expect(host.methodNames, ['configure', operation.name]);
+      },
+    );
+  }
+
+  test('country application propagates a rejected native RESULT', () async {
+    final receipt = Completer<BotaCountryConfigurationResultMessage>();
+    final host = InMemoryBotaHostApi()..countryResult = receipt;
+    final client = BotaDeviceClient.forTesting(
+      PigeonBotaPlatform(hostApi: host),
+    );
+    await client.configure();
+    addTearDown(client.destroy);
+    const failure = BotaSdkException(
+      code: BotaErrorCode.protocolRejected,
+      operation: BotaOperation.provision,
+      retryable: false,
+      protocolStatus: 5,
+      detail: 'Device rejected the signed document.',
+    );
+    final rejected = expectLater(
+      client.wifi.applyCountryConfiguration(connectedDevice, _countryDelivery),
+      throwsA(failure),
+    );
+    receipt.completeError(_nativeFailure(failure));
+    await rejected;
+    expect(host.methodNames, ['configure', 'applyCountryConfiguration']);
+  });
+
+  test('Wi-Fi scan cannot overtake a pending native country refresh', () async {
+    final receipt = Completer<void>();
+    final host = InMemoryBotaHostApi()..wifiRefresh = receipt;
+    final client = BotaDeviceClient.forTesting(
+      PigeonBotaPlatform(hostApi: host),
+    );
+    await client.configure();
+    addTearDown(client.destroy);
+    final session = await client.wifi.setupSession(
+      connectedDevice,
+      deviceId: 'dev_verified',
+      bindingGeneration: 7,
+      post: (_, _) async => {},
+    );
+    const failure = BotaSdkException(
+      code: BotaErrorCode.timeout,
+      operation: BotaOperation.provision,
+      retryable: true,
+      detail: 'Timed out waiting for the signed document result.',
+    );
+    final rejected = expectLater(session.onReconnect(), throwsA(failure));
+    await expectLater(
+      session.scan(),
+      throwsA(
+        isA<BotaSdkException>().having(
+          (error) => error.code,
+          'code',
+          BotaErrorCode.operationInProgress,
+        ),
+      ),
+    );
+    receipt.completeError(_nativeFailure(failure));
+    await rejected;
+    expect(host.methodNames, [
+      'configure',
+      'openWifiSetup',
+      'wifiSetupOnReconnect',
+    ]);
+    await session.close();
+  });
+
   test(
     'country and secure WiFi preserve the signed fields and one-use grant',
     () async {
@@ -578,18 +671,7 @@ void main() {
       await client.configure();
       final result = await client.wifi.applyCountryConfiguration(
         connectedDevice,
-        const BotaCountryConfigurationDelivery(
-          protocolVersion: 1,
-          bindingGeneration: 7,
-          countryAlpha2: 'GB',
-          countryRevision: '9007199254740993',
-          expectedFirmwareVersion: '1.2.0',
-          document: BotaCountryConfigurationDocument(
-            format: 'bota-country-config-v1',
-            encoding: 'base64url',
-            data: 'document',
-          ),
-        ),
+        _countryDelivery,
       );
       expect(result.result, 0);
       expect(result.bindingGeneration, 7);
@@ -797,6 +879,30 @@ void main() {
     },
   );
 }
+
+const _countryDelivery = BotaCountryConfigurationDelivery(
+  protocolVersion: 1,
+  bindingGeneration: 7,
+  countryAlpha2: 'GB',
+  countryRevision: '9007199254740993',
+  expectedFirmwareVersion: '1.2.0',
+  document: BotaCountryConfigurationDocument(
+    format: 'bota-country-config-v1',
+    encoding: 'base64url',
+    data: 'document',
+  ),
+);
+
+PlatformException _nativeFailure(BotaSdkException failure) => PlatformException(
+  code: 'bota_sdk_error',
+  details: BotaErrorMessage(
+    code: BotaErrorCodeMessage(name: failure.code.name),
+    operation: BotaOperationMessage(name: failure.operation.name),
+    retryable: failure.retryable,
+    protocolStatus: failure.protocolStatus,
+    detail: failure.detail,
+  ),
+);
 
 Future<Object> _captureError(Future<Object?> future) async {
   try {

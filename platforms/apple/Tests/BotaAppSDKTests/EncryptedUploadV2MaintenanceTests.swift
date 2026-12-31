@@ -298,7 +298,7 @@ final class EncryptedUploadV2MaintenanceTests: XCTestCase {
             engine: TransferWorkflowRunner { _ in [] }, capabilities: .all, connection: connection,
             disconnect: { _ in },
             directWrite: { _, _, _, _ in await calls.append("legacy") },
-            directSubscribe: { _, _, _ in AsyncThrowingStream { $0.yield(Data()); $0.finish() } },
+            directSubscribe: { _, _, _, _ in AsyncThrowingStream { $0.yield(Data()); $0.finish() } },
             readEncryptedUploadV2Capabilities: { _ in Self.capability },
             listEncryptedUploadV2Recordings: { _ in await calls.append("v2"); return [Self.recording] },
             parseRecordingList: { _ in [Self.legacy("00112233"), Self.legacy("11223344")] },

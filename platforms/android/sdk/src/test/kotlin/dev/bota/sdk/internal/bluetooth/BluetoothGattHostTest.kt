@@ -10,6 +10,7 @@ import dev.bota.sdk.model.DiscoveredDevice
 import dev.bota.sdk.model.ConnectedDevice
 import dev.bota.sdk.internal.core.CoreEffect
 import dev.bota.sdk.internal.core.CoreEffectKind
+import dev.bota.sdk.internal.core.CoreModelMapper
 import dev.bota.sdk.internal.jni.NativePacket
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -61,6 +62,109 @@ class BluetoothGattHostTest {
     }
 
     @Test
+    fun otaCannotReadReconnectedFirmwareWithoutSecurityAdmission() = runTest {
+        for (secure in listOf(true, false)) {
+            val platform = FakeBluetoothPlatform(securityProof = if (secure) byteArrayOf(1, 1, 16, 0) else ByteArray(4))
+            CoreModelMapper().use { mapper ->
+                val host = BluetoothGattHost(
+                    BluetoothGattDriver(platform), BluetoothPermissionChecker(platform.apiLevel) { true }, mapper = mapper,
+                )
+                host.execute(effect(CoreEffectKind.BluetoothConnect, operation = 10, peripheralId = "device")).toList()
+                host.execute(effect(
+                    CoreEffectKind.BluetoothRead, operation = 10, serviceUuid = "180A", characteristicUuid = "2A25",
+                )).toList()
+                val firmware = runCatching {
+                    host.execute(effect(
+                        CoreEffectKind.BluetoothRead, operation = 10, serviceUuid = "180A", characteristicUuid = "2A26",
+                    )).toList()
+                }
+                assertEquals(secure, firmware.isSuccess)
+                if (!secure) assertEquals(-5306, (firmware.exceptionOrNull() as BluetoothTransportException).platformCode)
+                assertEquals(listOf("read:device", "bond:device", "read:device"),
+                    platform.calls.filter { it.startsWith("read:") || it.startsWith("bond:") }.take(3))
+                val expected = listOf(BotaBluetoothUUIDs.SerialNumber, BotaBluetoothUUIDs.LinkSecurity)
+                assertEquals(if (secure) expected + BotaBluetoothUUIDs.FirmwareRevision else expected,
+                    platform.readUuids.map { it.second })
+                assertEquals(!secure, platform.disconnected.isNotEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun firmwarePollsCheckSecurityOnlyOnTheFirstReadAfterEmbeddedReconnect() = runTest {
+        val platform = FakeBluetoothPlatform(securityProof = byteArrayOf(1, 1, 16, 0))
+        val driver = BluetoothGattDriver(platform)
+        CoreModelMapper().use { mapper ->
+            val host = BluetoothGattHost(driver, BluetoothPermissionChecker(platform.apiLevel) { true }, mapper = mapper)
+            suspend fun read(uuid: String, operation: Int = 10) {
+                host.execute(effect(
+                    CoreEffectKind.BluetoothRead, operation = operation, serviceUuid = "180A", characteristicUuid = uuid,
+                )).toList()
+            }
+            host.execute(effect(CoreEffectKind.BluetoothConnect, operation = 5, peripheralId = "device")).toList()
+            read("2A25", 5)
+            read("2A26")
+            assertEquals(0, platform.calls.count { it == "bond:device" })
+            host.execute(effect(CoreEffectKind.BluetoothConnect, operation = 10, peripheralId = "device")).toList()
+            read("2A25")
+            read("2A26")
+            read("2A26")
+            read("2A25")
+            read("2A26")
+            assertEquals(1, platform.calls.count { it == "bond:device" })
+            assertEquals(1, platform.readUuids.count { it.second == BotaBluetoothUUIDs.LinkSecurity })
+            platform.nextStatus = 133
+            val failedRead = runCatching { read("2A26") }.exceptionOrNull() as BluetoothTransportException
+            assertEquals(133, failedRead.platformCode)
+        }
+    }
+
+    @Test
+    fun otaCannotAdmitReplacementBetweenSerialAndFirmwareReads() = runTest {
+        val platform = FakeBluetoothPlatform(securityProof = byteArrayOf(1, 1, 16, 0))
+        val driver = BluetoothGattDriver(platform)
+        CoreModelMapper().use { mapper ->
+            val host = BluetoothGattHost(driver, BluetoothPermissionChecker(platform.apiLevel) { true }, mapper = mapper)
+            host.execute(effect(CoreEffectKind.BluetoothConnect, operation = 10, peripheralId = "device")).toList()
+            host.execute(effect(
+                CoreEffectKind.BluetoothRead, operation = 10, serviceUuid = "180A", characteristicUuid = "2A25",
+            )).toList()
+            driver.connect("device")
+            val failure = runCatching {
+                host.execute(effect(
+                    CoreEffectKind.BluetoothRead, operation = 10, serviceUuid = "180A", characteristicUuid = "2A26",
+                )).toList()
+            }
+            assertEquals(409, (failure.exceptionOrNull() as BluetoothTransportException).platformCode)
+            assertEquals(listOf(BotaBluetoothUUIDs.SerialNumber), platform.readUuids.map { it.second })
+            assertEquals(2L, driver.connectionGeneration("device"))
+            assertTrue(platform.disconnected.isEmpty())
+        }
+    }
+
+    @Test
+    fun serialReceiptBelongsToItsWorkflowAndCleanupCannotTouchNewGeneration() = runTest {
+        val platform = FakeBluetoothPlatform()
+        val driver = BluetoothGattDriver(platform)
+        val host = BluetoothGattHost(driver, BluetoothPermissionChecker(platform.apiLevel) { true })
+        host.execute(effect(CoreEffectKind.BluetoothConnect, operation = 5, peripheralId = "device")).toList()
+        host.execute(effect(
+            CoreEffectKind.BluetoothRead, operation = 5, serviceUuid = "180A", characteristicUuid = "2A25",
+        )).toList()
+        assertEquals("1", host.serialConnectionIdentity("device", UUID(2, 3)))
+        assertEquals(null, host.serialConnectionIdentity("device", UUID(2, 4)))
+        driver.connect("device")
+        assertTrue(runCatching { driver.ensureBond("device", 1) }.isFailure)
+        assertTrue(runCatching {
+            driver.readOnLink("device", 1, BotaBluetoothUUIDs.AuthService, BotaBluetoothUUIDs.LinkSecurity)
+        }.isFailure)
+        driver.disconnectGeneration("device", 1)
+        assertEquals(2L, driver.connectionGeneration("device"))
+        assertTrue(platform.disconnected.isEmpty())
+        assertEquals(listOf(BotaBluetoothUUIDs.SerialNumber), platform.readUuids.map { it.second })
+    }
+
+    @Test
     fun subscriptionsPreserveTheCoreCharacteristicIdentityInCallbacks() = runTest {
         val platform = FakeBluetoothPlatform()
         val host = host(platform)
@@ -96,11 +200,11 @@ class BluetoothGattHostTest {
 
     @Test
     fun notificationOverflowTerminatesTheStreamInsteadOfDroppingSilently() = runTest {
-        val buffer = AndroidNotificationBuffer(capacity = 1)
+        val buffer = AndroidNotificationBuffer(generation = 7, capacity = 1)
         buffer.offer(byteArrayOf(1))
         buffer.offer(byteArrayOf(2))
 
-        val error = runCatching { buffer.flow(7).toList() }.exceptionOrNull()
+        val error = runCatching { buffer.flow().toList() }.exceptionOrNull()
 
         assertTrue(error.toString(), error is BluetoothTransportException)
     }
@@ -123,9 +227,9 @@ class BluetoothGattHostTest {
 
     @Test
     fun notificationBufferBroadcastsEveryValueToEveryCollector() = runTest {
-        val buffer = AndroidNotificationBuffer(capacity = 2)
-        val first = async(start = CoroutineStart.UNDISPATCHED) { buffer.flow(7).take(2).toList() }
-        val second = async(start = CoroutineStart.UNDISPATCHED) { buffer.flow(7).take(2).toList() }
+        val buffer = AndroidNotificationBuffer(generation = 7, capacity = 2)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { buffer.flow().take(2).toList() }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { buffer.flow().take(2).toList() }
 
         buffer.offer(byteArrayOf(1))
         buffer.offer(byteArrayOf(2))
@@ -642,6 +746,7 @@ private class FakeBluetoothPlatform(
     private val initialConnected: List<BluetoothAdvertisement> = emptyList(),
     private val scans: Flow<BluetoothAdvertisement> = flowOf(),
     private val negotiatedMtu: Int = 517,
+    private val securityProof: ByteArray = byteArrayOf(3),
 ) : AndroidBluetoothPlatform {
     val calls = mutableListOf<String>()
     val connected = mutableListOf<String>()
@@ -677,6 +782,10 @@ private class FakeBluetoothPlatform(
         return result(generation, negotiatedMtu)
     }
 
+    override suspend fun ensureBond(peripheralId: String, generation: Long) {
+        calls += "bond:$peripheralId"
+    }
+
     override suspend fun discoverServices(peripheralId: String, generation: Long): GattResult<GattDiscovery> {
         calls += "discover:$peripheralId:$generation"
         return result(generation, GattDiscovery(setOf(Service), setOf(GattCharacteristic(Service, Characteristic))))
@@ -691,7 +800,7 @@ private class FakeBluetoothPlatform(
         if (suspendReads) CompletableDeferred<Unit>().await()
         calls += "read:$peripheralId"
         readUuids += serviceUuid to characteristicUuid
-        return result(generation, byteArrayOf(3))
+        return result(generation, if (characteristicUuid == BotaBluetoothUUIDs.LinkSecurity) securityProof else byteArrayOf(3))
     }
 
     override suspend fun write(
@@ -702,8 +811,10 @@ private class FakeBluetoothPlatform(
         value: ByteArray,
         withResponse: Boolean,
         api: GattWriteApi,
+        onSubmit: (() -> Unit)?,
     ): GattResult<Unit> {
         writeGate[peripheralId]?.await()
+        onSubmit?.invoke()
         calls += "write:${api.name}"
         return result(generation, Unit)
     }

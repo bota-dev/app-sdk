@@ -74,7 +74,10 @@ public actor WiFiManager {
         let (kind, bytes) = try link.mapper.prepareCountry(delivery, firmware: firmware, capacity: link.capacity, deviceID: deviceID)
         let writer = EncryptedUploadV2SignedBlobWriter(
             mapper: link.mapper, maximumWriteLength: { _ in link.capacity },
-            subscribe: { _ in try await link.subscribe(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2) },
+            subscribe: { _, commit in
+                try await link.subscribe(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2,
+                                         afterWrite: commit)
+            },
             write: { _, frame in try await link.write(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2, frame) },
             unsubscribe: { _ in try await link.unsubscribe(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2) }
         )

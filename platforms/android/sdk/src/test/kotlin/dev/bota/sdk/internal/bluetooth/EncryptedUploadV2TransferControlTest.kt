@@ -687,7 +687,9 @@ private class ControlDriver(
         characteristicUuid: UUID,
         value: ByteArray,
         withResponse: Boolean,
+        onSubmit: (() -> Unit)?,
     ) {
+        onSubmit?.invoke()
         writeCount += 1
         startReplyPending.getAndSet(null)?.let { attached ->
             withTimeout(5_000) { attached.await() }

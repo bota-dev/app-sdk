@@ -3,7 +3,7 @@ import Foundation
 
 actor EncryptedUploadV2SignedBlobWriter {
     typealias MaximumWriteLength = @Sendable (String) async throws -> Int
-    typealias Subscribe = @Sendable (String) async throws -> AsyncThrowingStream<Data, Error>
+    typealias Subscribe = @Sendable (String, Data) async throws -> AsyncThrowingStream<Data, Error>
     typealias Write = @Sendable (String, Data) async throws -> Void
     typealias Unsubscribe = @Sendable (String) async throws -> Void
 
@@ -39,11 +39,12 @@ actor EncryptedUploadV2SignedBlobWriter {
         self.init(
             mapper: mapper,
             maximumWriteLength: { try await bluetooth.maximumWriteValueLength(peripheralID: $0) },
-            subscribe: { peripheralID in
+            subscribe: { peripheralID, commit in
                 try await bluetooth.subscribe(
                     peripheralID: peripheralID,
                     serviceUUID: BotaBluetoothUUIDs.storageService,
-                    characteristicUUID: BotaBluetoothUUIDs.transferSignedBlobV2
+                    characteristicUUID: BotaBluetoothUUIDs.transferSignedBlobV2,
+                    afterWrite: commit
                 )
             },
             write: { peripheralID, data in
@@ -118,7 +119,9 @@ actor EncryptedUploadV2SignedBlobWriter {
             throw Self.error(code: .invalidInput, detail: "platform write limit cannot carry signed-blob DATA")
         }
 
-        let notifications = try await subscribe(peripheralID)
+        // Subscribe before BEGIN, accepting notifications only once the transport
+        // submits this exact Rust-encoded COMMIT on the same characteristic.
+        let notifications = try await subscribe(peripheralID, commit)
         var began = false
         var receivedTerminalResult = false
         var cleanupAttempted = false

@@ -1,23 +1,46 @@
 package dev.bota.sdk.internal.bluetooth
 
 import dev.bota.sdk.BotaOperation
+import dev.bota.sdk.internal.core.CoreCancellationId
 import dev.bota.sdk.internal.core.CoreEffect
 import dev.bota.sdk.internal.core.CoreEffectKind
 import dev.bota.sdk.internal.core.CoreField
 import dev.bota.sdk.internal.core.HostEventKind
+import dev.bota.sdk.internal.core.CoreModelMapper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import dev.bota.sdk.internal.host.BluetoothHost
 import dev.bota.sdk.internal.host.CoreHostEventPayload
 import dev.bota.sdk.internal.host.NativeHostException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 
+// Reserved by the OTA reducer. A security rejection must not restart system pairing.
+internal class FirmwareLinkSecurityException : BluetoothTransportException(
+    -5306, "BLE link verification failed during firmware update",
+)
+
 internal class BluetoothGattHost(
-    private val driver: BluetoothDriver,
+    private val driver: BluetoothGattDriver,
     private val permissions: BluetoothPermissionChecker,
     private val radioArbiter: RadioArbiter = RadioArbiter(),
+    private val mapper: CoreModelMapper? = null,
 ) : BluetoothHost {
+    // The core serializes connection workflows. Remember the link that supplied the public
+    // serial, not whichever link happens to exist when persistence or the UI callback finishes.
+    private data class SerialRead(
+        val id: String, val generation: Long, val command: CoreCancellationId, val pendingSecurity: Boolean,
+    )
+    private val serialRead = AtomicReference<SerialRead?>()
+
+    fun serialConnectionIdentity(id: String, command: UUID): String? = serialRead.get()
+        ?.takeIf { it.id == id && it.command == CoreCancellationId(command) }
+        ?.generation?.toString()
+
     override fun execute(effect: CoreEffect): Flow<CoreHostEventPayload> = flow {
         when (effect.kind) {
             CoreEffectKind.BluetoothStartScan -> scan(effect) { emit(it) }
@@ -43,7 +66,23 @@ internal class BluetoothGattHost(
             CoreEffectKind.BluetoothRead -> {
                 val characteristic = characteristic(effect)
                 permissions.requireConnect(effect.operation.toBotaOperation())
-                val value = driver.read(characteristic.peripheralId, characteristic.service, characteristic.characteristic)
+                // OTA embeds its own reconnect in Rust. Its verified serial is followed by a
+                // firmware read without a public DeviceManager connection notification.
+                val (id, service, uuid) = characteristic
+                val value = when {
+                    service == BotaBluetoothUUIDs.DeviceInformationService && uuid == BotaBluetoothUUIDs.SerialNumber -> {
+                        val generation = driver.connectionGeneration(id)
+                        driver.readOnLink(id, generation, service, uuid).also {
+                            val previous = serialRead.get()?.takeIf { it.id == id && it.generation == generation }
+                            val pending = previous?.pendingSecurity ?: (effect.operation.toBotaOperation() == BotaOperation.UpdateFirmware)
+                            serialRead.set(SerialRead(id, generation, effect.cancellationId, pending))
+                        }
+                    }
+                    effect.operation.toBotaOperation() == BotaOperation.UpdateFirmware &&
+                        service == BotaBluetoothUUIDs.DeviceInformationService &&
+                        uuid == BotaBluetoothUUIDs.FirmwareRevision -> readFirmwareOnVerifiedLink(id)
+                    else -> driver.read(id, service, uuid)
+                }
                 emit(CoreHostEventPayload(HostEventKind.BleReadCompleted, listOf(CoreField.Bytes(30, value))))
             }
             CoreEffectKind.BluetoothWrite -> {
@@ -131,6 +170,41 @@ internal class BluetoothGattHost(
             CoreEffectKind.EncryptedUploadV2AwaitReceipt,
             CoreEffectKind.EncryptedUploadV2ConfirmWithReceipt,
             CoreEffectKind.EncryptedUploadV2Abort -> invalid("non-Bluetooth effect reached BluetoothGattHost")
+        }
+    }
+
+    private suspend fun readFirmwareOnVerifiedLink(peripheralId: String): ByteArray {
+        val link = serialRead.get()?.takeIf { it.id == peripheralId }
+            ?: throw BluetoothTransportException(409, "BLE serial was not read for this connection")
+        if (link.pendingSecurity) {
+            verifyFirmwareLink(peripheralId, link.generation)
+            if (!serialRead.compareAndSet(link, link.copy(pendingSecurity = false))) {
+                throw BluetoothTransportException(409, "BLE connection changed during verification")
+            }
+        }
+        return driver.readOnLink(
+            peripheralId, link.generation, BotaBluetoothUUIDs.DeviceInformationService, BotaBluetoothUUIDs.FirmwareRevision,
+        )
+    }
+
+    private suspend fun verifyFirmwareLink(peripheralId: String, generation: Long) {
+        fun ownsLink() = runCatching { driver.connectionGeneration(peripheralId) }.getOrNull() == generation
+        try {
+            verifyBleLink(
+                peripheralId, ::ownsLink, { driver.ensureBond(peripheralId, generation) },
+                { id, service, uuid -> driver.readOnLink(id, generation, service, uuid) }, checkNotNull(mapper),
+            )
+        } catch (error: Exception) {
+            // Transport loss and replacement remain eligible for normal OTA reconnect.
+            if (!ownsLink()) throw error
+            withContext(NonCancellable) {
+                runCatching { driver.disconnectGeneration(peripheralId, generation) }
+                if (driver.isCurrentDisconnectedGeneration(ConfirmedBluetoothDisconnect(peripheralId, generation))) {
+                    radioArbiter.release(peripheralId)
+                }
+            }
+            if (error is CancellationException) throw error
+            throw FirmwareLinkSecurityException()
         }
     }
 

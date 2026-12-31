@@ -6,12 +6,11 @@ import dev.bota.sdk.internal.host.EncryptedUploadV2HostException
 import dev.bota.sdk.internal.jni.NativeCore
 import dev.bota.sdk.internal.jni.NativePacket
 import java.util.UUID
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -57,6 +56,73 @@ class EncryptedUploadV2SignedBlobWriterTest {
 
         assertEquals(listOf("subscribe", "write", "write", "write", "unsubscribe"), driver.actions)
         mapper.close()
+    }
+
+    @Test
+    fun replacingTheGattDuringCommitInvalidatesAnOtherwiseSuccessfulResult() = runTest {
+        lateinit var driver: WaitingResultDriver
+        driver = WaitingResultDriver(onCommit = {
+            driver.generation = 2
+            listOf(BluetoothNotification(1, byteArrayOf(1)))
+        })
+        CoreModelMapper(SignedResultCore()).use { mapper ->
+            val writer = EncryptedUploadV2SignedBlobWriter(driver, mapper)
+            val error = runCatching {
+                writer.send("device", 1u, 7u, ByteArray(8), 408u, resultTimeoutMilliseconds = 100)
+            }.exceptionOrNull() as? EncryptedUploadV2HostException
+            assertEquals(12u, error?.errorCode)
+            assertEquals(listOf("subscribe", "write", "write", "write"), driver.actions)
+        }
+    }
+
+    @Test
+    fun queuedResultFromDataCannotAcknowledgeCommit() = runTest {
+        val driver = WaitingResultDriver(earlyResult = true)
+        val mapper = CoreModelMapper(SignedResultCore())
+        val writer = EncryptedUploadV2SignedBlobWriter(driver, mapper)
+        val error = runCatching {
+            writer.send("device", 1u, 7u, ByteArray(8), 408u, resultTimeoutMilliseconds = 100)
+        }.exceptionOrNull() as? EncryptedUploadV2HostException
+        assertEquals(15u, error?.errorCode)
+        assertEquals(1, driver.unsubscribeCount)
+        mapper.close()
+    }
+
+    @Test
+    fun countryResultRequiresCurrentGenerationKindAndWriteIdEvenBeforeCommitAck() = runTest {
+        val success = byteArrayOf(0x64, 2, 8, 0, 7, 0, 0, 0, 0, 0)
+        val driver = WaitingResultDriver(
+            beforeSubmit = success,
+            onCommit = {
+                listOf(
+                    BluetoothNotification(2, success),
+                    BluetoothNotification(1, byteArrayOf(0x64, 2, 1, 0, 7, 0, 0, 0, 0, 0)),
+                    BluetoothNotification(1, byteArrayOf(0x64, 2, 8, 0, 9, 0, 0, 0, 0, 0)),
+                    BluetoothNotification(1, byteArrayOf(0x64, 2, 8, 0, 7, 0, 0, 0, 19, 0)),
+                    BluetoothNotification(1, success),
+                )
+            },
+        )
+        CoreModelMapper().use { mapper ->
+            val writer = EncryptedUploadV2SignedBlobWriter(driver, mapper)
+            val error = runCatching {
+                writer.send("device", 8u, 7u, ByteArray(264), 408u, resultTimeoutMilliseconds = 100)
+            }.exceptionOrNull() as? EncryptedUploadV2HostException
+            assertEquals(19.toUShort(), error?.protocolStatus)
+            assertEquals(1, driver.unsubscribeCount)
+        }
+    }
+
+    @Test
+    fun countryAcceptsSuccessfulResultDuringCommitBeforeGattAck() = runTest {
+        val driver = WaitingResultDriver(onCommit = {
+            listOf(BluetoothNotification(1, byteArrayOf(0x64, 2, 8, 0, 7, 0, 0, 0, 0, 0)))
+        })
+        CoreModelMapper().use { mapper ->
+            val writer = EncryptedUploadV2SignedBlobWriter(driver, mapper)
+            writer.send("device", 8u, 7u, ByteArray(264), 408u, resultTimeoutMilliseconds = 100)
+            assertEquals(listOf("subscribe", "write", "write", "write", "write", "write", "unsubscribe"), driver.actions)
+        }
     }
 
     @Test
@@ -195,11 +261,17 @@ private class EncodingOnlyCore : NativeCore {
 
 private class WaitingResultDriver(
     private val immediateResult: Boolean = false,
+    private val earlyResult: Boolean = false,
+    private val beforeSubmit: ByteArray? = null,
+    private val onCommit: (() -> List<BluetoothNotification>)? = null,
     private val unmatchedResultCount: Int = 0,
     var failUnsubscribe: Boolean = false,
     private val abortDelayMilliseconds: Long = 0,
     private val unsubscribeDelayMilliseconds: Long = 0,
 ) : BluetoothDriver {
+    private val results = Channel<BluetoothNotification>(Channel.UNLIMITED)
+    var generation = 1L
+    override fun connectionGeneration(peripheralId: String): Long = generation
     var writeCount = 0
     var unsubscribeCount = 0
     var unsubscribeCompletedCount = 0
@@ -211,9 +283,24 @@ private class WaitingResultDriver(
         characteristicUuid: UUID,
         value: ByteArray,
         withResponse: Boolean,
+        onSubmit: (() -> Unit)?,
     ) {
+        if (onSubmit != null) {
+            beforeSubmit?.let { results.trySend(BluetoothNotification(1, it)).getOrThrow() }
+            onSubmit()
+            if (onCommit != null) {
+                onCommit().forEach { results.trySend(it).getOrThrow() }
+                delay(1) // Allow collection before the GATT write callback.
+            }
+        }
         writeCount += 1
         actions += "write"
+        if ((writeCount == 2 && earlyResult) || (writeCount == 3 && immediateResult)) {
+            results.trySend(BluetoothNotification(1, byteArrayOf(1))).getOrThrow()
+        }
+        if (writeCount == 3) repeat(unmatchedResultCount) {
+            results.trySend(BluetoothNotification(1, byteArrayOf(1))).getOrThrow()
+        }
         if (writeCount == 4 && abortDelayMilliseconds > 0) delay(abortDelayMilliseconds)
     }
 
@@ -223,11 +310,7 @@ private class WaitingResultDriver(
         characteristicUuid: UUID,
     ): Flow<BluetoothNotification> {
         actions += "subscribe"
-        return if (immediateResult) flowOf(BluetoothNotification(1, byteArrayOf(1)))
-        else if (unmatchedResultCount > 0) flow {
-            repeat(unmatchedResultCount) { emit(BluetoothNotification(1, byteArrayOf(1))) }
-        }
-        else flow { awaitCancellation() }
+        return results.receiveAsFlow()
     }
 
     override suspend fun unsubscribe(peripheralId: String, serviceUuid: UUID, characteristicUuid: UUID) {
