@@ -122,6 +122,39 @@ test('firmware metadata prevents reads beyond the exact verified blob', async ()
   assert.equal(fixture.calls.length, 0);
 });
 
+test('firmware metadata is read once per pass, not once per chunk', async () => {
+  const f = filesFixture();
+  const effects = new JsFileEffects(f.files, scope);
+  let reads = 0;
+  f.files.metadata = async handle => { reads += 1; return { durableUnits: f.sizes.get(handle.id) }; };
+  f.files.read = async (_handle, _offset, maximum) => new Uint8Array(maximum);
+  const chunk = (offset, owner = context, downloadId = '1') => effects.firmwareBlob(
+    { ReadChunk: { download_id: downloadId, offset: String(offset), max_length: 500 } }, owner);
+  f.sizes.set('firmware', '5000');
+  effects.registerFirmware('1', { id: 'firmware', kind: 'firmware', scope });
+  for (let offset = 0; offset < 5000; offset += 500) await chunk(offset);
+  assert.equal(reads, 1);
+  await assert.rejects(chunk(4600), error => error.code === 'invalid_firmware_read_bound');
+  assert.equal(reads, 1);
+
+  // Restarting at zero, another operation, another download and a replaced handle all read it again.
+  f.sizes.set('firmware', '400');
+  await assert.rejects(chunk(0), error => error.code === 'invalid_firmware_read_bound');
+  assert.equal(reads, 2);
+  f.sizes.set('firmware', '5000');
+  await chunk(500, { ...context, cancellationId: '02' });
+  assert.equal(reads, 3);
+  f.sizes.set('second', '5000');
+  effects.registerFirmware('2', { id: 'second', kind: 'firmware', scope });
+  await chunk(500, context, '2');
+  assert.equal(reads, 4);
+  effects.releaseFirmware('2');
+  f.sizes.set('replacement', '600');
+  effects.registerFirmware('2', { id: 'replacement', kind: 'firmware', scope });
+  await assert.rejects(chunk(500, context, '2'), error => error.code === 'invalid_firmware_read_bound');
+  assert.equal(reads, 5);
+});
+
 test('firmware diagnostics distinguish an empty retry file from a read exception without extra IO', async () => {
   const f = filesFixture(), rows = [];
   const effects = new JsFileEffects(f.files, scope, undefined, row => rows.push(row));

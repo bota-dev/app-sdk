@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- React Native reads a firmware file's metadata once per transfer pass instead
+  of before every chunk. Bluetooth firmware updates no longer slow down in apps
+  whose file port computes checksums for metadata.
+
 - Android, Apple, Web and React Native recording managers can authorize
   protected catalogs before data access. A separate recovery operation
   confirms published audio or relays sealed markers without uploading audio.
