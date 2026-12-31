@@ -1,5 +1,17 @@
 # React Native generated JavaScript runtime and OTA boundary
 
+## OTA recovery
+
+| Contract | Acceptance evidence | Status |
+| --- | --- | --- |
+| Narrow probes and verify full serial | Generated adapter tests for nearby devices, split packets, changed IDs, address conflicts, suffix collisions and rescan | Matched in source tests |
+| Interrupt only the pending attempt and join cleanup | Executor tests for matching ownership, order, late success and foreign IDs | Matched in source tests |
+| Reuse only a confirmed clean iOS cancellation | PLX tests for two receipts, still connected, missing, failed or stalled queries and non-iOS behavior | Matched with mocked ports |
+| Correlate without exposing identities | Firmware diagnostic and adapter tests for ordinals, match reasons and nested OS codes | Matched in source tests |
+| Physical BLE and installed version | Repeat with an iPhone and Android phone, rebooting target and nearby devices | Unverified |
+
+## Other runtime checks
+
 The [Wi-Fi setup session](../architecture/react-native-generated-runtime.md#wi-fi-setup-sessions)
 uses explicit device model types. Its standalone TypeScript consumer checks
 that the declarations resolve without the native package index and that scan

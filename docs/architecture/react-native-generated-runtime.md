@@ -141,6 +141,30 @@ Regeneration, provenance, and lockfile rules are in
 - First-party apps must pass the mandatory
   [BLE link security](../parity/ble-link-security.md) admission.
 
+### Firmware confirmation and pending connections
+
+After VERIFY the generated workflow owns one 300-second window. The host
+keeps the five-second scan, ten-second attempt and Rust reconnect backoff.
+With a bound or verified cached address, only that advertised address or
+the same retained OS link is admitted. Incomplete radio fragments wait for
+enrichment. Without a trusted address, the original OS identifier or a
+canonical model name with the expected four-character serial suffix can
+select a probe. Rust still checks the full serial. The host checks link
+security and the installed version before reporting success.
+
+A Disconnect for an outstanding Connect signals the matching attempt
+immediately. The GATT queue still joins the call and its disconnect before
+another probe starts. Late results cannot establish a session. iOS PLX can
+reject both the pending connection and its cancellation with OperationCancelled
+(2). Accept this pair only after both calls settle, the same attempt still
+owns the peripheral and a bounded state query returns false. Uncertain
+cleanup blocks reuse. A timer alone cannot release an outstanding native call.
+
+Diagnostics include the per-operation candidate ordinal, match rule, rejected
+observation count, elapsed and remaining milliseconds, and cancellation
+trigger and result. These fields exclude radio identifiers, serials, names
+and exception text. See [recovery checks](../parity/react-native-runtime.md#ota-recovery).
+
 ## Settings for legacy firmware
 
 Optional `resolveBoundDeviceModel` supplies the exact authenticated serial,

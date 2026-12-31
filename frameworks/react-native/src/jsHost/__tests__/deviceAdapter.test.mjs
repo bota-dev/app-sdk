@@ -1434,7 +1434,7 @@ function otaFixture(options = {}) {
   };
   f.ports.ble.scan = async (_duplicates, candidate) => {
     const id = options.samePeripheral || options.connect ? 'original' : 'rebooted';
-    queueMicrotask(() => candidate({ peripheral_id: id, name: 'Bota Note', advertised_address: null, rssi: -40 }));
+    queueMicrotask(() => candidate({ peripheral_id: id, name: 'Bota Note XWHI', advertised_address: null, rssi: -40 }));
     return { async remove() { f.calls.push(['remove-scan']); } };
   };
   f.ports.ble.connect = async id => {
@@ -1481,6 +1481,166 @@ function otaFixture(options = {}) {
 const firmwareDataWrites = f => f.calls.filter(call => Array.isArray(call) && call[0] === 'write'
   && call[1].serviceUuid === f.metadata.SERVICE_BOTA_STORAGE
   && call[1].characteristicUuid === f.metadata.CHAR_RECORDING_TRANSFER && call[2][0] === f.data);
+
+test('OTA candidate hints cannot turn a generic name, another suffix, or an address conflict into a match', () => {
+  const { classifyFirmwareCandidate } = loadSource('firmwareCandidate.ts');
+  const verify = { peripheralId: 'original', serial: 'C8SU2XXWHI' };
+  const match = (name, id = 'rotated', mac = null, expected) =>
+    classifyFirmwareCandidate(verify, expected, { name, peripheral_id: id, advertised_address: mac, rssi: -32 });
+  for (const name of [null, 'Bota', 'Bota Pin', 'Bota Note XWHJ', 'Bota xyz XWHI', 'Bota Note xwhi', 'Bota Note YXWHI']) {
+    assert.equal(match(name), 'rejected');
+  }
+  for (const model of ['Bota Pin', 'Bota Pin Pro', 'Bota Pin 4G', 'Bota Note']) {
+    assert.equal(match(model + ' XWHI'), 'serial_suffix');
+  }
+  const address = '02:11:22:33:44:AB';
+  assert.equal(match(null, 'original', null, address), 'rejected');
+  assert.equal(match(null, 'rotated', '0211223344ab', address), 'bound_address');
+  assert.equal(match('Bota Note XWHI', 'rotated', null, address), 'rejected');
+  assert.equal(match('Bota Note XWHI', 'original', '0211223344cd', address), 'rejected');
+});
+
+test('OTA suffix collision cannot publish the wrong serial or complete the firmware confirmation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+  const f = otaFixture({ samePeripheral: true });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  const rows = [];
+  f.ports.onFirmwareDiagnostic = event => rows.push(event);
+  let scans = 0;
+  f.ports.ble.scan = async (_, notify) => {
+    const id = ++scans === 1 ? 'collision' : 'original';
+    notify({ peripheral_id: id, name: 'Bota Note XWHI', advertised_address: null, rssi: -45 });
+    return { async remove() {} };
+  };
+  const read = f.ports.ble.read;
+  f.ports.ble.read = async (address, context) => {
+    if (address.peripheralId === 'collision') {
+      assert.equal(address.characteristicUuid, f.metadata.CHAR_SERIAL_NUMBER);
+      return Buffer.from('WRONG0XWHI');
+    }
+    return read(address, context);
+  };
+  const update = f.adapter.updateFirmware(device, f.image);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.ok(f.calls.some(c => c[0] === 'disconnect' && c[1] === 'collision'));
+  assert.equal(await f.adapter.nextClientPresence('collision'), null);
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  assert.equal(scans, 2);
+  await update;
+  assert.ok(await f.adapter.nextClientPresence('original'));
+  assert.deepEqual(rows.filter(r => r.stage === 'ble_connect' && r.phase === 'started')
+    .map(row => [row.candidateMatch, row.candidateOrdinal]), [['serial_suffix', 1], ['stored_id', 2]]);
+  assert.doesNotMatch(JSON.stringify(rows), /collision|C8SU2XXWHI|WRONG0XWHI/);
+});
+
+for (const stale of ['other serial', 'old OS ID']) {
+  test('OTA ignores stale address hints from ' + stale, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+    const f = otaFixture({ samePeripheral: true });
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+    const staleAddress = '02:11:22:33:44:CD';
+    f.saved.set('connection/' + device.serialNumber, {
+      device: stale === 'other serial' ? 'OTHER00001' : device.serialNumber,
+      candidate: { peripheral_id: stale === 'old OS ID' ? 'retired' : 'original', advertised_address: staleAddress },
+    });
+    f.ports.ble.scan = async (_, notify) => {
+      notify({ peripheral_id: 'neighbor', name: 'Bota Note', advertised_address: staleAddress, rssi: -10 });
+      notify({ peripheral_id: 'original', name: null, advertised_address: '02:11:22:33:44:AB', rssi: -80 });
+      return { async remove() {} };
+    };
+    const update = f.adapter.updateFirmware(device, f.image);
+    await new Promise(setImmediate);
+    assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original'], ['connect', 'original']]);
+    await update;
+  });
+}
+
+test('OTA ignores unscoped neighbors, then scans again and accepts the original OS ID', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+  const f = otaFixture({ samePeripheral: true });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  let scans = 0, active = 0;
+  f.ports.ble.scan = async (_, notify) => {
+    assert.equal(active++, 0);
+    scans++;
+    notify({ peripheral_id: 'neighbor', name: 'Bota Note', advertised_address: null, rssi: -10 });
+    notify({ peripheral_id: 'other', name: 'Bota Note XYZZ', advertised_address: null, rssi: -15 });
+    if (scans > 1) notify({ peripheral_id: 'original', name: null, advertised_address: null, rssi: -90 });
+    return { async remove() { active--; } };
+  };
+  const update = f.adapter.updateFirmware(device, f.image);
+  await new Promise(setImmediate);
+  assert.equal(scans, 1);
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(active, 0);
+  assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original']]);
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  assert.equal(scans, 2);
+  await update;
+  assert.equal(active, 0);
+  assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original'], ['connect', 'original']]);
+  assert.equal(firmwareDataWrites(f).length, 1);
+});
+
+test('OTA accepts an OS-retained addressless link only for the original ID with full verification', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+  const f = otaFixture({ samePeripheral: true, adapterOptions: { resolveBoundDeviceMac: () => '0211223344ab' } });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  f.ports.ble.scan = async (_, notify) => {
+    const retained = { systemConnected: true, name: null, advertised_address: null, rssi: -127 };
+    notify({ ...retained, peripheral_id: 'neighbor' });
+    notify({ ...retained, peripheral_id: 'original' });
+    return { async remove() {} };
+  };
+  f.calls.length = 0;
+  const update = f.adapter.updateFirmware(device, f.image);
+  await new Promise(setImmediate);
+  const connect = f.calls.findIndex(c => c[0] === 'connect');
+  assert.ok(connect >= 0);
+  assert.equal(f.calls[connect][1], 'original');
+  await update;
+  const reads = f.calls.slice(connect).filter(c => c[0] === 'read').map(c => c[1].characteristicUuid);
+  assert.equal(reads[0], f.metadata.CHAR_SERIAL_NUMBER);
+  assert.ok(reads.includes(f.metadata.CHAR_FIRMWARE_REVISION));
+});
+
+for (const source of ['binding', 'verified cache']) {
+  test('OTA rediscovers a rotated OS ID by ' + source + ' and rejects a conflicting original ID', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+    const wanted = '02:11:22:33:44:AB', stale = '02:11:22:33:44:CD';
+    const f = otaFixture({ samePeripheral: true, adapterOptions: { resolveBoundDeviceMac: serial =>
+      source === 'binding' && serial === 'C8SU2XXWHI' ? '0211223344ab' : null } });
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0,
+      macAddress: source === 'binding' ? stale : wanted });
+    f.ports.ble.scan = async (_, notify) => {
+      notify({ peripheral_id: 'original', name: 'Bota Note XWHI', advertised_address: null, rssi: -10 });
+      notify({ peripheral_id: 'original', name: 'Bota Note XWHI', advertised_address: stale, rssi: -10 });
+      notify({ peripheral_id: 'neighbor', name: 'Bota Note XWHI', advertised_address: null, rssi: -15 });
+      notify({ peripheral_id: 'rotated', name: null, advertised_address: wanted, rssi: -90 });
+      return { async remove() {} };
+    };
+    const update = f.adapter.updateFirmware(device, f.image);
+    await new Promise(setImmediate);
+    assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original'], ['connect', 'rotated']]);
+    await update;
+    assert.ok(await f.adapter.nextClientPresence('rotated'));
+  });
+}
 
 test('generated OTA repairs a missing tail packet from memory before VERIFY', { timeout: 15000 }, async t => {
   const frames = [];
