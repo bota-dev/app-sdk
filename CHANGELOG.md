@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- React Native OTA confirmation now filters unrelated BLE advertisements,
+  interrupts a pending connection at its attempt deadline and verifies iOS
+  cancellation receipts before reusing the radio. Optional diagnostics
+  correlate candidates without exporting device identifiers.
+
 - Swift and Kotlin now verify the protected BLE link on each connection,
   reconnect and firmware update recovery. Flutter uses the same native checks.
   Devices must support [LINK_SECURITY](FIRMWARE_PROTOCOL.md#ble-link-security).

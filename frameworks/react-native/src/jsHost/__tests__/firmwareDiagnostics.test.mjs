@@ -32,3 +32,16 @@ test('diagnostics cannot change control flow through sync, async or hostile erro
     { stage: 'effect', phase: 'failed' }, error);
   assert.equal(rows.length, 0);
 });
+
+test('aborting a probe preserves cancellation and nested OS codes without identities or private text', () => {
+  const rows = [];
+  const emit = (error) => reportFirmwareDiagnostic({ onFirmwareDiagnostic: e => rows.push(e) }, context,
+    { stage: 'ble_connect_cancel', phase: 'failed', scanAttempt: 4, candidateOrdinal: 2, cancelTrigger: 'attempt_timeout' }, error);
+  emit({ code: 'cleanup_incomplete', cause: { errorCode: 2, message: 'PRIVATE' }, id: 'PRIVATE' });
+  emit({ code: 'cancelled', errorCode: 2 });
+  assert.equal(rows[0].errorCode, 'cleanup_incomplete');
+  assert.equal(rows[0].causeErrorCode, 2);
+  assert.equal(rows[1].errorCode, 'cancelled');
+  assert.equal(rows[1].bleErrorCode, 2);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/);
+});

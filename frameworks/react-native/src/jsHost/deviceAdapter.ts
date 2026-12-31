@@ -1403,7 +1403,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
           } catch (error) { executor.markCleanupFailed(error); throw error; }
         })();
         try {
-          const { destination, installedVersion } = await executor.direct('RegisterFirmware', async context => {
+          const { destination, installedVersion, savedConnection } = await executor.direct('RegisterFirmware', async context => {
             registrationContext = context;
             try {
               const identity = await deviceControls.execute('readIdentity', [device], context).catch(error => {
@@ -1414,6 +1414,13 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               if (identity.serialNumber !== device.serialNumber || !identity.firmwareVersion) {
                 throw new BotaJsHostError('identity_mismatch', 'RegisterFirmware');
               }
+              // A prior identity is a hint only for the currently verified serial and OS ID.
+              const saved = await ports.persistence.load(`connection/${device.serialNumber}`, context);
+              executor.check(context);
+              const candidate = saved && typeof saved === 'object' && 'device' in saved &&
+                saved.device === device.serialNumber ? saved.candidate : null;
+              const savedConnection = candidate && typeof candidate === 'object' && 'peripheral_id' in candidate &&
+                candidate.peripheral_id === device.id ? saved : null;
               const handle = await ports.files!.open(`firmware/${downloadId}`, 'firmware', context);
               fileEffects.registerFirmware(downloadId, handle);
               fileRegistered = true;
@@ -1421,14 +1428,17 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               registrationAttempted = true;
               await ports.network!.registerDownload!(downloadId, image.url, handle, context);
               executor.check(context);
-              return { destination: handle, installedVersion: identity.firmwareVersion };
+              return { destination: handle, installedVersion: identity.firmwareVersion, savedConnection };
             } catch (error) { await cleanupRegistration(context); throw error; }
           }, { signal: operation.controller.signal });
+          const reconnect = reconnectInput(ports, device.serialNumber, resolveBoundDeviceMac?.(device.serialNumber),
+            savedConnection, { scanTimeoutMs: 5000, connectionTimeoutMs: 10000 });
           await executor.run({ UpdateFirmware: { device: device.serialNumber,
             image: { version: image.version, size_bytes: image.sizeUnits, crc32: image.crc32 }, download_id: downloadId,
-            reconnect_hint: { stored_peripheral_id: device.id, advertised_address: null, stored_name: null,
-              scan_timeout_ms: '5000', connection_timeout_ms: '10000' } } }, {
+            reconnect_hint: { ...reconnect.command.Reconnect.hint, stored_peripheral_id: device.id, stored_name: null } } }, {
             operation: 'UpdateFirmware', operationId: 'firmware', signal: operation.controller.signal,
+            reconnectTarget: reconnect.address ? { address: reconnect.address, peripheralId: device.id } : undefined,
+            savedConnection: reconnect.options.reconnectTarget?.peripheralId === device.id ? savedConnection : undefined,
             firmwareConfirmation: {
               installedVersion,
               restartRequested: image.restartRequested === true,

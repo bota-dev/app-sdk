@@ -4,11 +4,18 @@ import type { BotaJsHostPorts, JsHostContext } from './contracts';
 /** Observability only: no paths, scope identities, URLs, firmware data, grants or arbitrary exception text. */
 export interface JsFirmwareDiagnostic {
   stage: 'effect' | 'workflow' | 'checkpoint_load' | 'checkpoint_save' | 'checkpoint_remove' |
-    'blob_metadata' | 'blob_read' | 'download_integrity' | 'verify_write' | 'verify_status' | 'ble_scan' | 'ble_connect' | 'service_discovery' | 'serial_read' | 'link_security' | 'version_read';
+    'blob_metadata' | 'blob_read' | 'download_integrity' | 'verify_write' | 'verify_status' | 'ble_scan' | 'ble_connect' | 'ble_connect_cancel' | 'service_discovery' | 'serial_read' | 'link_security' | 'version_read';
   phase: 'started' | 'completed' | 'failed';
   scanAttempt?: number;
   scanOwner?: string;
   observations?: number;
+  rejectedObservations?: number;
+  /** Scoped to one OTA workflow. Never export OS identifiers or advertised addresses. */
+  candidateOrdinal?: number;
+  candidateMatch?: 'bound_address' | 'stored_id' | 'serial_suffix';
+  cancelTrigger?: 'attempt_timeout' | 'owner_abort';
+  elapsedMs?: number;
+  causeErrorCode?: number;
   storedPeripheralSeen?: boolean;
   selectedStoredPeripheral?: boolean;
   serialMatched?: boolean;
@@ -62,7 +69,7 @@ const codes = new Set(['ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EIO', 'EBADF', 'E
   'ERR_FILESYSTEM', 'ERR_FILESYSTEM_READ', 'ERR_FILESYSTEM_WRITE', 'invalid_input', 'invalid_scope',
   ...bleSecurityCodes, 'service_not_found', 'characteristic_not_found', 'connection_failed',
   'connection_not_verified', 'identity_mismatch', 'device_not_found', 'timeout', 'operation_in_progress',
-  'cleanup_incomplete', 'stale_host_owner', 'integrity_failed', 'invalid_firmware_read_bound', 'foreign_file_handle',
+  'cancelled', 'cleanup_incomplete', 'stale_host_owner', 'integrity_failed', 'invalid_firmware_read_bound', 'foreign_file_handle',
   'persistence_failed', 'protocol_rejected', 'download_failed', 'operation_cancelled', 'scope_changed']);
 const phases = new Set(['Preparing', 'Downloading', 'Transferring', 'Verifying', 'Reconnecting', 'Completed']);
 export function firmwareEffectKind(value: unknown): string | undefined {
@@ -119,7 +126,7 @@ export function reportFirmwareDiagnostic(ports: Pick<BotaJsHostPorts, 'onFirmwar
       attemptId: generation && cancellation ? `${generation}:${cancellation}` : undefined,
       requestId: diagnosticDecimal(context.requestId),
       ...(error === undefined ? {} : {
-        ...(data.stage === 'ble_scan' || ['ble_connect', 'service_discovery', 'serial_read', 'link_security', 'version_read'].includes(data.stage) ? {
+        ...(data.stage === 'ble_scan' || ['ble_connect', 'ble_connect_cancel', 'service_discovery', 'serial_read', 'link_security', 'version_read'].includes(data.stage) ? {
           bleErrorCode: scanCode(error, 'errorCode'), androidErrorCode: scanCode(error, 'androidErrorCode'),
           attErrorCode: scanCode(error, 'attErrorCode'), iosErrorCode: scanCode(error, 'iosErrorCode'), rxScanReason: scanCode(error, 'rxScanReason'),
           androidScanCallbackCode: scanCode(error, 'androidScanCallbackCode'),
@@ -131,6 +138,7 @@ export function reportFirmwareDiagnostic(ports: Pick<BotaJsHostPorts, 'onFirmwar
         platformCode: diagnosticFirmwareErrorCode(property(error, 'platformCode')),
         causeName: cause === undefined ? undefined : typeof causeName === 'string' && names.has(causeName) ? causeName : 'unknown',
         causeCode: diagnosticFirmwareErrorCode(property(cause, 'code')),
+        causeErrorCode: scanCode(cause, 'errorCode'),
       }),
     });
     void Promise.resolve(ports.onFirmwareDiagnostic(event)).catch(() => {});
