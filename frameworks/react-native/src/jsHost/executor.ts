@@ -6,7 +6,10 @@ import type {
   JsHostContext, JsHostSubscription, JsValue, JsWorkflowOptions, JsWorkflowResult,
   RawCoreEffect, RawCoreRequest, RawCoreResult, RawJsCoreEngine, RawJsCoreFactory,
 } from './contracts';
+import { classifyFirmwareCandidate } from './firmwareCandidate';
 import { checkpointDiagnostic, diagnosticFirmwareVersion, firmwareEffectKind, reportFirmwareDiagnostic } from './firmwareDiagnostics';
+
+declare const performance: { now(): number };
 
 export class BotaJsHostError extends Error {
   readonly code: string;
@@ -42,10 +45,12 @@ interface Owner {
   subscriptions: Map<string, JsHostSubscription>;
   scanStartup?: Promise<void>;
   startKnownLinkDeadline?: () => void;
+  pendingConnect?: { id: string; interrupt(): void };
   knownLinkReady?: boolean;
   activeScanRequest?: string;
   finishScanWindow?: () => void;
   scanAttempt: number;
+  firmwareCandidates?: Map<string, { candidateOrdinal: number; candidateMatch: 'bound_address' | 'stored_id' | 'serial_suffix' }>;
   retainedGattId?: string;
   bleSubscriptions: Map<string, { effect: RawCoreEffect; peripheralId?: string }>;
   timers: Map<string, ReturnType<typeof setTimeout>>;
@@ -746,14 +751,17 @@ export class BotaJsHostExecutor {
     const scanAttempt = owner.scanAttempt;
     const observeLink = async (stage: 'ble_connect' | 'service_discovery' | 'link_security', id: string, work: () => Promise<void>) => {
       if (!verify || !this.ports.onFirmwareDiagnostic) return this.gatt(context, work);
-      const evidence = { stage, scanAttempt, selectedStoredPeripheral: id === verify.peripheralId };
-      reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'started' });
+      const started = performance.now();
+      const evidence = { stage, scanAttempt, ...owner.firmwareCandidates?.get(id), selectedStoredPeripheral: id === verify.peripheralId };
+      const timing = () => ({ elapsedMs: Math.max(0, Math.round(performance.now() - started)),
+        remainingMs: owner.options.firmwareRemainingMs?.() });
+      reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'started', remainingMs: owner.options.firmwareRemainingMs?.() });
       try { await this.gatt(context, work); }
       catch (error) {
-        reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'failed' }, error);
+        reportFirmwareDiagnostic(this.ports, context, { ...evidence, ...timing(), phase: 'failed' }, error);
         throw error;
       }
-      reportFirmwareDiagnostic(this.ports, context, { ...evidence, phase: 'completed' });
+      reportFirmwareDiagnostic(this.ports, context, { ...evidence, ...timing(), phase: 'completed' });
     };
     switch (kind) {
       case 'StartScan': {
@@ -763,11 +771,11 @@ export class BotaJsHostExecutor {
         const scanAttempt = ++owner.scanAttempt;
         owner.retainedGattId = undefined;
         const scanStartedAt = Date.now();
-        let observations = 0, storedPeripheralSeen = false;
+        let observations = 0, rejectedObservations = 0, storedPeripheralSeen = false;
         const report = (phase: 'started' | 'completed' | 'failed', error?: unknown) => {
           reportFirmwareDiagnostic(this.ports, context, { stage: 'ble_scan', phase, scanAttempt,
             scanOwner: owner.operation, scanStartedAt,
-            ...(verify ? { observations, storedPeripheralSeen } : {}),
+            ...(verify ? { observations, rejectedObservations, storedPeripheralSeen } : {}),
             scanEndedAt: phase === 'started' ? undefined : Date.now(),
             remainingMs: owner.options.firmwareRemainingMs?.() }, error);
         };
@@ -856,7 +864,14 @@ export class BotaJsHostExecutor {
               // advertisement. Wait for enrichment before Rust can select by ID
               // or queue a same-name probe at the scan deadline.
               const { systemConnected, ...candidate } = observation;
-              if (target) {
+              if (verify) {
+                const candidateMatch = classifyFirmwareCandidate(verify, target?.address, observation);
+                if (candidateMatch === 'rejected') { rejectedObservations++; return; }
+                // Keep identity only in this operation. Export an ordinal shared across its scans.
+                const known = owner.firmwareCandidates ??= new Map();
+                const candidateOrdinal = known.get(candidate.peripheral_id)?.candidateOrdinal ?? known.size + 1;
+                known.set(candidate.peripheral_id, { candidateOrdinal, candidateMatch });
+              } else if (target) {
                 const retainedLink = systemConnected && candidate.advertised_address === null &&
                   candidate.peripheral_id === target.peripheralId;
                 if (!retainedLink && formatAdvertisedMac(candidate.advertised_address) !== target.address) return;
@@ -900,15 +915,48 @@ export class BotaJsHostExecutor {
         const retained = owner.retainedGattId === id && !known && isForeground(this.ports);
         owner.retainedGattId = undefined;
         if (known && known !== id) throw new BotaJsHostError('identity_mismatch', owner.operation);
-        try { await observeLink('ble_connect', id, () => this.ports.ble.connect(id,
-          retained ? { ...context, retainedGatt: true } : context, known ? 'known' : undefined)); }
-        catch (error) {
+        // Only Rust schedules the attempt deadline. Relay its Disconnect to
+        // the submitted port immediately while GATT still joins that exact IO.
+        const controller = new AbortController();
+        let cancelTrigger: 'attempt_timeout' | 'owner_abort' | undefined;
+        const interrupt = (reason: 'attempt_timeout' | 'owner_abort') => {
+          cancelTrigger ??= reason;
+          controller.abort();
+        };
+        const abort = () => interrupt('owner_abort');
+        const attempt = { id, interrupt: () => interrupt('attempt_timeout') };
+        const candidateOrdinal = owner.firmwareCandidates?.get(id)?.candidateOrdinal;
+        const onConnectCancel: JsHostContext['onConnectCancel'] = (phase, error) => {
+          if (verify && cancelTrigger) reportFirmwareDiagnostic(this.ports, context, {
+            stage: 'ble_connect_cancel', phase, cancelTrigger, scanAttempt, candidateOrdinal,
+            selectedStoredPeripheral: id === verify.peripheralId,
+          }, error);
+        };
+        owner.pendingConnect = attempt;
+        context.signal.addEventListener('abort', abort, { once: true });
+        if (context.signal.aborted) abort();
+        try {
+          await observeLink('ble_connect', id, () => {
+            if (controller.signal.aborted) throw new BotaJsHostError('operation_cancelled', owner.operation);
+            return this.ports.ble.connect(id, { ...context, signal: controller.signal,
+              ...(retained ? { retainedGatt: true } : {}),
+              ...(verify ? { firmwareCandidateOrdinal: candidateOrdinal, onConnectCancel } : {}),
+            }, known ? 'known' : undefined);
+          });
+          // A port may return a late success after an abort. Its queued
+          // Disconnect still runs, but the retired link must not be published.
+          if (controller.signal.aborted) return;
+        } catch (error) {
           // Preserve explicit admission refusals. A generic radio failure goes through Rust.
           const code = (error as { code?: unknown } | null)?.code;
+          if (controller.signal.aborted && code !== 'cleanup_incomplete') return;
           if (known && typeof code === 'string' && /^(ble_security_|ble_pairing_|ble_permission_)/.test(code)) {
             throw new BotaJsHostError(code, owner.operation);
           }
           throw error;
+        } finally {
+          context.signal.removeEventListener('abort', abort);
+          if (owner.pendingConnect === attempt) owner.pendingConnect = undefined;
         }
         if (known && !owner.controller.signal.aborted) {
           owner.knownLinkReady = true;
@@ -926,6 +974,7 @@ export class BotaJsHostExecutor {
       }
       case 'Disconnect': {
         const id = string(fields.peripheral_id);
+        if (owner.pendingConnect?.id === id) owner.pendingConnect.interrupt();
         await this.gatt(context, () => this.ports.ble.disconnect(id, context));
         if (this.peripheralId === id) this.peripheralId = undefined;
         await event({ Disconnected: { peripheral_id: id, reason_code: null } }); return;
@@ -933,10 +982,11 @@ export class BotaJsHostExecutor {
       case 'Read': {
         const target = address();
         const identity = verify && target.serviceUuid === verify.identityService;
+        const candidate = target.peripheralId ? owner.firmwareCandidates?.get(target.peripheralId) : undefined;
         const stage = identity && target.characteristicUuid === verify.versionCharacteristic ? 'version_read'
           : identity && target.characteristicUuid === verify.serialCharacteristic ? 'serial_read' : undefined;
         if (owner.operation === 'UpdateFirmware' && !this.peripheralId) {
-          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'failed', noLink: true });
+          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, ...candidate, phase: 'failed', noLink: true });
           await event({ Failed: { platform_code: null } });
           return;
         }
@@ -964,21 +1014,21 @@ export class BotaJsHostExecutor {
           this.check(context);
           owner.firmwareLinkNeedsSecurity = false;
         }
-        if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'started' });
+        if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, ...candidate, phase: 'started' });
         const result = await this.gatt(context, () => this.ports.ble.read(target, context)).catch(error => {
-          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'failed' }, error);
+          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, ...candidate, phase: 'failed' }, error);
           throw error;
         });
         if (!(result instanceof Uint8Array)) {
           const error = new BotaJsHostError('missing_primitive:opaque_gatt_read', owner.operation);
-          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'failed' }, error);
+          if (stage) reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, ...candidate, phase: 'failed' }, error);
           throw error;
         }
         if (stage && this.ports.onFirmwareDiagnostic) {
           let decoded: JsValue | undefined;
           try { decoded = this.core.codec('decodeText', { bytes: Array.from(result), required: true }); }
           catch { /* Invalid text is reported without retaining the payload. */ }
-          reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, phase: 'completed',
+          reportFirmwareDiagnostic(this.ports, context, { stage, scanAttempt, ...candidate, phase: 'completed',
             ...(stage === 'serial_read' ? { serialMatched: decoded === verify!.serial }
               : { installedVersion: diagnosticFirmwareVersion(decoded) }) });
         }
@@ -1208,8 +1258,17 @@ export class BotaJsHostExecutor {
     // Ownership is retained after uncertain cleanup; only final destruction may proceed.
     if (!owner.cleanupFailure && this.active === owner) this.active = undefined;
     const result = { notifications: owner.notifications };
-    if (owner.failure || owner.cleanupFailure) owner.reject(owner.failure ?? owner.cleanupFailure);
-    else if (owner.cancelling) owner.reject(new BotaJsHostError('operation_cancelled', owner.operation));
+    // The original firmware failure was reported by Notify. The app also
+    // needs an explicit cleanup fault to retire a blocked BLE owner.
+    if (owner.failure || owner.cleanupFailure) {
+      let failure = owner.failure ?? owner.cleanupFailure;
+      if (owner.operation === 'UpdateFirmware' && owner.failure && owner.cleanupFailure) {
+        try {
+          if ((owner.cleanupFailure as { code?: unknown }).code === 'cleanup_incomplete') failure = owner.cleanupFailure;
+        } catch { /* A foreign error getter cannot prevent settlement. */ }
+      }
+      owner.reject(failure);
+    } else if (owner.cancelling) owner.reject(new BotaJsHostError('operation_cancelled', owner.operation));
     else owner.resolve(result);
     owner.settle();
   }

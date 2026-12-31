@@ -3,6 +3,7 @@ package dev.bota.sdk.internal.bluetooth
 import dev.bota.sdk.internal.core.CoreModelMapper
 import dev.bota.sdk.internal.host.EncryptedUploadV2HostException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -30,9 +31,18 @@ internal class EncryptedUploadV2SignedBlobWriter(
         value: ByteArray,
         maximumBlobBytes: UShort,
         resultTimeoutMilliseconds: Long = ResultTimeoutMilliseconds,
+        isCurrent: () -> Boolean = { true },
+        sameConnection: () -> Boolean = isCurrent,
     ) = mutex.withLock {
         if (cleanupUncertainOwner != null) ownershipUnknown()
         val owner = ConfirmedBluetoothDisconnect(peripheralId, driver.connectionGeneration(peripheralId))
+        fun ownsLink() = runCatching { driver.connectionGeneration(peripheralId) }.getOrNull() == owner.generation
+        fun requireCurrent() {
+            if (!isCurrent() || !ownsLink()) throw EncryptedUploadV2HostException(
+                12u, true, message = "connection changed during signed-document delivery",
+            )
+        }
+        requireCurrent()
         require(writeId != 0u && value.isNotEmpty() && value.size <= maximumBlobBytes.toInt()) {
             "signed document is outside negotiated bounds"
         }
@@ -42,17 +52,24 @@ internal class EncryptedUploadV2SignedBlobWriter(
         var primary: Throwable? = null
         try {
             coroutineScope {
+                requireCurrent()
                 val notifications = driver.subscribe(
                     peripheralId,
                     BotaBluetoothUUIDs.StorageService,
                     BotaBluetoothUUIDs.TransferSignedBlobV2,
                 )
                 val result = CompletableDeferred<dev.bota.sdk.internal.core.EncryptedUploadV2SignedBlobResult>()
+                // A RESULT may arrive before the write callback, or sit in the notification
+                // queue from before COMMIT. Only the former can acknowledge this document.
+                val commitOrder = AtomicLong(Long.MAX_VALUE)
                 val collector = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     var unmatchedResults = 0
                     var unmatchedBytes = 0
                     try {
                         notifications.collect { notification ->
+                            if (notification.generation != owner.generation || notification.order <= commitOrder.get()) {
+                                return@collect
+                            }
                             val decoded = mapper.decodeEncryptedUploadV2SignedBlobResult(notification.value)
                             if (decoded.kind == kind && decoded.writeId == writeId) {
                                 result.complete(decoded)
@@ -78,6 +95,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
                         result.completeExceptionally(error)
                     }
                 }
+                requireCurrent()
                 write(
                     peripheralId,
                     mapper.createEncryptedUploadV2SignedBlobBegin(
@@ -88,6 +106,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
                 began = true
                 var offset = 0
                 while (offset < value.size) {
+                    requireCurrent()
                     val chunk = largestChunk(kind, writeId, offset, value, maximumFrameBytes)
                     write(
                         peripheralId,
@@ -98,7 +117,11 @@ internal class EncryptedUploadV2SignedBlobWriter(
                     )
                     offset += chunk
                 }
-                write(peripheralId, mapper.createEncryptedUploadV2SignedBlobCommit(kind, writeId), maximumFrameBytes)
+                requireCurrent()
+                write(peripheralId, mapper.createEncryptedUploadV2SignedBlobCommit(kind, writeId), maximumFrameBytes) {
+                    commitOrder.set(BluetoothNotification.nextOrder())
+                }
+                requireCurrent()
                 val reply = try {
                     withTimeout(resultTimeoutMilliseconds) { result.await() }
                 } catch (_: TimeoutCancellationException) {
@@ -106,6 +129,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
                         15u, true, message = "timed out waiting for the matching signed-document result",
                     )
                 }
+                requireCurrent()
                 if (reply.result != 0.toUShort()) {
                     throw EncryptedUploadV2HostException(
                         17u, false, reply.result,
@@ -119,7 +143,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
         }
         val cleanupFailure = cleanup(peripheralId, if (primary != null && began) {
             mapper.createEncryptedUploadV2SignedBlobAbort(kind, writeId)
-        } else null, maximumFrameBytes)
+        } else null, maximumFrameBytes) { ownsLink() && sameConnection() }
         if (cleanupFailure != null) cleanupUncertainOwner = owner
         if (primary != null) {
             cleanupFailure?.let(primary!!::addSuppressed)
@@ -136,10 +160,11 @@ internal class EncryptedUploadV2SignedBlobWriter(
         peripheralId: String,
         abort: ByteArray?,
         maximumFrameBytes: Int,
+        isCurrent: () -> Boolean,
     ): Throwable? {
         var failure: Throwable? = null
         withContext(NonCancellable + Dispatchers.IO) {
-            if (abort != null) {
+            if (abort != null && isCurrent()) {
                 try {
                     withTimeout(cleanupTimeoutMilliseconds) { write(peripheralId, abort, maximumFrameBytes) }
                 } catch (error: Throwable) {
@@ -148,7 +173,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
             }
             try {
                 withTimeout(cleanupTimeoutMilliseconds) {
-                        driver.unsubscribe(
+                        if (isCurrent()) driver.unsubscribe(
                             peripheralId,
                             BotaBluetoothUUIDs.StorageService,
                             BotaBluetoothUUIDs.TransferSignedBlobV2,
@@ -192,7 +217,9 @@ internal class EncryptedUploadV2SignedBlobWriter(
         return best
     }
 
-    private suspend fun write(peripheralId: String, frame: ByteArray, maximumFrameBytes: Int) {
+    private suspend fun write(
+        peripheralId: String, frame: ByteArray, maximumFrameBytes: Int, onSubmit: (() -> Unit)? = null,
+    ) {
         require(frame.size <= maximumFrameBytes) { "Rust-generated frame exceeds negotiated write length" }
         driver.write(
             peripheralId,
@@ -200,6 +227,7 @@ internal class EncryptedUploadV2SignedBlobWriter(
             BotaBluetoothUUIDs.TransferSignedBlobV2,
             frame,
             withResponse = true,
+            onSubmit = onSubmit,
         )
     }
 

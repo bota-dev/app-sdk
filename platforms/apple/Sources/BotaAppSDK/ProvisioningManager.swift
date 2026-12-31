@@ -108,33 +108,44 @@ public actor ProvisioningManager {
         _ device: ConnectedDevice,
         grantBlob: String
     ) async throws -> DeprovisionResult {
+        try await removeCredential(device, encoded: grantBlob, provider: nil)
+    }
+
+    public func deprovision(_ device: ConnectedDevice, grant: @escaping DeviceGrantProvider) async throws -> DeprovisionResult {
+        try await removeCredential(device, encoded: nil, provider: grant)
+    }
+
+    private func removeCredential(_ device: ConnectedDevice, encoded: String?,
+                                  provider: DeviceGrantProvider?) async throws -> DeprovisionResult {
         let runtime = try configuredRuntime()
-        try await runtime.connection.require(device)
-        guard let grant = Data(base64Encoded: grantBlob), !grant.isEmpty else {
-            throw BotaSDKError(
-                code: .invalidInput,
-                operation: .validate,
-                retryable: false,
-                detail: "deprovision grant is not valid base64 data"
-            )
-        }
+        let generation = try await runtime.connection.generation(for: device)
         let operationID = UUID()
         try await runtime.operations.begin(operationID, operation: .provision)
         do {
-            try await runtime.directWrite(
-                device.id,
-                BotaBluetoothUUIDs.controlService,
-                BotaBluetoothUUIDs.deviceCommand,
-                grant
-            )
+            let link: VerifiedDeviceLink?
+            if let provider {
+                let current = try await VerifiedDeviceLink(runtime: runtime, device: device, mapper: CoreModelMapper())
+                let grant = try await current.requestGrant(provider)
+                try await current.write(BotaBluetoothUUIDs.controlService, BotaBluetoothUUIDs.deviceCommand, grant)
+                link = current
+            } else {
+                guard let encoded, let grant = Data(base64Encoded: encoded), !grant.isEmpty else {
+                    throw BotaSDKError(code: .invalidInput, operation: .validate, retryable: false,
+                                       detail: "deprovision grant is not valid base64 data")
+                }
+                try await runtime.directWrite(device.id, BotaBluetoothUUIDs.controlService, BotaBluetoothUUIDs.deviceCommand, grant)
+                link = nil
+            }
+            try await runtime.connection.require(device, generation: generation)
+            let data = try runtime.encodeDeviceCommand(Self.deprovisionCommandVariant)
             let source = try await runtime.directSubscribe(
                 device.id,
                 BotaBluetoothUUIDs.provisioningService,
                 BotaBluetoothUUIDs.provisioningResult
             )
-            let lease = ProvisioningResultSubscriptionLease(runtime: runtime, deviceID: device.id)
-            let data = try runtime.encodeDeviceCommand(Self.deprovisionCommandVariant)
+            let outcome: Result<DeprovisionResult, Error>
             do {
+                try await link?.check()
                 try await runtime.directWrite(
                     device.id,
                     BotaBluetoothUUIDs.controlService,
@@ -142,13 +153,27 @@ public actor ProvisioningManager {
                     data
                 )
                 let result = try await Self.awaitDeprovisionResult(source)
-                await lease.close()
-                await runtime.operations.end(operationID)
-                return result
+                try await link?.check()
+                outcome = .success(result)
+            } catch { outcome = .failure(error) }
+            do {
+                try await Task.detached {
+                    if let link {
+                        try await link.unsubscribe(BotaBluetoothUUIDs.provisioningService, BotaBluetoothUUIDs.provisioningResult)
+                    } else {
+                        try await runtime.connection.require(device, generation: generation)
+                        try await runtime.directUnsubscribe(device.id, BotaBluetoothUUIDs.provisioningService,
+                                                            BotaBluetoothUUIDs.provisioningResult)
+                    }
+                }.value
             } catch {
-                await lease.close()
-                throw error
+                await runtime.operations.quarantine(runtime.connection, generation: generation)
+                throw BotaSDKError(code: .uploadOwnershipUnknown, operation: .provision, retryable: false,
+                                   detail: "Deprovision cleanup uncertain. Reconnect and check pairing.")
             }
+            let result = try outcome.get()
+            await runtime.operations.end(operationID)
+            return result
         } catch {
             await runtime.operations.end(operationID)
             throw error
@@ -242,27 +267,6 @@ public actor ProvisioningManager {
             operation: .provision,
             retryable: false,
             detail: "another provisioning workflow is already active"
-        )
-    }
-}
-
-private actor ProvisioningResultSubscriptionLease {
-    private let runtime: DeviceRuntime
-    private let deviceID: String
-    private var closed = false
-
-    init(runtime: DeviceRuntime, deviceID: String) {
-        self.runtime = runtime
-        self.deviceID = deviceID
-    }
-
-    func close() async {
-        guard !closed else { return }
-        closed = true
-        try? await runtime.directUnsubscribe(
-            deviceID,
-            BotaBluetoothUUIDs.provisioningService,
-            BotaBluetoothUUIDs.provisioningResult
         )
     }
 }

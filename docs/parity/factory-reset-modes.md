@@ -48,8 +48,10 @@ exclusive BLE link. Supply the original full serial, binding ID, installation
 store, commands and board-approved receipt profile. No cloud connection or
 cloud credentials are involved. Local remains disabled by default.
 
-The core reconnects as the owner, checks the binding and refreshes authenticated
-capabilities. It persists the action and fresh operation ID, reads them back,
+The core verifies the factory identity and checks the original active binding
+before authenticating. A stale confirmation cannot promote a pending bind.
+Only a separate normal reconnect can resolve that bind. Before submitting,
+the core refreshes authenticated capabilities. It persists the action and fresh operation ID, reads them back,
 then sends one protected request. After interruption, reconstruct the target
 with the same store. Recovery revalidates the factory identity and checks
 the recorded binding and action before sending a fresh challenge. A revoke-only
@@ -100,7 +102,7 @@ no backup and no temporary secret logging. Storage conflicts fail closed.
 | Requirement | Evidence and status | Remaining check |
 | --- | --- | --- |
 | One API, separate authorization and receipt-only recovery | [Online tests](../../core/device-sdk-core/tests/unified_reset.rs) and [Local tests](../../core/device-sdk-core/src/protocol/local_mode/workflow/tests/transport/retirement.rs) pass for explicit submission, interruption and recovery | Qualify direct and relayed delivery races and power loss with production firmware |
-| Reject stale or incomplete evidence and cross-action results | The same tests reject mismatched device, command, generation, binding, operation, challenge and revoke-only records. [Store tests](../../core/device-sdk-core/src/protocol/local_mode/storage/tests.rs) pass for conflicting writes | Verify OS-level installation isolation and secure erasure on both boards |
+| Reject stale or incomplete evidence and cross-action results | The same tests reject mismatched device, command, generation, binding, operation, challenge and revoke-only records. [Crash tests](../../core/device-sdk-core/src/protocol/local_mode/workflow/tests/transport/retirement/persistence.rs) cover pending rebinds and failed journal readbacks. [Store tests](../../core/device-sdk-core/src/protocol/local_mode/storage/tests.rs) pass for conflicting writes | Verify OS-level installation isolation and secure erasure on both boards |
 | Preserve existing clients and capability boundaries | [Legacy tests](../../core/device-sdk-core/tests/factory_reset_workflow.rs) and [manifest checks](../../scripts/local-mode-manifest.test.mjs) pass. The [JS bridge](../../bindings/device-sdk-js/src/reset_https.rs) retains its Online request shape | Mobile Local integration, board authorization and publication remain separate |
 
 The simulated peripheral can verify protocol handling. A signed result cannot

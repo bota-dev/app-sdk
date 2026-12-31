@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bota_app_sdk/bota_app_sdk.dart';
 import 'package:bota_app_sdk/src/platform.dart';
 import 'package:flutter/material.dart';
@@ -41,6 +43,115 @@ const ValueKey<String> _factoryResetKey = ValueKey<String>(
 );
 
 void main() {
+  testWidgets(
+    'the console delegates setup, scan, joins and disconnect to one session',
+    (tester) async {
+      final platform = await _pumpConsole(tester);
+      await _connectAndList(tester);
+      final wifi = platform.wifi;
+      expect(wifi.steps, ['reconnect']);
+      await _tap(tester, const ValueKey('device-console-wifi-scan'));
+      await tester.tap(find.widgetWithText(ActionChip, ' office '));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Password'),
+        'private',
+      );
+      await _tap(tester, _wifiKey);
+      expect(
+        wifi.credentials,
+        const BotaWifiCredentials(ssid: ' office ', password: 'private'),
+      );
+      expect(find.text('private'), findsNothing);
+      expect(find.text('Wi-Fi: connecting'), findsOneWidget);
+      await _tap(tester, const ValueKey('device-console-wifi-saved'));
+      await _tap(tester, const ValueKey('device-console-wifi-disconnect'));
+      await _tap(tester, _disconnectKey);
+      expect(wifi.steps, [
+        'reconnect',
+        'scan',
+        'set',
+        'status',
+        'saved',
+        'status',
+        'disconnect',
+        'status',
+        'close',
+      ]);
+    },
+  );
+
+  testWidgets('saved profiles remove only a confirmed selection', (
+    tester,
+  ) async {
+    final platform = await _pumpConsole(tester);
+    await _connectAndList(tester);
+    await _tap(tester, const ValueKey('device-console-wifi-profiles'));
+    await _tap(tester, const ValueKey('forget-1'));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(platform.wifi.steps, isNot(contains('forget')));
+    await _tap(tester, const ValueKey('forget-1'));
+    await tester.tap(find.text('Forget'));
+    await tester.pumpAndSettle();
+    expect(platform.wifi.steps.last, 'forget');
+  });
+
+  testWidgets('a failed refresh keeps scan and disconnect available', (
+    tester,
+  ) async {
+    final platform = await _pumpConsole(tester);
+    platform.wifi.refreshFails = true;
+    await _connectAndList(tester);
+    expect(find.textContaining('secret'), findsNothing);
+    await _tap(tester, const ValueKey('device-console-wifi-scan'));
+    await _tap(tester, const ValueKey('device-console-wifi-disconnect'));
+    expect(platform.wifi.steps, ['reconnect', 'scan', 'disconnect', 'status']);
+  });
+
+  testWidgets(
+    'forward complete confirmation and heartbeat and unsubscribe on disposal',
+    (tester) async {
+      final platform = _ExamplePlatform();
+      final client = BotaDeviceClient.forTesting(platform);
+      const device = BotaConnectedDevice(
+        id: 'device-1',
+        serialNumber: 'SN-TEST-1',
+        deviceType: BotaDeviceType.botaPin,
+        firmwareVersion: '1.0.0',
+        isProvisioned: true,
+        connectionState: BotaConnectionState.connected,
+        mtu: 247,
+      );
+      final heartbeats = StreamController<Map<String, dynamic>>.broadcast();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WifiSetupPanel(
+              client: client,
+              device: device,
+              request: platform.wifiRequest,
+              heartbeats: heartbeats.stream,
+              confirmation: const {
+                'state': 'paired',
+                'device_id': 'dev_verified',
+                'binding_generation': 7,
+                'opaque': 'payload',
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(heartbeats.hasListener, isTrue);
+      heartbeats.add({'opaque': 'heartbeat'});
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      expect(heartbeats.hasListener, isFalse);
+      await heartbeats.close();
+      expect(platform.wifi.steps, ['bound', 'heartbeat', 'close']);
+    },
+  );
+
   testWidgets('confirmed recording disappears from the rendered list', (
     WidgetTester tester,
   ) async {
@@ -123,8 +234,12 @@ Future<_ExamplePlatform> _pumpConsole(WidgetTester tester) async {
     MaterialApp(
       home: DeviceConsoleScreen(
         client: BotaDeviceClient.forTesting(platform),
+        wifiRequest: platform.wifiRequest,
         uploadEncryptedBatch: (_, _) async {},
-        deprovisionGrant: () async => 'deprovision-grant',
+        deprovisionGrant: (nonce) async {
+          expect(nonce, 'nonce');
+          return 'deprovision-grant';
+        },
         factoryResetCommand: () async => const BotaFactoryResetCommand(
           commandId: 'reset-command',
           bindingGeneration: 7,
@@ -182,6 +297,42 @@ void _expectDisconnected(
 }
 
 final class _ExamplePlatform implements BotaPlatform {
+  final wifi = _ExampleWifiSession();
+  Future<Map<String, dynamic>> wifiRequest(
+    String path,
+    Map<String, dynamic>? body,
+  ) async {
+    expect(path, '/api/devices?serial_number=SN-TEST-1');
+    expect(body, isNull);
+    return {
+      'state': 'yours',
+      'device_id': 'dev_verified',
+      'binding_generation': 7,
+    };
+  }
+
+  @override
+  Future<SdkClientContext?> nextClientPresence(String deviceId) async =>
+      const SdkClientContext(
+        schemaVersion: 1,
+        sessionId: 'connection',
+        sequence: 1,
+        platform: 'test',
+        sdkPackage: 'test',
+        sdkVersion: 'test',
+      );
+  @override
+  Future<BotaWifiSetupSession> openWifiSetup(
+    BotaConnectedDevice device,
+    String deviceId,
+    int bindingGeneration,
+    BotaWifiPost post,
+  ) async {
+    expect(deviceId, 'dev_verified');
+    expect(bindingGeneration, 7);
+    return wifi;
+  }
+
   final List<String> confirmedRecordingIds = <String>[];
   final List<String> deprovisionGrants = <String>[];
   final List<String> resetCommandIds = <String>[];
@@ -288,11 +439,11 @@ final class _ExamplePlatform implements BotaPlatform {
   }
 
   @override
-  Future<BotaDeprovisionResult> deprovision(
+  Future<BotaDeprovisionResult> deprovisionAuthorized(
     BotaConnectedDevice device, {
-    required String grantBlob,
+    required BotaCommandGrant grant,
   }) async {
-    deprovisionGrants.add(grantBlob);
+    deprovisionGrants.add(await grant('nonce'));
     return const BotaDeprovisionResult(success: true);
   }
 
@@ -310,4 +461,106 @@ final class _ExamplePlatform implements BotaPlatform {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _ExampleWifiSession implements BotaWifiSetupSession {
+  @override
+  Future<BotaSavedWifiCapabilities> savedCapabilities() async =>
+      const BotaSavedWifiCapabilities(
+        list: true,
+        forget: true,
+        maxForgetSsidBytes: 32,
+      );
+  @override
+  Future<BotaSavedWifiList> listSaved() async => BotaSavedWifiList(
+    snapshotId: 'snapshot',
+    networks: const [
+      BotaSavedWifiNetwork(
+        reference: 1,
+        source: 'personal',
+        canForget: true,
+        isCurrent: false,
+        ssid: ' office ',
+      ),
+    ],
+  );
+  @override
+  Future<BotaWifiConfigResult> forget({
+    required String snapshotId,
+    required int reference,
+    required String ssid,
+  }) async {
+    steps.add('forget');
+    return BotaWifiConfigResult.success;
+  }
+
+  final steps = <String>[];
+  bool refreshFails = false;
+  BotaWifiCredentials? credentials;
+  @override
+  Future<void> onBound(Map<String, dynamic> confirmation) async {
+    expect(confirmation['opaque'], 'payload');
+    steps.add('bound');
+  }
+
+  @override
+  Future<void> onReconnect() async {
+    steps.add('reconnect');
+    if (refreshFails) throw StateError('secret');
+  }
+
+  @override
+  Future<void> handleHeartbeat(Map<String, dynamic> response) async {
+    expect(response['opaque'], 'heartbeat');
+    steps.add('heartbeat');
+  }
+
+  @override
+  Future<BotaWifiScanResult> scan() async {
+    steps.add('scan');
+    return BotaWifiScanResult(
+      networks: const [
+        BotaWifiNetwork(
+          ssid: ' office ',
+          quality: 80,
+          isCurrent: false,
+          isOpen: false,
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<BotaWifiConfigResult> connect({
+    required String ssid,
+    required String password,
+  }) async {
+    steps.add('set');
+    credentials = BotaWifiCredentials(ssid: ssid, password: password);
+    return BotaWifiConfigResult.success;
+  }
+
+  @override
+  Future<BotaWifiConfigResult> connectSaved({required String ssid}) async {
+    expect(ssid, ' office ');
+    steps.add('saved');
+    return BotaWifiConfigResult.success;
+  }
+
+  @override
+  Future<BotaWifiConfigResult> disconnect() async {
+    steps.add('disconnect');
+    return BotaWifiConfigResult.success;
+  }
+
+  @override
+  Future<BotaWifiStatus> status() async {
+    steps.add('status');
+    return const BotaWifiStatus(state: BotaWifiState.connecting);
+  }
+
+  @override
+  Future<void> close() async {
+    steps.add('close');
+  }
 }

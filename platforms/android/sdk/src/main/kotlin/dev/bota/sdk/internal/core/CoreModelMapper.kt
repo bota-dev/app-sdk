@@ -32,6 +32,12 @@ import dev.bota.sdk.model.ModemInfo
 import dev.bota.sdk.model.ParsedConnectionSettings
 import dev.bota.sdk.model.RecordingControlError
 import dev.bota.sdk.model.RecordingControlResult
+import dev.bota.sdk.model.RecordingActivity
+import dev.bota.sdk.model.SavedWiFiCapabilities
+import dev.bota.sdk.model.SavedWiFiNetwork
+import dev.bota.sdk.model.SavedWiFiList
+import dev.bota.sdk.model.SavedWiFiTarget
+import dev.bota.sdk.model.SecureWiFiReply
 import dev.bota.sdk.model.RecordingInitiator
 import dev.bota.sdk.model.RecordingState
 import dev.bota.sdk.model.TransferCommand
@@ -39,6 +45,8 @@ import dev.bota.sdk.model.TransferPacket
 import dev.bota.sdk.model.TransferPacketType
 import dev.bota.sdk.model.TriggerDeviceUploadResponse
 import dev.bota.sdk.model.WiFiConfigResult
+import dev.bota.sdk.model.CountryConfigurationDelivery
+import dev.bota.sdk.model.WiFiConfigGrant
 import dev.bota.sdk.model.WiFiConnectionStatus
 import dev.bota.sdk.model.WiFiScanNetwork
 import dev.bota.sdk.model.WiFiScanUpdate
@@ -49,6 +57,8 @@ import dev.bota.sdk.model.WireValue
 import java.time.Instant
 import java.nio.ByteBuffer
 import java.util.UUID
+
+internal class SecureWiFiPackets(val handle: ULong, val chunks: List<ByteArray>, val credentials: ByteArray)
 
 internal class CoreModelMapper(
     private val core: NativeCore = NativeCoreBridge(),
@@ -312,7 +322,11 @@ internal class CoreModelMapper(
 
     fun parseWiFiConfigResult(data: ByteArray): WiFiConfigResult {
         val fields = decode(Protocol.Kind.DecodeWifiConfigResult, data)
-        return when (val result = fields.requiredUByte(Protocol.Field.WifiResult)) {
+        return wifiResult(fields.requiredUByte(Protocol.Field.WifiResult))
+    }
+
+    private fun wifiResult(result: UByte): WiFiConfigResult =
+        when (result) {
             0.toUByte() -> WiFiConfigResult.Success
             1.toUByte() -> WiFiConfigResult.InvalidGrant
             2.toUByte() -> WiFiConfigResult.GrantExpired
@@ -321,6 +335,108 @@ internal class CoreModelMapper(
             5.toUByte() -> WiFiConfigResult.AuthFailed
             else -> WiFiConfigResult.Unknown(result)
         }
+
+    fun recordingAccessField(command: ULong, value: ByteArray): ByteArray = nativeCall {
+        PacketFields(core.encode(packet(0x053a, listOf(
+            Field.unsigned(Protocol.Field.Command, command), Field.bytes(Protocol.Field.Value, value),
+        )))).requiredBytes(Protocol.Field.Value)
+    }
+
+    fun validateLinkSecurity(value: ByteArray): Unit = nativeCall {
+        core.encode(packet(0x0536, listOf(Field.bytes(Protocol.Field.Value, value))))
+        Unit
+    }
+
+    fun countryDocument(
+        delivery: CountryConfigurationDelivery,
+        document: ByteArray,
+        firmware: String,
+        capacity: Int,
+        deviceId: String? = null,
+    ): Pair<UByte, ByteArray> = nativeCall {
+        val fields = PacketFields(core.encode(packet(0x0531, listOfNotNull(
+            Field.bytes(Protocol.Field.Payload, document),
+            deviceId?.let { Field.text(233, it) },
+            Field.text(224, delivery.countryAlpha2), Field.text(225, delivery.countryRevision),
+            Field.unsigned(226, delivery.bindingGeneration.toULong()),
+            Field.text(18, firmware), Field.text(227, delivery.expectedFirmwareVersion),
+            Field.unsigned(Protocol.Field.Capacity, capacity.toULongChecked("capacity")),
+        ))))
+        fields.requiredUByte(EncryptedUploadV2Protocol.Field.BlobKind) to fields.requiredBytes(Protocol.Field.Value)
+    }
+
+    fun wifiProvisioningVersion(value: ByteArray): Int = nativeCall {
+        PacketFields(core.encode(packet(0x0532, listOf(Field.bytes(Protocol.Field.Value, value))))).requiredInt(100)
+    }
+
+    fun savedProbe(): ByteArray = nativeCall {
+        PacketFields(core.encode(packet(0x0537, emptyList()))).requiredBytes(Protocol.Field.Payload)
+    }
+
+    fun localWiFi(command: String, vararg fields: Field?): PacketFields = nativeCall {
+        val input = packet(0x0539, listOf(Field.text(97, command)) + fields.filterNotNull())
+        try { PacketFields(core.encode(input)) }
+        finally { input.dataValues.forEach { (it as? ByteArray)?.fill(0) } }
+    }
+
+    fun savedCapabilities(bytes: ByteArray, capacity: Int): SavedWiFiCapabilities? = nativeCall {
+        val reply = PacketFields(core.encode(packet(0x0537, listOf(
+            Field.bytes(30, bytes), Field.unsigned(112, capacity.toULongChecked("capacity")),
+        ))))
+        reply.boolean(234)?.let { SavedWiFiCapabilities(it, reply.requiredBoolean(235), reply.requiredInt(236)) }
+    }
+
+    fun beginSecureWiFi(
+        grant: WiFiConfigGrant, version: Int, envelope: ByteArray, key: ByteArray, nonce: ByteArray,
+        serial: String, ssid: String, password: String, useSaved: Boolean, capacity: Int, target: SavedWiFiTarget? = null,
+    ): SecureWiFiPackets = nativeCall {
+        val request = packet(0x0533, listOfNotNull(
+            Field.bytes(58, envelope), Field.bytes(29, key), Field.text(228, grant.requestId),
+            Field.unsigned(100, version.toULong()), Field.text(97, grant.action),
+            Field.bytes(41, nonce), Field.text(229, grant.authNonce),
+            Field.text(3, serial), Field.text(230, grant.serialNumber), Field.unsigned(226, grant.bindingGeneration.toULong()),
+            Field.text(Protocol.Field.WifiSsid, ssid), Field.text(Protocol.Field.WifiPassword, password),
+            Field.boolean(231, useSaved), Field.unsigned(Protocol.Field.Capacity, capacity.toULongChecked("capacity")),
+            target?.let { Field.text(237, it.snapshotId) }, target?.let { Field.unsigned(238, it.reference.toULong()) },
+        ))
+        val reply = try { core.encode(request) } finally {
+            request.dataValues.forEach { (it as? ByteArray)?.fill(0) }
+        }
+        val fields = PacketFields(reply)
+        val handle = fields.requiredULong(232)
+        try {
+            val chunks = reply.byteArrays(Protocol.Field.Chunk)
+            if (chunks.isEmpty()) throw invalid("missing Wi-Fi grant chunks")
+            SecureWiFiPackets(handle, chunks, fields.requiredBytes(Protocol.Field.Payload))
+        } catch (error: Throwable) {
+            cancelSecureWiFi(handle)
+            throw error
+        }
+    }
+
+    fun finishSecureWiFi(handle: ULong, value: ByteArray): SecureWiFiReply? = nativeCall {
+        val reply = core.encode(packet(0x0534, listOf(
+            Field.unsigned(232, handle), Field.bytes(Protocol.Field.Value, value),
+        )))
+        val fields = PacketFields(reply)
+        val result = fields.optionalUByte(Protocol.Field.WifiResult)?.let(::wifiResult) ?: return@nativeCall null
+        val list = fields.text(237)?.let { snapshot ->
+            val refs = fields.unsigneds(238)
+            val sources = fields.texts(239)
+            val current = fields.booleans(117)
+            val canForget = fields.booleans(240)
+            val ssids = fields.texts(114)
+            if (listOf(sources, current, canForget, ssids).any { it.size != refs.size }) throw invalid("invalid saved Wi-Fi list")
+            SavedWiFiList(snapshot, refs.indices.map { i ->
+                SavedWiFiNetwork(refs[i].toIntExact("reference"), sources[i], current[i], canForget[i], ssids[i])
+            })
+        }
+        SecureWiFiReply(result, list)
+    }
+
+    fun cancelSecureWiFi(handle: ULong): Unit = nativeCall {
+        core.encode(packet(0x0535, listOf(Field.unsigned(232, handle))))
+        Unit
     }
 
     fun parseWiFiStatusInfo(data: ByteArray): WiFiStatusInfo {
@@ -424,12 +540,52 @@ internal class CoreModelMapper(
         return encode(Protocol.Kind.EncodeTransferCommand, fields)
     }
 
+    fun recordingFormat(settings: ByteArray? = null): Triple<Int, ByteArray, String?> = nativeCall {
+        val fields = PacketFields(core.encode(packet(0x0538, listOfNotNull(
+            Field.unsigned(97, 5u), settings?.let { Field.bytes(30, it) },
+        ))))
+        Triple(fields.requiredInt(112), fields.requiredBytes(33), fields.text(244))
+    }
+
+    fun recordingActivity(
+        before: ByteArray, capabilities: ByteArray, capacity: Int,
+        status: ByteArray? = null, after: ByteArray? = null,
+    ): RecordingActivity? = nativeCall {
+        val fields = PacketFields(core.encode(packet(0x0538, listOfNotNull(
+            Field.bytes(30, before), Field.bytes(241, capabilities), Field.unsigned(112, capacity.toULongChecked("capacity")),
+            status?.let { Field.bytes(242, it) }, after?.let { Field.bytes(243, it) },
+        ))))
+        fields.text(244)?.let { RecordingActivity(it, fields.text(13), fields.optionalUInt(87)?.toLong(), fields.requiredBoolean(245)) }
+    }
+
+    fun recordingGrantLength(): Int = nativeCall {
+        PacketFields(core.encode(packet(0x0538, emptyList()))).requiredInt(112)
+    }
+
+    fun verifyRecordingGrant(grant: ByteArray, capacity: Int): Unit = nativeCall {
+        val request = packet(0x0538, listOf(Field.bytes(58, grant), Field.unsigned(112, capacity.toULongChecked("capacity"))))
+        try { core.encode(request) } finally { request.dataValues.forEach { (it as? ByteArray)?.fill(0) } }
+        Unit
+    }
+
+    fun verifyFirmwareGrant(grant: ByteArray, capacity: Int): Unit = nativeCall {
+        val request = packet(0x0538, listOf(Field.unsigned(97, 6u), Field.bytes(58, grant),
+            Field.unsigned(112, capacity.toULongChecked("capacity"))))
+        try { core.encode(request) } finally { request.dataValues.forEach { (it as? ByteArray)?.fill(0) } }
+        Unit
+    }
+
+    fun recordingReceipt(command: dev.bota.sdk.RecordingControlCommand, value: ByteArray): RecordingControlResult? = nativeCall {
+        val fields = PacketFields(core.encode(packet(0x0538, listOf(Field.unsigned(97, command.code), Field.bytes(30, value)))))
+        fields.boolean(122)?.let { RecordingControlResult(it, if (it) null else recordingControlError(fields.text(50))) }
+    }
+
     fun createRecordingControlCommand(command: dev.bota.sdk.RecordingControlCommand): ByteArray = encode(
         Protocol.Kind.EncodeRecordingControlCommand,
         listOf(
             Field.unsigned(
                 Protocol.Field.Command,
-                if (command == dev.bota.sdk.RecordingControlCommand.Start) 1u else 2u,
+                command.code,
             ),
         ),
     )
@@ -937,7 +1093,7 @@ internal object BotaProtocolConstants {
     }
 }
 
-private data class Field(
+internal data class Field(
     val id: Int,
     val type: Int,
     val unsignedValue: Long = 0,
@@ -973,7 +1129,8 @@ private data class Field(
     }
 }
 
-private class PacketFields(private val packet: NativePacket) {
+internal class PacketFields(private val packet: NativePacket) {
+    fun clear() { packet.dataValues.forEach { (it as? ByteArray)?.fill(0) } }
     fun unsigneds(id: Int): List<ULong> = packet.unsigneds(id)
     fun signeds(id: Int): List<Long> = packet.fieldIds.indices.filter {
         packet.fieldIds[it] == id && packet.fieldTypes[it] == NativePacket.FIELD_TYPE_SIGNED

@@ -21,6 +21,8 @@ final class DeviceManagerTests: XCTestCase {
 
     private func assertPresenceLookupInvalidation(detach: Bool) async throws {
         let entered = expectation(description: "connection identity lookup entered")
+        // Failure cleanup rechecks the transport before disconnecting it.
+        entered.assertForOverFulfill = false
         let release = AsyncStream<Void>.makeStream()
         let disconnects = DisconnectRecorder()
         let manager = DeviceManager()
@@ -374,6 +376,10 @@ final class DeviceManagerTests: XCTestCase {
             },
             stopStatusUpdates: { _ in },
             directRead: { id, service, characteristic in
+                if characteristic == ProtocolIdentifiers.CHAR_LINK_SECURITY {
+                    XCTAssertEqual(service, BotaBluetoothUUIDs.authService)
+                    return Data([1, 1, 16, 0])
+                }
                 XCTAssertEqual(service, "180A")
                 XCTAssertEqual(characteristic, "2A26")
                 return try await firmwareRead(id)
@@ -455,6 +461,7 @@ private actor RuntimeFactoryRecorder {
             capabilities: runtime.capabilities,
             connectionMtu: runtime.connectionMtu,
             disconnect: { _ in },
+            connectionIdentity: runtime.connectionIdentity,
             readStatus: runtime.readStatus,
             statusUpdates: runtime.statusUpdates,
             stopStatusUpdates: runtime.stopStatusUpdates,
@@ -469,6 +476,7 @@ private actor RuntimeFactoryRecorder {
             capabilities: storedRuntime.capabilities,
             connectionMtu: storedRuntime.connectionMtu,
             disconnect: { id in await self.recordDisconnect(id) },
+            connectionIdentity: storedRuntime.connectionIdentity,
             readStatus: storedRuntime.readStatus,
             statusUpdates: storedRuntime.statusUpdates,
             stopStatusUpdates: storedRuntime.stopStatusUpdates,

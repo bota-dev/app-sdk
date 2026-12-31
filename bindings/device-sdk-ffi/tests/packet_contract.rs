@@ -27,6 +27,95 @@ fn packet_kind_ranges_and_first_command_values_are_stable() {
 }
 
 #[test]
+fn native_country_and_secure_wifi_allocations_are_additive() {
+    assert_eq!(packet_kind::PROTOCOL_PREPARE_COUNTRY, 0x0531);
+    assert_eq!(packet_kind::PROTOCOL_VALIDATE_WIFI_CAPABILITY, 0x0532);
+    assert_eq!(packet_kind::PROTOCOL_BEGIN_SECURE_WIFI, 0x0533);
+    assert_eq!(packet_kind::PROTOCOL_FINISH_SECURE_WIFI, 0x0534);
+    assert_eq!(packet_kind::PROTOCOL_CANCEL_SECURE_WIFI, 0x0535);
+    assert_eq!(packet_kind::PROTOCOL_VALIDATE_LINK_SECURITY, 0x0536);
+    assert_eq!(field_id::COUNTRY_ALPHA2, 224);
+    assert_eq!(field_id::COUNTRY_REVISION, 225);
+    assert_eq!(field_id::BINDING_GENERATION, 226);
+    assert_eq!(field_id::EXPECTED_FIRMWARE_VERSION, 227);
+    assert_eq!(field_id::WIFI_REQUEST_ID, 228);
+    assert_eq!(field_id::WIFI_GRANT_NONCE, 229);
+    assert_eq!(field_id::WIFI_GRANT_SERIAL, 230);
+    assert_eq!(field_id::WIFI_USE_SAVED, 231);
+    assert_eq!(field_id::WIFI_HANDLE, 232);
+    assert_eq!(field_id::COUNTRY_DEVICE_ID, 233);
+}
+
+#[test]
+fn mobile_protocol_allocations_match_the_native_header() {
+    let header = include_str!("../include/bota_device_sdk.h");
+    for (name, value, expected) in [
+        (
+            "SAVED_WIFI_CAPABILITIES",
+            packet_kind::PROTOCOL_SAVED_WIFI_CAPABILITIES,
+            0x0537,
+        ),
+        (
+            "RECORDING_ACTIVITY",
+            packet_kind::PROTOCOL_RECORDING_ACTIVITY,
+            0x0538,
+        ),
+        ("LOCAL_WIFI", packet_kind::PROTOCOL_LOCAL_WIFI, 0x0539),
+        (
+            "RECORDING_ACCESS",
+            packet_kind::PROTOCOL_RECORDING_ACCESS,
+            0x053a,
+        ),
+    ] {
+        assert_eq!(value, expected);
+        assert!(header.contains(&format!(
+            "BOTA_DEVICE_SDK_V1_PROTOCOL_{name} = 0x{value:04x};"
+        )));
+    }
+    let fields = [
+        ("WIFI_LIST_SUPPORTED", field_id::WIFI_LIST_SUPPORTED),
+        ("WIFI_FORGET_SUPPORTED", field_id::WIFI_FORGET_SUPPORTED),
+        ("WIFI_MAX_SSID_BYTES", field_id::WIFI_MAX_SSID_BYTES),
+        ("WIFI_SNAPSHOT_ID", field_id::WIFI_SNAPSHOT_ID),
+        ("WIFI_REFERENCE", field_id::WIFI_REFERENCE),
+        ("WIFI_SOURCE", field_id::WIFI_SOURCE),
+        ("WIFI_CAN_FORGET", field_id::WIFI_CAN_FORGET),
+        ("RECORDING_CAPABILITIES", field_id::RECORDING_CAPABILITIES),
+        ("RECORDING_STATUS", field_id::RECORDING_STATUS),
+        ("RECORDING_AFTER", field_id::RECORDING_AFTER),
+        ("RECORDING_PHASE", field_id::RECORDING_PHASE),
+        ("PAUSE_SUPPORTED", field_id::PAUSE_SUPPORTED),
+        ("LOCAL_WIFI", field_id::LOCAL_WIFI),
+        ("LOCAL_PATH", field_id::LOCAL_PATH),
+        ("LOCAL_ETAG", field_id::LOCAL_ETAG),
+        ("LOCAL_IPV4", field_id::LOCAL_IPV4),
+        ("LOCAL_PORT", field_id::LOCAL_PORT),
+        ("LOCAL_EXPIRY", field_id::LOCAL_EXPIRY),
+        ("LOCAL_PIN", field_id::LOCAL_PIN),
+        ("LOCAL_TOKEN", field_id::LOCAL_TOKEN),
+        ("LOCAL_RANGE", field_id::LOCAL_RANGE),
+        ("LOCAL_ENCODING", field_id::LOCAL_ENCODING),
+        ("MARKER_CAPABILITY", field_id::MARKER_CAPABILITY),
+        ("MARKER_CONTEXT", field_id::MARKER_CONTEXT),
+        ("HANDOVER_CAPABILITY", field_id::HANDOVER_CAPABILITY),
+        ("MARKER_INDEX", field_id::MARKER_INDEX),
+        ("MARKER_COUNT", field_id::MARKER_COUNT),
+        ("MARKER_SHA256", field_id::MARKER_SHA256),
+        ("DELIVERY", field_id::DELIVERY),
+        ("OPERATION_NAME", field_id::OPERATION_NAME),
+        ("LINK_STATE", field_id::LINK_STATE),
+        ("REASON", field_id::REASON),
+        ("WAKE", field_id::WAKE),
+        ("WRITER", field_id::WRITER),
+        ("ACK", field_id::ACK),
+    ];
+    for (index, (name, value)) in fields.iter().enumerate() {
+        assert_eq!(*value, 234 + index as u32);
+        assert!(header.contains(&format!("BOTA_DEVICE_SDK_V1_FIELD_{name} = {value};")));
+    }
+}
+
+#[test]
 fn encrypted_upload_v2_contract_inspection_allocations_are_additive() {
     assert_eq!(packet_kind::COMMAND_TRANSFER_ENCRYPTED_RECORDING, 0x010c);
     assert_eq!(

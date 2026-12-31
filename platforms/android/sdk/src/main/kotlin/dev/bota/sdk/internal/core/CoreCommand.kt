@@ -180,7 +180,7 @@ internal data class CoreCommand(
                 CoreField.Unsigned(135, request.dataPayloadBytes.toULong()),
                 CoreField.Unsigned(130, request.ciphertextLength),
                 CoreField.Bytes(144, request.ciphertextSha256),
-            ),
+            ) + if (request.localWiFi) listOf(CoreField.BooleanValue(246, true)) else emptyList(),
         )
 
         fun uploadRecording(

@@ -8,7 +8,7 @@ import { DeviceManager } from '../deviceManager.ts'
 import {
   BOTA_AUTH_SERVICE,
   BOTA_CONTROL_SERVICE, DEVICE_STATUS_CHARACTERISTIC, RECORDING_STATUS_CHARACTERISTIC,
-  BOTA_UPLOAD_EXTENSIONS_SERVICE, EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC,
+  BOTA_UPLOAD_EXTENSIONS_SERVICE, EXTENDED_UPLOAD_CAPABILITY_CHARACTERISTIC, RECORDING_ACCESS_CHALLENGE,
   AUTH_NONCE_CHARACTERISTIC,
   BOTA_STORAGE_SERVICE,
   ENCRYPTED_UPLOAD_V2_CAPABILITY_CHARACTERISTIC,
@@ -60,6 +60,55 @@ const EMPTY_SHA256 = bytes(
 const wasmBytes = readFile(
   new URL('../generated/bota_device_sdk_core_bg.wasm', import.meta.url),
 )
+
+test('protected Web recovery signs in before confirmation or marker-only reads and never starts audio', async () => {
+  for (const action of ['confirm','markers'] as const) {
+    const {manager, transport} = await createHarness()
+    const set = (value: Uint8Array) => transport.setRead(BOTA_UPLOAD_EXTENSIONS_SERVICE, RECORDING_ACCESS_CHALLENGE, value)
+    set(new Uint8Array(17).fill(1))
+    await assert.rejects(manager.list())
+    assert.equal(transport.writes.length, 0)
+    const envelope = new Uint8Array(657)
+    envelope.set(new TextEncoder().encode('BOTARAC1'))
+    envelope[15] = 1
+    const events: string[] = []
+    manager.setRecordingAccessProvider(async (serial, nonce) => {
+      assert.equal(serial, SERIAL)
+      assert.equal(nonce.length,16)
+      return {envelope, isCurrent: () => true, acknowledge: async signature => {
+        assert.equal(signature[0],1)
+        events.push('access')
+        return true
+      }}
+    })
+    let commits=0
+    transport.onWrite = () => {
+      const frame=transport.writes.at(-1)!.value
+      assert.equal(frame[2],10)
+      if (frame[0] === 0x62) {
+        set(new Uint8Array(64).fill(++commits))
+        queueMicrotask(() => emitTransfer(transport,TRANSFER_SIGNED_BLOB_V2_CHARACTERISTIC,signedResult(frame)))
+      }
+    }
+    let reads=0
+    transport.onRead = () => {
+      if (commits === 2 && ++reads >= 2) set(reads === 2 ? Uint8Array.of(0,0,0,0,42) : Uint8Array.of(1,0,0,0))
+    }
+    const result = await manager.recoverRecording(async () => ({ action, envelope,
+      acknowledge: async (signature,chunks) => {
+        assert.equal(signature[0],2)
+        assert.deepEqual(chunks,action === 'markers' ? [Uint8Array.of(42)] : [])
+        events.push(action)
+        return true
+      },
+    }))
+    assert.equal(result,action === 'markers' ? 'waiting' : 'confirmed')
+    assert.deepEqual(events,['access',action])
+    transport.failRead(BOTA_UPLOAD_EXTENSIONS_SERVICE,RECORDING_ACCESS_CHALLENGE,new BrowserTransportError('characteristic_not_found'))
+    await assert.rejects(manager.list())
+    assert.equal(capabilityReadCount(transport),0)
+  }
+})
 
 test('v2 authorization receives a fresh device nonce before any transfer', async () => {
   const harness = await createHarness()

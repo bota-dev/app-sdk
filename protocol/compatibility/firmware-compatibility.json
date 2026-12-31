@@ -1,6 +1,14 @@
 {
   "schemaVersion": 1,
   "sdkVersion": "2.0.0-beta.28",
+  "nativeCountryAndSecureWiFi": {
+    "status": "unreleased_source",
+    "facades": ["android", "apple", "flutter"],
+    "country": { "protocol": 1, "signedBlobKind": 8, "minimumAttMtu": 67 },
+    "wifi": { "versions": [2, 3], "actions": ["set", "disconnect"], "savedReconnect": true },
+    "vectors": ["protocol/vectors/country-config-v1.json", "protocol/wifi-config-v2.vector.json", "protocol/wifi-config-v3.vector.json"],
+    "hardwareQualified": false
+  },
   "firmwareLogArchive": {
     "version": 1,
     "status": "optional_external_firmware",

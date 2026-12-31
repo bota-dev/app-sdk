@@ -72,6 +72,15 @@ fn poll_rejects_null_arguments() {
 
 #[test]
 fn encrypted_upload_v2_ffi_preserves_the_staging_and_receipt_gate() {
+    check_transfer_route(false);
+}
+
+#[test]
+fn local_wifi_skips_ble_checkpoint_but_requires_staging_and_receipt() {
+    check_transfer_route(true);
+}
+
+fn check_transfer_route(local_wifi: bool) {
     let command = BotaDeviceSdkPacketV1::new(packet_kind::COMMAND_TRANSFER_ENCRYPTED_RECORDING)
         .with_cancellation_id(0x0102, 0x0304)
         .with_text(field_id::SERIAL_NUMBER, "ABC123")
@@ -99,6 +108,11 @@ fn encrypted_upload_v2_ffi_preserves_the_staging_and_receipt_gate() {
         .with_u64(field_id::DATA_PAYLOAD_BYTES, 244)
         .with_u64(field_id::CIPHERTEXT_LENGTH, 330)
         .with_bytes(field_id::CIPHERTEXT_SHA256, vec![0x33; 32]);
+    let command = if local_wifi {
+        command.with_bool(field_id::LOCAL_WIFI, true)
+    } else {
+        command
+    };
     let engine = bota_device_sdk_v1_engine_new();
     let capabilities = capability_bits::BLE
         | capability_bits::PERSISTENCE
@@ -112,28 +126,31 @@ fn encrypted_upload_v2_ffi_preserves_the_staging_and_receipt_gate() {
     );
 
     assert_eq!(poll(engine).kind, packet_kind::NOTIFICATION_STARTED);
-    let load = poll(engine);
-    assert_eq!(
-        load.kind,
-        packet_kind::HOST_EFFECT_ENCRYPTED_UPLOAD_V2_LOAD_CHECKPOINT
-    );
-    dispatch_v2(
-        engine,
-        load.request_id,
-        BotaDeviceSdkPacketV1::new(packet_kind::HOST_EVENT_ENCRYPTED_UPLOAD_V2_CHECKPOINT_LOADED),
-    );
+    if !local_wifi {
+        let load = poll(engine);
+        assert_eq!(
+            load.kind,
+            packet_kind::HOST_EFFECT_ENCRYPTED_UPLOAD_V2_LOAD_CHECKPOINT
+        );
+        dispatch_v2(
+            engine,
+            load.request_id,
+            BotaDeviceSdkPacketV1::new(
+                packet_kind::HOST_EVENT_ENCRYPTED_UPLOAD_V2_CHECKPOINT_LOADED,
+            ),
+        );
 
-    let truncate = poll(engine);
-    assert_eq!(
-        truncate.kind,
-        packet_kind::HOST_EFFECT_ENCRYPTED_UPLOAD_V2_TRUNCATE_SINK
-    );
-    dispatch_v2(
-        engine,
-        truncate.request_id,
-        BotaDeviceSdkPacketV1::new(packet_kind::HOST_EVENT_ENCRYPTED_UPLOAD_V2_SINK_TRUNCATED),
-    );
-
+        let truncate = poll(engine);
+        assert_eq!(
+            truncate.kind,
+            packet_kind::HOST_EFFECT_ENCRYPTED_UPLOAD_V2_TRUNCATE_SINK
+        );
+        dispatch_v2(
+            engine,
+            truncate.request_id,
+            BotaDeviceSdkPacketV1::new(packet_kind::HOST_EVENT_ENCRYPTED_UPLOAD_V2_SINK_TRUNCATED),
+        );
+    }
     let prepare = poll(engine);
     assert_eq!(
         prepare.kind,

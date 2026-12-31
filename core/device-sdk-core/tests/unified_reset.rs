@@ -69,6 +69,10 @@ fn only_the_original_authenticated_cloud_result_confirms_erasure() {
         ),
         (original, "unbind_device", "executed"),
         (original, "factory_reset", "failed"),
+        (original, "factory_reset", "cancelled"),
+        (original, "factory_reset", "expired"),
+        (original, "factory_reset", "unknown"),
+        (original, "factory_reset", ""),
     ] {
         assert!(original.reconcile(command, action, status).is_err());
     }

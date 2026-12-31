@@ -1952,6 +1952,9 @@ fn signed_document_limit(kind: u8, operation: Operation) -> Result<usize, Device
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_AUTHORIZATION => Ok(864),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_RECEIPT => Ok(632),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_LOCAL_WIFI_CONTROL => Ok(509),
+        protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_RECORDING_ACCESS => {
+            Ok(protocol::RECORDING_ACCESS_ENVELOPE_BYTES)
+        }
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND => {
             Ok(protocol::CLOUD_COMMAND_ENVELOPE_MAX_LENGTH)
         }
@@ -2160,4 +2163,47 @@ fn unknown_decode(value: u8, field: &'static str) -> DeviceSdkError {
 
 fn payload_too_large(operation: Operation, detail: &'static str) -> DeviceSdkError {
     DeviceSdkError::new(ErrorCode::PayloadTooLarge, operation, false).with_detail(detail)
+}
+
+/// Validate a recording-access field before relaying it across a host boundary.
+/// A marker stream ends with an explicit sequence-only packet.
+pub fn recording_access_field(command: u32, bytes: &[u8]) -> Result<Vec<u8>, DeviceSdkError> {
+    match command {
+        0 if bytes.len() == 17 && bytes[0] == 1 && bytes[1..].iter().any(|b| *b != 0) => {
+            Ok(bytes[1..].to_vec())
+        }
+        1 if bytes.len() == protocol::RECORDING_ACCESS_ENVELOPE_BYTES
+            && bytes.starts_with(b"BOTARAC1")
+            && bytes[15] == 1 =>
+        {
+            Ok(bytes.to_vec())
+        }
+        2 if bytes.len() == 64 && bytes.iter().any(|b| *b != 0) => Ok(bytes.to_vec()),
+        3..=4099
+            if (4..=512).contains(&bytes.len()) && bytes[..4] == (command - 3).to_le_bytes() =>
+        {
+            Ok(bytes[4..].to_vec())
+        }
+        _ => Err(invalid_decode("invalid recording access field")),
+    }
+}
+
+#[cfg(test)]
+mod recording_access_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_wrong_purpose_challenge_frame_and_ack() {
+        assert!(recording_access_field(0, &[0; 17]).is_err());
+        assert!(recording_access_field(0, &[2; 17]).is_err());
+        assert_eq!(recording_access_field(0, &[1; 17]).unwrap(), [1; 16]);
+        assert!(recording_access_field(1, &[0; 657]).is_err());
+        assert!(recording_access_field(2, &[0; 64]).is_err());
+        assert!(recording_access_field(2, &[1; 63]).is_err());
+        assert_eq!(recording_access_field(3, &[0, 0, 0, 0, 6]).unwrap(), [6]);
+        assert!(recording_access_field(4, &[0, 0, 0, 0, 6]).is_err());
+        assert!(recording_access_field(4, &[1, 0, 0, 0]).unwrap().is_empty());
+        assert!(recording_access_field(5, &[2, 0, 0]).is_err());
+        assert!(recording_access_field(3, &[0; 513]).is_err());
+    }
 }

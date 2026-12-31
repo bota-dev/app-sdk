@@ -50,6 +50,102 @@ function fixture(first, dispatch, cancel) {
 const options = { operation: 'Reconnect', operationId: 'exact-operation' };
 const read = { Ble: { Read: { service_uuid: '180A', characteristic_uuid: '2A25' } } };
 
+test('OTA attempt deadline interrupts only the matching pending Connect and joins both cleanup acknowledgements', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { createPlatformBlePlxPort } = loadSource('blePlx.ts');
+  const connect = id => ({ Ble: { Connect: { peripheral_id: id } } });
+  const target = 'pending-peer', submitted = deferred(), stopped = deferred(), released = deferred();
+  const rows = [], order = [];
+  const f = fixture([connect(target), { Timer: { Schedule: { timer_id: '1', delay_ms: '10000' } } }], input => {
+    const running = (...effects) => ({ effects: effects.map(f.envelope), status: { Running: { operation: 'UpdateFirmware' } } });
+    if (input.event.kind.TimerFired) return running({ Ble: { Disconnect: { peripheral_id: target } } });
+    const event = input.event.kind.Ble;
+    if (event.Disconnected) return running(connect('replacement'));
+    if (event.Failed) return running();
+    assert.equal(event.Connected.peripheral_id, 'replacement');
+  });
+  const native = createPlatformBlePlxPort({
+    async connectToDevice(id) {
+      order.push('connect:' + id);
+      submitted.resolve();
+      await stopped.promise;
+      throw Object.assign(new Error('Cancelled'), { errorCode: 2 });
+    },
+    async cancelDeviceConnection(id) {
+      order.push('cancel:' + id);
+      stopped.resolve();
+      await released.promise;
+      throw Object.assign(new Error('Cancelled'), { errorCode: 2 });
+    },
+    async isDeviceConnected(id) { order.push('check:' + id); return false; },
+  }, 'ios');
+  f.ports.ble.connect = async (id, context) => {
+    if (id === target) return native.connect(id, context);
+    assert.equal(context.signal.aborted, false);
+    order.push('connect:' + id);
+  };
+  f.ports.ble.disconnect = async (id, context) => {
+    order.push('disconnect:' + id);
+    await native.disconnect(id, context);
+  };
+  f.ports.onFirmwareDiagnostic = row => rows.push(row);
+  const executor = new BotaJsHostExecutor(f.factory, f.ports);
+  const work = executor.run({}, { operation: 'UpdateFirmware', operationId: 'firmware', firmwareVerify: { peripheralId: target } });
+  try {
+    await submitted.promise;
+    t.mock.timers.tick(9999);
+    assert.deepEqual(order, ['connect:' + target]);
+    t.mock.timers.tick(1);
+    assert.deepEqual(order, ['connect:' + target, 'cancel:' + target]);
+    released.resolve();
+    await work;
+    assert.deepEqual(order, ['connect:' + target, 'cancel:' + target, 'check:' + target, 'disconnect:' + target, 'connect:replacement']);
+    const cancels = rows.filter(row => row.stage === 'ble_connect_cancel');
+    assert.deepEqual(cancels.map(row => [row.cancelTrigger, row.phase]), [['attempt_timeout', 'started'], ['attempt_timeout', 'completed']]);
+    assert.equal(cancels[1].bleErrorCode, 2);
+    assert.doesNotMatch(JSON.stringify(rows), /pending-peer|replacement/);
+    assert.equal(f.calls.some(call => call.action === 'cancel'), false);
+  } finally {
+    stopped.resolve(); released.resolve();
+    await executor.cancel('firmware').catch(() => {});
+    await work.catch(() => {});
+    await executor.destroy().catch(() => {});
+  }
+});
+
+test('a foreign Disconnect cannot cancel a pending Connect and owner abort remains independent', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const submitted = deferred(), rows = [], attempts = [];
+  const f = fixture([{ Ble: { Connect: { peripheral_id: 'held' } } },
+    { Timer: { Schedule: { timer_id: '1', delay_ms: '10000' } } }], input => {
+    assert.ok(input.event.kind.TimerFired);
+    return { effects: [f.envelope({ Ble: { Disconnect: { peripheral_id: 'foreign' } } })],
+      status: { Running: { operation: 'UpdateFirmware' } } };
+  });
+  f.ports.ble.connect = (id, context) => new Promise((_, reject) => {
+    context.signal.addEventListener('abort', () => {
+      attempts.push(id);
+      context.onConnectCancel('started');
+      context.onConnectCancel('completed');
+      reject(Object.assign(new Error('cancelled'), { code: 'cancelled' }));
+    }, { once: true });
+    submitted.resolve();
+  });
+  f.ports.onFirmwareDiagnostic = row => rows.push(row);
+  const executor = new BotaJsHostExecutor(f.factory, f.ports);
+  const running = executor.run({}, { operation: 'UpdateFirmware', operationId: 'firmware', firmwareVerify: { peripheralId: 'held' } });
+  const rejected = assert.rejects(running, { code: 'operation_cancelled' });
+  await submitted.promise;
+  t.mock.timers.tick(10000);
+  assert.deepEqual(attempts, []);
+  await executor.cancel('firmware');
+  await rejected;
+  assert.deepEqual(attempts, ['held']);
+  assert.deepEqual(rows.filter(r => r.stage === 'ble_connect_cancel').map(r => [r.cancelTrigger, r.phase]),
+    [['owner_abort', 'started'], ['owner_abort', 'completed']]);
+  await executor.destroy();
+});
+
 test('OTA records the original blob exception before reducing it to a platform code', async () => {
   const rows = [];
   const original = Object.assign(new Error('/private/firmware'), { code: 'ENOENT', platformCode: -1 });
@@ -613,6 +709,29 @@ test('confirmed direct disconnect clears only its exact tracked device and destr
   assert.deepEqual(disconnected, ['exact-device']);
 });
 
+
+for (const [operation, cleanupCode] of [
+  ['UpdateFirmware', 'cleanup_incomplete'], ['UpdateFirmware', 'other_cleanup_error'], ['Reconnect', 'cleanup_incomplete'],
+]) test('only explicit OTA cleanup uncertainty takes precedence over a terminal failure: ' + operation + '/' + cleanupCode, async () => {
+  const error = { code: 'timeout', operation, retryable: true, detail: 'timed out confirming the installed firmware version' };
+  const cleanup = Object.assign(new Error('private teardown error'), { code: cleanupCode });
+  const diagnostics = [];
+  const f = fixture([read], () => ({ effects: [f.envelope({ Notify: { Failed: { error } } })], status: { Failed: { error } } }));
+  f.ports.onFirmwareDiagnostic = row => diagnostics.push(row);
+  const executor = new BotaJsHostExecutor(f.factory, f.ports);
+  const result = executor.run({}, { operation, operationId: 'firmware' }, async () => { throw cleanup; });
+  if (operation === 'UpdateFirmware' && cleanupCode === 'cleanup_incomplete') {
+    await assert.rejects(result, failure => failure === cleanup);
+  } else {
+    await assert.rejects(result, { code: 'timeout' });
+  }
+  if (operation === 'UpdateFirmware') {
+    assert.ok(diagnostics.some(row => row.stage === 'workflow' && row.failureReason === 'version_confirmation_timeout' &&
+      row.errorCode === 'timeout'));
+    assert.doesNotMatch(JSON.stringify(diagnostics), /private teardown/);
+  }
+  await assert.rejects(executor.destroy(), failure => failure === cleanup);
+});
 
 test('workflow terminal errors preserve the sanitized reason after joined cleanup', async () => {
   const error = { code: 'integrity_failed', operation: 'transfer_recording', retryable: true, reason: 'sequence_gap' };

@@ -75,7 +75,7 @@ private actor BotaClientLifecycle {
         await wifi.attach(runtime)
         await provisioning.attach(runtime)
         await factoryReset.attach(runtime)
-        await recordings.attach(runtime)
+        await recordings.attach(runtime, devices: devices)
         await ota.attach(runtime)
         await logs.attach(runtime)
     }

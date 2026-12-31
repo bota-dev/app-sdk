@@ -2,6 +2,8 @@
 use super::*;
 use crate::protocol::local_mode::{RetirementAction, RetirementCommands, RetirementStatus};
 
+mod persistence;
+
 const OPS: RetirementCommands = RetirementCommands {
     submit: 0x54,
     query: 0x55,

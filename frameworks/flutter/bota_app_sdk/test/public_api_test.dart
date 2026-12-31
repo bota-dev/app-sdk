@@ -168,6 +168,24 @@ const _connectedDevice = BotaConnectedDevice(
 );
 
 const _documentedBarrelExports = <String>{
+  'BotaCommandGrant',
+  'BotaUploadTransport',
+  'BotaLocalWifiDelivery',
+  'BotaDeliveryStatus',
+  'BotaHandoverState',
+  'BotaRecordingActivity',
+  'BotaRecordingControlResult',
+  'BotaSavedWifiCapabilities',
+  'BotaSavedWifiNetwork',
+  'BotaSavedWifiList',
+  'BotaEncryptedUploadV2Recording',
+  'BotaDeviceDiagnosticFault',
+  'BotaDeviceDiagnosticExecution',
+  'BotaDeviceDiagnosticRuntime',
+  'BotaDeviceDiagnosticBreadcrumb',
+  'BotaDeviceDiagnosticReport',
+  'BotaDeviceDiagnosticEvent',
+  'BotaDeviceDiagnosticsBatch',
   'BotaRecordingSpeechClient',
   'BotaRecordingSpeechSession',
   'BotaRecordingSpeechCaption',
@@ -255,6 +273,12 @@ const _documentedBarrelExports = <String>{
   'BotaUploadOwnershipResolved',
   'BotaUploadOwnershipResult',
   'BotaWifiConfigResult',
+  'BotaCountryConfigurationDelivery',
+  'BotaCountryConfigurationDocument',
+  'BotaCountryConfigurationResult',
+  'BotaWifiConfigGrant',
+  'BotaWifiPost',
+  'BotaWifiSetupSession',
   'BotaWifiCredentials',
   'BotaWifiManager',
   'BotaWifiNetwork',
@@ -265,6 +289,79 @@ const _documentedBarrelExports = <String>{
 };
 
 final class _FakePlatform implements BotaPlatform {
+  @override
+  Future<BotaPairingState> readPairingState(BotaConnectedDevice device) =>
+      throw UnimplementedError();
+  @override
+  Future<BotaRecordingActivity?> readRecordingActivity(
+    BotaConnectedDevice device,
+  ) => throw UnimplementedError();
+  @override
+  Future<BotaDeprovisionResult> deprovisionAuthorized(
+    BotaConnectedDevice device, {
+    required BotaCommandGrant grant,
+  }) => throw UnimplementedError();
+  @override
+  Future<BotaDeviceDiagnosticsBatch> readDiagnosticEvents(
+    BotaConnectedDevice device,
+  ) => throw UnimplementedError();
+  @override
+  Future<void> acknowledgeDiagnosticEvents(
+    BotaConnectedDevice device, {
+    required List<String> acceptedEventIds,
+  }) => throw UnimplementedError();
+  @override
+  Future<List<BotaEncryptedUploadV2Recording>> listEncryptedUploadV2Recordings(
+    BotaConnectedDevice device,
+  ) => throw UnimplementedError();
+  @override
+  Future<BotaDeliveryStatus> startLocalWifiHandover(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording,
+    BotaLocalWifiDelivery delivery, {
+    void Function(BotaHandoverState)? onState,
+  }) => throw UnimplementedError();
+  @override
+  Future<BotaDeliveryStatus> resumeLocalWifiDelivery(
+    BotaLocalWifiDelivery delivery, {
+    bool wake = false,
+  }) => throw UnimplementedError();
+  @override
+  Future<BotaDeliveryStatus> confirmLocalWifiDelivery(
+    BotaConnectedDevice device,
+    BotaLocalWifiDelivery delivery,
+  ) => throw UnimplementedError();
+
+  @override
+  Future<void> syncEncryptedRecordingV2(
+    BotaConnectedDevice device,
+    BotaEncryptedUploadV2Recording recording, {
+    required String deviceId,
+    required int bindingGeneration,
+    required String operationId,
+    BotaUploadTransport transport = BotaUploadTransport.ble,
+  }) => throw UnimplementedError();
+  @override
+  Stream<BotaFirmwareProgress> updateAuthorized(
+    BotaConnectedDevice device,
+    BotaFirmwareImage image, {
+    required String sha256,
+    required Future<String> Function() grant,
+  }) => throw UnimplementedError();
+  @override
+  Future<BotaRecordingControlResult> requestRecordingControl(
+    BotaConnectedDevice device,
+    String action,
+    String? recordingUuid,
+    BotaCommandGrant grant,
+  ) => throw UnimplementedError();
+  @override
+  Future<BotaWifiSetupSession> openWifiSetup(
+    BotaConnectedDevice device,
+    String deviceId,
+    int bindingGeneration,
+    BotaWifiPost post,
+  ) => throw UnimplementedError();
   @override
   Future<SdkClientContext?> nextClientPresence(String deviceId) async => null;
   final List<String> calls = [];
@@ -456,6 +553,32 @@ final class _FakePlatform implements BotaPlatform {
 
   @override
   Future<void> stopLogs() async {}
+
+  @override
+  Future<bool> isProvisioned(BotaConnectedDevice device) =>
+      throw UnimplementedError();
+
+  @override
+  Future<String?> readAuthNonce(BotaConnectedDevice device) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BotaCountryConfigurationResult> applyCountryConfiguration(
+    BotaConnectedDevice device,
+    BotaCountryConfigurationDelivery delivery,
+  ) => throw UnimplementedError();
+
+  @override
+  Future<int> readWifiProvisioningVersion(BotaConnectedDevice device) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BotaWifiConfigResult> configureSecureWifi(
+    BotaConnectedDevice device,
+    BotaWifiCredentials credentials, {
+    required BotaWifiConfigGrant grant,
+    required bool useSaved,
+  }) => throw UnimplementedError();
 
   @override
   Future<BotaWifiConfigResult> configureWifi(

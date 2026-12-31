@@ -1,6 +1,10 @@
 {
   "schema_version": 1,
   "review_basis": [
+    "Recording access review (2026-12-31). Compared with 7bf5d23c. Removing the 0x053a constant in packet.rs and the recording access arm in protocol.rs reproduces both original files byte for byte. The new arm checks the command and bytes allowlist and a 657-byte limit before copying the field. Rust checks the command-specific shapes and returns owned bytes. The annotated pointer, lifetime, field validation and reclamation operations are unchanged. The FFI protocol tests reject duplicate, unrelated, oversized and malformed fields.",
+    "Local transfer extensions add only field constants 256 through 268 in packet.rs. Removing those declarations reproduces the prior reviewed digest. No ABI layout, unsafe access, packet ownership or suppression changed.",
+    "Native mobile scenarios extend validated packet dispatch in protocol.rs and numeric identifiers in packet.rs. command.rs reads optional LOCAL_WIFI with the existing checked boolean accessor. The default remains BLE. No new unsafe boundary, borrowed field or suppression. The following BLE-only compatibility review describes the prior revision.",
+    "Native country and secure Wi-Fi. Compared with a158b61f. packet.rs adds identifiers only. command.rs checks field lengths without borrowing payloads. protocol.rs dispatches after PacketFields validation and passes a fresh owned session to existing regression calls. lib.rs lends the engine-owned session only under the existing protocol_call mutex. Input lifetimes, null checks and packet ownership are unchanged. No new unsafe boundary or annotation in shipping source.",
     "C ABI v1 ownership and lifetime rules in bindings/device-sdk-ffi/include/bota_device_sdk.h",
     "Rust exported # Safety contracts; PacketFields count, null, duplicate, type and UTF-8 checks",
     "Owned ABI regression fixtures and explicit literal-argv developer tools",
@@ -18,12 +22,12 @@
   ],
   "original_source_revision": "dc51e35dd5f968ad2b2847d0a08742757cf9fdbb",
   "reviewed_files": {
-    "bindings/device-sdk-ffi/src/command.rs": "cb78a4101c4168bfcd80d384a4f6855db90e1de1b6eda0441c859d3c43ff2bb5",
+    "bindings/device-sdk-ffi/src/command.rs": "385af88e8df264531b89be9f812eb03e3d65bd898fce9a9b20cd8d770137f174",
     "bindings/device-sdk-ffi/src/event.rs": "99aefaed6c77dd3ea8d2aa0170d143d5bd102340d8958f477a23e12090c2dce8",
-    "bindings/device-sdk-ffi/src/lib.rs": "03483156ac6c5d8a4f8403a950d94ae615c5edbd907cb40bb6212100d698a9d1",
+    "bindings/device-sdk-ffi/src/lib.rs": "f42d331ac4fb67075df8a545f83b15b1ced06f0267ec3757ad3f43a63a53e7cf",
     "bindings/device-sdk-ffi/src/output.rs": "937ec7839d7d3cee8627b7f2b4ddaf79d99e4598184a9645eadbef35ad8f5f46",
-    "bindings/device-sdk-ffi/src/packet.rs": "8965c151066431ed3e5c5d2d7a1791a7aa711eee119c129ec8d4aed0e12b4ecb",
-    "bindings/device-sdk-ffi/src/protocol.rs": "dcc2123dcec9a1dacf204f13a61ce446eb57f35b1243c37a7bba0d5c206f763f",
+    "bindings/device-sdk-ffi/src/packet.rs": "0dacc9be8a710097b23648e2e789cdd7eb70530006bccb13847ba43b4f4e47a9",
+    "bindings/device-sdk-ffi/src/protocol.rs": "af2426c2e495847afdc23ab05a380eefd21456b11518ee1db3bdc1cdab05b82e",
     "bindings/device-sdk-ffi/src/protocol/byo_ble.rs": "dab32cf60949b109d512a62e70e21736021d9b4044cb9310aa9b94b0f32a6a81",
     "bindings/device-sdk-ffi/src/protocol/byo_recovery.rs": "7fe1df556cce2f5812f9068ab26f990133b957c53dfe5cb33f26e1dbd1fb79d2",
     "bindings/device-sdk-ffi/src/protocol/v2_demo.rs": "ab334740898001b159f714d4226c0c298ef3fe51014140ef6db77e9e431bd277",

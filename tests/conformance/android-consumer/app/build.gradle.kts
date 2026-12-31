@@ -19,6 +19,11 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    // The public repository still serves the previous build of this SDK version.
+    if (providers.gradleProperty("botaSdkRepository").isPresent) {
+        sourceSets.getByName("main").java.srcDir("src/preview/kotlin")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

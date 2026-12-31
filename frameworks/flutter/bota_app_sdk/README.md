@@ -1,10 +1,14 @@
 # Bota SDK for Flutter
 
-Source candidate `2.0.0-beta.23` carries opaque encrypted device-token
-provisioning through the existing native adapters and confirmation flow.
-Flutter retains its native facade and installed adapter contracts. Canonical
-artifacts, exact main CI, protected publication and public consumer checks
-remain required. Device acceptance and application delivery remain separate.
+Published `bota_app_sdk` `2.0.0-beta.28` supports Wi-Fi status and scanning.
+**Automatic country sync, secure Wi-Fi setup, saved-network management,
+live pairing and recording activity, nonce-bound commands, diagnostic
+acknowledgements, authorized OTA, encrypted v2 transfers and offline Wi-Fi
+handover are unreleased.** The package
+version in this checkout is unchanged. To use the new calls, build the Dart
+plugin with the matching native SDK sources from this checkout. See the
+[secure Wi-Fi guide](../../../docs/secure-wifi.md) and the
+[Flutter device console](example/lib/main.dart).
 
 ## Unpublished speech source preview
 
@@ -23,8 +27,7 @@ packages and still needs actual Flutter/media/device qualification. See the
 The 2.x distribution is `bota_app_sdk`, with `BotaAppSDK` on Apple and
 `dev.bota:bota-app-sdk` on Android. Replace the old dependency and Dart imports;
 do not install both packages in the same application. Historical 1.x releases
-remain under `bota_flutter_sdk`. This source prepares synchronized `2.0.0-beta.23`.
-See the [candidate preflight](../../../release/evidence/2.0.0-beta.23-preflight.md).
+remain under `bota_flutter_sdk`.
 Rebuild native applications and reconnect explicitly after connection loss.
 Completed-resume and broader hardware acceptance remain separate.
 
@@ -188,6 +191,40 @@ final connected = await bota.devices.reconnect(
 Use `readStatus()` for a snapshot or `status` for an owned status stream. An
 explicit `disconnect()` stops the selected connection.
 
+## Device commands and diagnostics (source only)
+
+Read `bota.controls.readPairingState(connected)` and
+`bota.controls.isProvisioned(connected)` before pairing or restoring a binding.
+Match the verified serial and current server binding. A cached connection
+alone does not prove ownership. Use `readAuthNonce` for a protocol that
+requires a standalone nonce. For commands with a grant callback let the
+SDK read the nonce under the active operation.
+
+For example, after the user requests a pause:
+
+```dart
+final activity = await bota.controls.readRecordingActivity(connected);
+final uuid = activity?.recordingUuid;
+if (activity?.pauseSupported == true && uuid != null) {
+  final result = await bota.controls.requestPauseRecording(
+    connected,
+    recordingUuid: uuid,
+    grant: (nonce) => backend.pauseGrant(connected.serialNumber, uuid, nonce),
+  );
+  showRecordingResult(result);
+}
+```
+
+Use `requestStartRecording` with a fresh start grant. Pass the current
+recording UUID to `requestResumeRecording` and `requestStopRecording`.
+Scope each grant to the correct binding and action, then refresh live activity.
+If activity is unavailable, leave pause and resume disabled.
+
+Upload the batch from `bota.logs.readDiagnosticEvents(connected)` to your
+authenticated service. Pass only the IDs that the service persisted from
+that batch to `bota.logs.acknowledgeDiagnosticEvents(connected, acceptedEventIds: ids)`.
+Leave rejected events on the device and keep diagnostics out of application logs.
+
 ## Encrypted Batch Handoff
 
 Recording transfer completes into a native file. Keep the device copy until
@@ -220,37 +257,167 @@ await backend.uploadRecordingFile(localPath!, metadata);
 await bota.recordings.confirm(connected, recording.recordingId);
 ```
 
-The contract-only Encrypted Upload v2 workflow exposed by the native and React
-Native facades is not part of this Flutter beta. Flutter applications use the
-retained native-file handoff above; they must not infer v2 staging or
-receipt-confirmed deletion support from an encrypted recording flag.
-
 Confirmation removes the matching recording from the physical device. Do not
 confirm on a failed or uncertain upload. High-volume recording bodies stay in
 native files; native live-audio streaming is not supported by this Flutter
 release.
 
-## WiFi And Firmware
+### Encrypted Upload v2 (source only)
 
-WiFi configuration requires a fresh application grant for the exact request:
+Require a compatible firmware and upload service. On the registered
+`BotaFlutterSdkPlugin` for each engine, install an `uploadAuthorizer` that
+checks the `BotaFlutterUploadScope` against the active account and binding,
+then returns a `BotaFlutterUploadAuthorization` with a native profile
+provider. The provider supplies staging and finalization callbacks. A local
+Wi-Fi transfer also needs a native `controlGrant` callback. Keep profile
+material, files, manifests and signed receipts inside the native workflow.
 
 ```dart
-await bota.wifi.configure(
+final catalog = await bota.recordings.listEncryptedUploadV2Recordings(connected);
+final selected = await selectRecording(catalog);
+await bota.recordings.syncEncryptedRecordingV2(
   connected,
-  BotaWifiCredentials(ssid: ssid, password: password),
-  grantBlob: await backend.wifiGrant(connected.serialNumber),
+  selected,
+  deviceId: binding.deviceId,
+  bindingGeneration: binding.generation,
+  operationId: journal.operationUuid,
+  transport: BotaUploadTransport.ble,
 );
 ```
 
-Do not log the password or grant. WiFi status reads, status streams, disconnect,
-and device-side scans are also available through `bota.wifi`.
+Choose `BotaUploadTransport.localWifi` explicitly for foreground local
+transfer. Keep BLE connected. Android requires API 29+ and Wi-Fi permissions.
+iOS requires Hotspot Configuration and local network access. Refresh the
+catalog after success. V2 handles receipt verification and confirmation
+internally. Never use batch confirmation or silently change transports on a
+failure. Reconcile an uncertain outcome using the operation journal. Cancel
+and drain transfers and remove the engine's authorizer when ownership ends.
 
-OTA takes bounded metadata and an opaque `sourceId`. The configured firmware
-callback resolves that request to a presigned URL and headers in native code;
-the firmware body never crosses Dart channels:
+For a marked recording, preserve `markersRequired`. Local Wi-Fi requires
+the device's marker capability and the corresponding upload authorization.
+Supply the native material's `submitMarkers` callback for the exact session
+and keep BLE connected. Never pass marker documents to Dart.
+
+### Offline delivery for ordinary recordings (source only)
+
+Offline handover v1 supports an ordinary managed BATCH without markers.
+It requires compatible firmware and an authenticated service that accepts
+`offline_delivery_v1`. Before starting, stop automatic reconnect, drain
+other Bluetooth work and reserve the key in a durable capture journal.
 
 ```dart
-await for (final progress in bota.ota.update(
+final key = BotaLocalWifiDelivery(
+  deviceId: binding.deviceId,
+  serialNumber: connected.serialNumber,
+  bindingGeneration: binding.generation,
+  operationId: journal.operationUuid,
+);
+await journal.reserve(key, selected);
+final saved = await bota.recordings.startLocalWifiHandover(
+  connected, selected, key, onState: showHandoverState,
+);
+```
+
+Install `deliveryAuthorizer` on the registered plugin instance for this
+engine. On start, verify `BotaFlutterDeliveryScope.selection` and store the
+exact recording, account, binding and accepted upload materials natively.
+On resume or confirm, restore them by the original verified operation key.
+Return `BotaFlutterDeliveryAuthorization` with the original recording,
+native profile provider and `LocalWiFiHandover`. Its stable scope and
+`isCurrent` check must survive BLE loss. Keep handover grants, session
+requests, binary parts and receipts native. Stop and drain work before
+clearing either authorizer.
+
+During `pending`, BLE may disappear. Only `active` indicates verified
+takeover. Native code releases BLE automatically. A `pendingUpload` result
+means local evidence is durable. Keep the key after interruption.
+
+```dart
+// After restarting, reconfigure the client and restore the original key.
+final result = await bota.recordings.resumeLocalWifiDelivery(key);
+if (result == BotaDeliveryStatus.pendingConfirmation) {
+  final device = await reconnectAndVerifyOriginalBinding(key);
+  final confirmation = await bota.recordings.confirmLocalWifiDelivery(device, key);
+  if (confirmation == BotaDeliveryStatus.confirmed) await journal.finish(key);
+}
+```
+
+Resume makes one cloud attempt without a device. Use `wake: true` only
+on explicit retry. Reconcile all uncertain results with that same journal.
+Confirmation requires a fresh trusted link to the original device. Never
+issue a second batch confirmation or create a competing upload.
+
+## WiFi And Firmware
+
+### Automatic Wi-Fi setup (source only)
+
+Create one setup session for each verified Bluetooth connection and authenticated
+binding. The SDK synchronizes the signed project country, reports the firmware
+result, reads the nonce and obtains a one-use grant. The app supplies its
+authenticated backend client and user actions. See [WifiSetupPanel](example/lib/main.dart)
+for the complete example.
+
+```dart
+final session = await bota.wifi.setupSession(
+  connected,
+  deviceId: binding['device_id'] as String,
+  bindingGeneration: binding['binding_generation'] as int,
+  post: (path, body) => appBackend.postJson(path, body),
+);
+
+// Forward the complete confirmation after pairing. On a new BLE connection
+// to an existing pairing, use the verified lookup and onReconnect instead.
+if (confirmation != null) {
+  await session.onBound(confirmation);
+} else {
+  await session.onReconnect();
+}
+
+// Forward responses from this binding's existing heartbeat loop.
+await session.handleHeartbeat(response);
+final networks = await session.scan();
+final result = await session.connect(ssid: ssid, password: password);
+final status = await session.status();
+```
+
+- For the console, inject `DeviceConsoleScreen(wifiRequest: request)`. A null
+  body means GET. The app looks up the verified serial with
+  `GET /api/devices?serial_number=…`. Only a `yours` binding can start setup.
+  For first pairing pass the complete successful app-backend confirmation
+  to `WifiSetupPanel.confirmation`. Supply `heartbeats` if the app has a
+  scoped heartbeat stream.
+- POST the supplied JSON to the relative path on your app backend. Return
+  decoded JSON including authorization rejections (403, 404, 409). Throw for
+  transport failures. Disable retries, redirects, caching and payload logging.
+  Keep the project API key on the server. The app never sends the SSID or
+  Wi-Fi password to its backend.
+- Serialize operations and stop status subscriptions before changes. Scanning
+  attempts synchronization and can still work during a temporary outage.
+  Joining requires successful synchronization. Never infer the applied
+  country from the scan or Wi-Fi status.
+- Use an empty password for an open network or
+  `session.connectSaved(ssid: ssid)` to use a saved password. Check the
+  returned result and read status until connected. `session.disconnect()`
+  requests its own authorization independently of country synchronization.
+- Check `session.savedCapabilities()` before `session.listSaved()`. To forget
+  a network, require user consent and a forgettable personal entry. Send its
+  exact reference and SSID with the matching snapshot ID to `session.forget`.
+  Refresh the list after a change or stale selection.
+- Preserve pairing on setup failure. Call `await session.close()` on logout,
+  unpair, disconnection or screen disposal. Use a new panel key and a new
+  session for another account, binding or BLE connection. Ignore responses
+  from previous sessions. Do not fall back to a string grant.
+
+### Firmware (source only)
+
+Use the exact UFW metadata for the assigned build. The SDK invokes the
+grant callback once after checking the downloaded image. Request a fresh
+BLE OTA grant inside that callback and recheck the active assignment there.
+The firmware callback resolves the opaque `sourceId` to a presigned URL and
+headers. The firmware body stays native.
+
+```dart
+await for (final progress in bota.ota.updateAuthorized(
   connected,
   BotaFirmwareImage(
     sourceId: release.sourceId,
@@ -258,19 +425,24 @@ await for (final progress in bota.ota.update(
     sizeBytes: release.sizeBytes,
     crc32: release.crc32,
   ),
+  sha256: release.sha256,
+  grant: () => backend.otaGrant(connected.serialNumber, release),
 )) {
   showFirmwareProgress(progress.phase, progress.completedBytes);
 }
 ```
 
+Reconnect and verify the installed version after reboot before reporting success.
+
 ## Remove-Only And Factory Reset
 
-Remove-only deprovision and factory reset are intentionally different:
+For remove-only deprovision use the source build's nonce callback and
+reconcile the result with the backend:
 
 ```dart
-await bota.provisioning.deprovision(
+await bota.provisioning.deprovisionAuthorized(
   connected,
-  grantBlob: await backend.deprovisionGrant(connected.serialNumber),
+  grant: (nonce) => backend.deprovisionGrant(connected.serialNumber, nonce),
 );
 ```
 
@@ -315,8 +487,8 @@ application has an explicit policy.
 ## Supported Surface
 
 This beta targets Flutter iOS and Android only. Web, macOS, Windows, and Linux
-Flutter targets are unsupported. Native live-audio streaming and Encrypted
-Upload v2 staging are unsupported. The supported mobile surface includes
+Flutter targets and native live-audio streaming are unsupported. The
+published mobile surface includes
 discovery, connection, status, recording control and batch transfer,
 provisioning, connection settings, upload ownership, WiFi, OTA, sanitized
 device logs, remove-only deprovision, and authenticated factory reset.
@@ -341,9 +513,9 @@ npm run flutter:verify
 tools/flutter/package-release.sh --check
 ```
 
-The conformance suite discovers all 33 canonical JSON workflow traces, checks
-typed Dart routing for the 29 supported traces through a fake native bridge,
-and explicitly classifies the four Encrypted Upload v2 traces as unsupported.
+The source conformance suite checks typed Dart routing for all 33 canonical
+JSON workflow traces through a fake native bridge, including four v2 outcomes.
+These checks do not qualify firmware or a production backend.
 Rust remains the only workflow reducer. The package-release command
 additionally preserves the exact archive, sorted file inventory, normalized
 archive digest, dependency lock and license evidence, dry-run result, consumer

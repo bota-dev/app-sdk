@@ -144,7 +144,11 @@ generation/authorization mismatch meanings; `19` covers revision conflicts and
 `255` internal driver/storage failure. Unsupported country is a configuration
 authorization mismatch (`13`). Never return zero for merely queued work or ATT
 acceptance. Unknown nonzero codes remain failures; SDK preserves the raw u16.
-Correlate RESULT by kind and write ID before reporting its package as applied.
+Subscribe before BEGIN. Discard notifications received before COMMIT submission,
+even if they reach the consumer later. Accept a matching RESULT on the current
+connection from submission onward, including during the outstanding ATT write.
+Check kind and write ID before interpreting the status. A timeout is not a
+device status.
 
 ## HTTP synchronization and observed state
 

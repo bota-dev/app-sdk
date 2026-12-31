@@ -1,4 +1,5 @@
 import initWasm, {
+  recordingAccessField,
   encodeUploadContextBegin,
   decodeUploadContextSnapshot,
   validateUploadContextDocument,
@@ -89,6 +90,7 @@ export async function createWasmCore(moduleInput?: unknown): Promise<CoreBridge>
 export const loadDefaultCore = createCoreLoader(() => createWasmCore())
 
 class WasmCoreAdapter implements CoreBridge {
+  readonly recordingAccessField = recordingAccessField
   private readonly generated: GeneratedWebCoreBridge
 
   constructor(generated: GeneratedWebCoreBridge) {
@@ -559,6 +561,7 @@ function signedBlobKind(value: number): import('./core.ts').CoreSignedBlobKind {
   if (value === 2) return 'receipt'
   if (value === 3) return 'context_challenge'
   if (value === 4) return 'context_result'
+  if (value === 10) return 'recording_access'
   throw internalBridgeError()
 }
 

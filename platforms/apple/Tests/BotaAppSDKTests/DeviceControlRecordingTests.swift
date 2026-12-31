@@ -132,6 +132,186 @@ final class DeviceControlRecordingTests: XCTestCase {
             1
         )
     }
+
+    func testGrantRequestKeepsTheDeviceReservedFromNonceToOpcode() async throws {
+        for command in [RecordingControlCommand.start, .stop] {
+            let fixture = await grantFixture()
+            let controls = DeviceControlManager()
+            await controls.attach(fixture.runtime)
+            let backend = GrantBackend()
+            let result = Task { try await controls.request(command, fixture.device) { await backend.grant(for: $0) } }
+            await backend.waitForRequest()
+
+            await assertFailure(.operationInProgress) { _ = try await controls.readAuthNonce(from: fixture.device) }
+            await assertFailure(.operationInProgress) { try await controls.writeGrant(Self.grant, to: fixture.device) }
+            for other in [RecordingControlCommand.start, .stop] {
+                await assertFailure(.operationInProgress) {
+                    _ = try await controls.request(other, fixture.device) { _ in
+                        XCTFail("must not be asked")
+                        return ""
+                    }
+                }
+            }
+            let reserved = await fixture.recorder.actions
+            XCTAssertEqual(reserved, [.read(BotaBluetoothUUIDs.authNonce)])
+
+            await backend.answer(Self.grant)
+            let value = try await result.value
+            XCTAssertEqual(value, RecordingControlResult(success: true))
+            let nonces = await backend.nonces
+            XCTAssertEqual(nonces, ["0102030405060708090a0b0c0d0e0f10"])
+            let writes = await fixture.recorder.writes
+            XCTAssertEqual(writes, [
+                .write(BotaBluetoothUUIDs.deviceCommand, Data([1, 2, 3])),
+                .write(BotaBluetoothUUIDs.recordingControl, Data([command == .start ? 0x10 : 0x11])),
+            ])
+            _ = try await controls.readAuthNonce(from: fixture.device)
+        }
+    }
+
+    func testReconnectDuringTheGrantRequestRefusesTheLateGrant() async throws {
+        let fixture = await grantFixture()
+        let controls = DeviceControlManager()
+        await controls.attach(fixture.runtime)
+        let backend = GrantBackend()
+        let result = Task {
+            try await controls.requestStartRecording(fixture.device) { await backend.grant(for: $0) }
+        }
+        await backend.waitForRequest()
+
+        await fixture.runtime.connection.clear()
+        await assertFailure(.notConnected) { _ = try await result.value }
+        await fixture.runtime.connection.set(fixture.device)
+        _ = try await controls.readAuthNonce(from: fixture.device)
+        await backend.answer(Self.grant)
+
+        let writes = await fixture.recorder.writes
+        XCTAssertEqual(writes, [])
+    }
+
+    func testGrantRequestThatIgnoresCancellationStillReleasesTheDevice() async throws {
+        for cancelled in [false, true] {
+            let fixture = await grantFixture()
+            let controls = DeviceControlManager(grantTimeoutNanoseconds: cancelled ? 60_000_000_000 : 1_000_000)
+            await controls.attach(fixture.runtime)
+            let backend = GrantBackend()
+            let result = Task {
+                try await controls.requestStopRecording(fixture.device) { await backend.grant(for: $0) }
+            }
+            if cancelled {
+                await backend.waitForRequest()
+                result.cancel()
+                do {
+                    _ = try await result.value
+                    XCTFail("expected a cancellation")
+                } catch { XCTAssertTrue(error is CancellationError) }
+            } else {
+                await assertFailure(.timeout) { _ = try await result.value }
+            }
+            _ = try await controls.readAuthNonce(from: fixture.device)
+            await backend.answer(Self.grant)
+            let writes = await fixture.recorder.writes
+            XCTAssertEqual(writes, [])
+        }
+    }
+
+    func testFailedGrantRequestsWriteNothingAndAllowAFreshAttempt() async throws {
+        struct BackendRefusal: Error {}
+        let fixture = await grantFixture()
+        let controls = DeviceControlManager()
+        await controls.attach(fixture.runtime)
+        do {
+            _ = try await controls.requestStartRecording(fixture.device) { _ in throw BackendRefusal() }
+            XCTFail("expected a refusal")
+        } catch { XCTAssertTrue(error is BackendRefusal) }
+        await assertFailure(.invalidInput) {
+            _ = try await controls.requestStartRecording(fixture.device) { _ in "not base64!" }
+        }
+        let refused = await fixture.recorder.writes
+        XCTAssertEqual(refused, [])
+
+        let result = try await controls.requestStartRecording(fixture.device) { _ in Self.grant }
+        XCTAssertEqual(result, RecordingControlResult(success: true))
+        let actions = await fixture.recorder.actions
+        XCTAssertEqual(actions.filter { $0 == .read(BotaBluetoothUUIDs.authNonce) }.count, 3)
+    }
+
+    func testMissingOrZeroNonceNeverReachesTheGrantRequest() async throws {
+        for nonce in [Data(), Data(repeating: 1, count: 15), Data(count: 16)] {
+            let fixture = await grantFixture(nonce: nonce)
+            let controls = DeviceControlManager()
+            await controls.attach(fixture.runtime)
+            await assertFailure(.unexpectedEvent) {
+                _ = try await controls.requestStartRecording(fixture.device) { _ in
+                    XCTFail("must not be asked")
+                    return ""
+                }
+            }
+            let actions = await fixture.recorder.actions
+            XCTAssertEqual(actions, [.read(BotaBluetoothUUIDs.authNonce)])
+        }
+    }
+
+    private static let grant = Data([1, 2, 3]).base64EncodedString()
+
+    private func grantFixture(nonce: Data = Data(1...16)) async -> RecordingControlRuntimeFixture {
+        await RecordingControlRuntimeFixture(
+            reads: [BotaBluetoothUUIDs.authNonce: nonce],
+            notifications: [BotaBluetoothUUIDs.recordingStatus: [Data([1, 1, 0, 0, 0, 0])]]
+        )
+    }
+
+    private func assertFailure(
+        _ code: BotaSDKErrorCode,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("expected \(code)", line: line)
+        } catch { XCTAssertEqual((error as? BotaSDKError)?.code, code, line: line) }
+    }
+}
+
+private extension DeviceControlManager {
+    func request(
+        _ command: RecordingControlCommand,
+        _ device: ConnectedDevice,
+        fetchGrant: @escaping @Sendable (String) async throws -> String
+    ) async throws -> RecordingControlResult {
+        switch command {
+        case .start: try await requestStartRecording(device, fetchGrant: fetchGrant)
+        case .stop: try await requestStopRecording(device, fetchGrant: fetchGrant)
+        case .pause, .resume: preconditionFailure("This fixture only tests start and stop")
+        }
+    }
+}
+
+/// Answers only when told to and ignores cancellation, like a host whose HTTP client does.
+private actor GrantBackend {
+    private(set) var nonces: [String] = []
+    private var pending: CheckedContinuation<String, Never>?
+    private var early: String?
+    private var requestWaiter: CheckedContinuation<Void, Never>?
+
+    func grant(for nonce: String) async -> String {
+        nonces.append(nonce)
+        requestWaiter?.resume()
+        requestWaiter = nil
+        if let early { return early }
+        return await withCheckedContinuation { pending = $0 }
+    }
+
+    func waitForRequest() async {
+        guard nonces.isEmpty else { return }
+        await withCheckedContinuation { requestWaiter = $0 }
+    }
+
+    func answer(_ grant: String) {
+        early = grant
+        pending?.resume(returning: grant)
+        pending = nil
+    }
 }
 
 private actor RecordingControlActionRecorder {
@@ -144,6 +324,8 @@ private actor RecordingControlActionRecorder {
     }
 
     private(set) var actions: [Action] = []
+
+    var writes: [Action] { actions.filter { if case .write = $0 { true } else { false } } }
 
     func append(_ action: Action) { actions.append(action) }
 
@@ -181,7 +363,7 @@ private struct RecordingControlRuntimeFixture: Sendable {
             directWrite: { _, _, characteristic, data in
                 await recorder.append(.write(characteristic, data))
             },
-            directSubscribe: { _, _, characteristic in
+            directSubscribe: { _, _, characteristic, _ in
                 await recorder.append(.subscribe(characteristic))
                 let pair = AsyncThrowingStream<Data, Error>.makeStream()
                 for value in notifications[characteristic] ?? [] {

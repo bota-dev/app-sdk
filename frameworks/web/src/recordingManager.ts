@@ -11,6 +11,7 @@ import {
   type BotaOperation,
 } from './errors.ts'
 import {
+  BOTA_UPLOAD_EXTENSIONS_SERVICE, RECORDING_ACCESS_CHALLENGE,
   BOTA_AUTH_SERVICE,
   AUTH_NONCE_CHARACTERISTIC,
   UPLOAD_CONTEXT_V2_CHARACTERISTIC,
@@ -93,7 +94,116 @@ interface RecordingSinkState {
 
 const OPFS_STREAM_CHUNK_SIZE = 64 * 1024
 
+export type RecordingRecovery =
+  | { action: 'upload' | 'waiting' }
+  | { action: 'confirm' | 'markers'; envelope: Uint8Array
+      acknowledge(signature: Uint8Array, markers: Uint8Array[], signal: AbortSignal): Promise<boolean> }
+
+export interface RecordingAccessGrant {
+  envelope: Uint8Array
+  isCurrent(): boolean
+  acknowledge(signature: Uint8Array, signal: AbortSignal): Promise<boolean>
+}
+
+export type RecordingAccessProvider = (
+  serialNumber: string, nonce: Uint8Array, signal: AbortSignal,
+) => Promise<RecordingAccessGrant>
+
 export class RecordingManager {
+  private readonly protectedSerials = new Set<string>()
+  private accessScope: { provider?: RecordingAccessProvider } = {}
+
+  setRecordingAccessProvider(provider?: RecordingAccessProvider): void {
+    this.accessScope = provider ? { provider } : {}
+  }
+
+  async recoverRecording(
+    resolve: (serial: string, grant: RecordingAccessGrant, signal: AbortSignal) => Promise<RecordingRecovery>,
+    signal?: AbortSignal,
+  ): Promise<'upload' | 'waiting' | 'confirmed'> {
+    return this.withVerifiedConnection('transfer_recording', async (_, active, __, access) => {
+      if (!access) return 'upload'
+      return access.recover(resolve, active)
+    }, signal)
+  }
+
+  private async authorizeAccess(
+    { device, serialNumber }: ConnectedRecordingDevice, signal: AbortSignal,
+  ) {
+    const operation = 'transfer_recording'
+    const scope = this.accessScope
+    const start = performance.now()
+    const check = (grant?: RecordingAccessGrant) => {
+      throwIfAborted(signal, operation)
+      const current = this.requireConnectedDevice()
+      if (scope !== this.accessScope || current.device !== device || current.serialNumber !== serialNumber
+        || performance.now() - start >= 45000 || this.destroyed || (grant && !grant.isCurrent())) {
+        throw new BotaSDKError('identity_mismatch', operation)
+      }
+    }
+    const read = () => awaitWithSignal(
+      this.transport.read(device, BOTA_UPLOAD_EXTENSIONS_SERVICE, RECORDING_ACCESS_CHALLENGE), signal, operation,
+    )
+    let challenge: Uint8Array
+    try { challenge = await read() }
+    catch (error) {
+      check()
+      if (!this.protectedSerials.has(serialNumber) && error instanceof BrowserTransportError
+        && error.code === 'characteristic_not_found') return
+      throw error
+    }
+    this.protectedSerials.add(serialNumber)
+    check()
+    const field = this.core.recordingAccessField
+    if (!field || !scope.provider) throw new BotaSDKError('unsupported_capability', operation)
+    const grant = await awaitProviderCall(scope.provider(serialNumber, field(0, challenge), signal), signal, operation)
+    check(grant)
+    const send = async (bytes: Uint8Array) => {
+      check(grant)
+      const document = field(1, bytes)
+      const writer = new EncryptedUploadV2SignedBlobWriter(this.core, this.transport, device,
+        () => this.runtime.poisonBleOwnership(device.id))
+      try {
+        const id = crypto.getRandomValues(new Uint32Array(1))[0] || 1
+        await writer.send('recording_access', id, document, document.length, signal)
+      } finally { await writer.cancel() }
+      check(grant)
+    }
+    await send(grant.envelope)
+    const signature = field(2, await read())
+    check(grant)
+    if (!await awaitProviderCall(grant.acknowledge(signature, signal), signal, operation)) {
+      throw new BotaSDKError('identity_mismatch', operation)
+    }
+    check(grant)
+    return {
+      recover: async (resolve: Parameters<RecordingManager['recoverRecording']>[0], active: AbortSignal) => {
+        const decision = await awaitProviderCall(resolve(serialNumber, grant, active), active, operation)
+        check(grant)
+        if (decision.action !== 'confirm' && decision.action !== 'markers') return decision.action
+        await send(decision.envelope)
+        const ack = field(2, await read())
+        check(grant)
+        const chunks: Uint8Array[] = []
+        if (decision.action === 'markers') {
+          for (let i = 0; i <= 4096; i++) {
+            const chunk = field(3 + i, await read())
+            check(grant)
+            if (!chunk.length) break
+            if (i === 4096) throw new BotaSDKError('identity_mismatch', operation)
+            chunks.push(chunk)
+          }
+          if (!chunks.length) throw new BotaSDKError('identity_mismatch', operation)
+        }
+        if (!await awaitProviderCall(decision.acknowledge(ack, chunks, active), active, operation)) {
+          throw new BotaSDKError('identity_mismatch', operation)
+        }
+        check(grant)
+        return decision.action === 'markers' ? 'waiting' as const : 'confirmed' as const
+      },
+    }
+  }
+
   private readonly core: CoreBridge
   private readonly transport: BrowserBluetoothTransport
   private readonly runtime: BrowserWorkflowRuntime
@@ -959,30 +1069,34 @@ export class RecordingManager {
     const cancellationId = randomCancellationId()
 
     try {
-      const result = await this.runtime.run(
-        journal.operationId,
-        cancellationId,
-        () => this.core.startRecordingTransfer({
-          serialNumber: journal.serialNumber,
-          recordingUuid: journal.recordingUuid,
-          sinkId: journal.sinkId,
-          totalUnits: recording.fileSizeBytes,
+      const result = await this.withVerifiedConnection('transfer_recording', async (connection, active, runWorkflow) => {
+        if (connection.serialNumber !== journal.serialNumber) throw new BotaSDKError('identity_mismatch', 'transfer_recording')
+        throwIfAborted(active, 'transfer_recording')
+        return await runWorkflow(
+          journal.operationId,
           cancellationId,
-        }),
-        {
-          persistence: createBrowserPersistenceHost(storage),
-          recordingSink: sink.host,
-        },
-        {
-          onProgress: (completedBytes, totalBytes) => {
-            onProgress?.({
-              phase: 'transferring',
-              completedBytes,
-              totalBytes,
-            })
+          () => this.core.startRecordingTransfer({
+            serialNumber: journal.serialNumber,
+            recordingUuid: journal.recordingUuid,
+            sinkId: journal.sinkId,
+            totalUnits: recording.fileSizeBytes,
+            cancellationId,
+          }),
+          {
+            persistence: createBrowserPersistenceHost(storage),
+            recordingSink: sink.host,
           },
-        },
-      )
+          {
+            onProgress: (completedBytes, totalBytes) => {
+              onProgress?.({
+                phase: 'transferring',
+                completedBytes,
+                totalBytes,
+              })
+            },
+          },
+        )
+      }, signal)
       const completed = [...result.notifications].reverse().find(
         (notification) => notification.kind === 'recording_transfer_completed',
       )
@@ -1314,6 +1428,7 @@ export class RecordingManager {
       connection: ConnectedRecordingDevice,
       signal: AbortSignal,
       runWorkflow: PreparedWorkflowRunner,
+      access: Awaited<ReturnType<RecordingManager['authorizeAccess']>>,
     ) => Promise<T>,
     externalSignal?: AbortSignal,
   ): Promise<T> {
@@ -1338,7 +1453,8 @@ export class RecordingManager {
         if (decodeSerial(value, operation) !== current.serialNumber) {
           throw new BotaSDKError('identity_mismatch', operation)
         }
-        return await body(current, combinedSignal, runWorkflow)
+        const access = await this.authorizeAccess(current, combinedSignal)
+        return await body(current, combinedSignal, runWorkflow, access)
       })
     } catch (error) {
       const normalized = recordingError(error, operation)

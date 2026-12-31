@@ -6,10 +6,54 @@
   through the same interface for Online and opt-in Local devices. Recovery
   cannot resubmit a reset. Local support requires a qualified board profile and
   remains disabled in published packages.
+- Android, Apple, Web and React Native recording managers can authorize
+  protected catalogs before data access. A separate recovery operation
+  confirms published audio or relays sealed markers without uploading audio.
+  These extensions require compatible firmware and a scoped backend provider.
+
+- React Native OTA confirmation now filters unrelated BLE advertisements,
+  interrupts a pending connection at its attempt deadline and verifies iOS
+  cancellation receipts before reusing the radio. Optional diagnostics
+  correlate candidates without exporting device identifiers.
+
+- Swift and Kotlin now verify the protected BLE link on each connection,
+  reconnect and firmware update recovery. Flutter uses the same native checks.
+  Devices must support [LINK_SECURITY](FIRMWARE_PROTOCOL.md#ble-link-security).
+  Signed writes, including project country delivery, ignore premature replies
+  and require a matching device success from COMMIT submission onward.
+
+- Swift and Kotlin apps can pass a function to `requestStartRecording` and
+  `requestStopRecording` instead of a ready grant. The SDK reads the nonce,
+  asks the function for the grant and sends the command while it keeps the
+  device reserved, so no other operation can use up the nonce. The request ends
+  after 15 seconds, on cancellation and on a disconnect. The calls with a ready
+  grant stay.
+
+- Android, iOS and Flutter source builds support local Wi-Fi transfer for
+  marked recordings with BLE control and paired completion receipts.
+  Qualified ordinary recordings can opt into [offline handover](docs/parity/local-wifi.md),
+  reconnect to the cloud after a restart and confirm the original recording
+  over trusted BLE. Keep handover disabled until the firmware and service qualify.
+
+- The Kotlin, Swift and Flutter previews add saved Wi-Fi listing and removal,
+  recording activity with pause and resume, authorized Bluetooth firmware
+  updates and local Wi-Fi transfer with BLE control. Flutter also exposes
+  fresh pairing state, nonce access, diagnostic events and encrypted v2 sync.
+  See the [mobile checklist](docs/parity/mobile-scenarios.md) for platform,
+  transport and firmware requirements.
+
+- React Native, Android, Apple and Flutter now offer [Wi-Fi setup sessions](docs/secure-wifi.md).
+  Pass a verified binding and authenticated backend callback once. The SDK
+  synchronizes signed project country on binding, reconnect and scan, then
+  requires matching device success before each new or saved network join.
+  Native and Flutter builds require the matching core and compatible firmware.
 
 - On the React Native JavaScript runtime, client presence reports a session ID
   the API accepts. Before, the API rejected the ID, and a device could show
   Offline while the app relayed its heartbeats.
+
+- The license notices in the React Native package name the exact versions of
+  the Rust crates and build tools that it ships.
 
 ## 2.0.0-beta.28 (candidate)
 

@@ -42,6 +42,10 @@ CocoaPods archive. The React Native Apple adapter is in
 
 ## ABI ownership
 
+The Wi-Fi manager captures the verified link, serializes the operation and
+routes country frames through the existing signed-blob writer. See [secure
+Wi-Fi setup](../secure-wifi.md).
+
 - `CoreAbiClient` is the sole Swift owner of the opaque native engine. It keeps
   every borrowed input buffer alive through the complete C call, immediately
   copies packet and error views into `Sendable` Swift values, and frees each
@@ -120,6 +124,11 @@ CocoaPods archive. The React Native Apple adapter is in
 - Apple reports the usable without-response write payload plus the three-byte
   ATT header as MTU, not the possibly larger long-write limit. Android reports
   the negotiated MTU.
+- After public serial verification, validate the protected `LINK_SECURITY`
+  value for that CoreBluetooth connection, including during OTA recovery.
+  For signed writes, subscribe before BEGIN and discard early values on the
+  CoreBluetooth queue until the exact COMMIT is submitted. A RESULT may arrive
+  while the write acknowledgement is outstanding.
 - Finish every serial-verified connection with a fresh firmware revision read
   (`180A/2A26`). Do not reuse a scan-time firmware string after reconnect or
   OTA. The read stays inside connection ownership, and a failure tears down the
@@ -249,3 +258,58 @@ a stable code/operation description when detail is empty. See
   remain outside the public repository.
 - Run the supervised cases only from the
   [Apple runbook](../testing/apple-physical-device.md).
+
+## Native setup and device operations
+
+These source APIs require the matching native library. The public beta.28
+package predates them. Keep the firmware and native library version checks
+separate from application authentication.
+
+- Create a `WiFiSetupSession` after checking the serial and server binding.
+  Forward the full confirmation through `onBound`, call `onReconnect` on a new
+  connection, and forward scoped heartbeat responses to `handleHeartbeat`.
+  Scanning can proceed after a transient country-sync failure. New and saved
+  joins require a successful device result before requesting a fresh grant.
+  Disconnect, list and forget each require their own nonce and grant. Only a
+  removable personal entry from the current snapshot can be forgotten. The
+  shared v2/v3 codec owns encrypted replies and snapshot fields.
+- Use the callback overloads of deprovision and recording control. The verified
+  link owns the nonce read, callback and grant write in one operation.
+  Use `requestStartRecordingWhenIdle(_:grant:)` to verify idle activity before
+  and after authorization and check that a new recording began. The existing
+  `requestStartRecording(_:fetchGrant:)` and `requestStopRecording(_:fetchGrant:)`
+  reserve the connection through the command without requiring activity support.
+  Recording activity uses a negotiated atomic snapshot or two matching
+  snapshots around device status. Pause and resume recheck the UUID and
+  duration after authorization, require an explicit receipt, then check the
+  transition. Reconnect after an uncertain command.
+- Use `updateFirmware(_:image:sha256:grant:)` for Bluetooth updates. The host
+  checks the exact download length, SHA-256 and CRC before obtaining a fresh
+  version-4 grant. Only the native network registry sees the request and
+  callback. Confirm the installed version on the verified device after reboot.
+- `syncLocalWiFiRecordingV2` retains the verified BLE connection. On iOS,
+  enable Hotspot Configuration and local network access. Request only the
+  local channel in the authenticated profile provider. The [shared local
+  receiver](../parity/native-transfer-abi.md) validates control, manifest,
+  Range, checkpoint and EOF. The host waits for OFF before staging. A marked
+  recording also requires capability 0004, a managed kind 5 bundle and
+  `submitMarkers`. The host saves and reads back every seal and page before
+  joining the hotspot. After both kind 6 receipts and CONFIRM, matching
+  terminal storage status permits removal of local evidence.
+- `syncLocalWiFiHandoverV2` is a separate [handover v1](../../protocol/local-wifi-handover-v1.md)
+  pilot for one ordinary managed recording. Require firmware 0.5 timing rules
+  or later, capability 0005 and backend `offline_delivery_v1` admission.
+  Persist scope, operation, owner and preacceptance before takeover. On an
+  authenticated ACTIVE, the SDK disconnects BLE, pins HTTPS to the temporary
+  network and replaces the admission deadline. A lost response requires
+  bounded STATUS recovery. Never write BLE CLOSE after dispatch.
+  `pending_upload` preserves the original EOF for `resumeLocalWiFiDelivery`
+  without Bluetooth. Recreate the same scope after restart. Reconciliation
+  uses authenticated writer epochs and bounded ciphertext slices. Only after
+  publication, reconnect and use `confirmLocalWiFiDelivery` with the original
+  provider. Verify current OFF and query trusted history. An expired history
+  entry never replaces publication plus the journaled EOF. Reject conflicting
+  history or cleanup failure. Require a signed receipt, CONFIRM and exact terminal
+  readback. Persist intent before CONFIRM and block duplicate writes on an
+  uncertain outcome. A pending BLE checkpoint,
+  marked handover or macOS hotspot selection is unavailable.

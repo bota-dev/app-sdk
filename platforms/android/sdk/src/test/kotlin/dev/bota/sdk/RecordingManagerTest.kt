@@ -26,6 +26,62 @@ import org.junit.Test
 
 class RecordingManagerTest {
     @Test
+    fun protectedDeviceRequiresProviderBeforeListAndKnownIdEvenAfterCapabilityLoss() = runTest {
+        val fixture = ManagerRuntimeFixture(ManagerWorkflowRunner())
+        val manager = RecordingManager()
+        manager.attach(fixture.runtime)
+        fixture.recordingChallenge = ByteArray(17) { 1 }
+        assertEquals(true, runCatching { manager.listPendingRecordings(fixture.device) }.isFailure)
+        fixture.recordingChallenge = null
+        assertEquals(true, runCatching { manager.confirmRecording(fixture.device, fixture.recording.uuid) }.isFailure)
+        assertEquals(emptyList<String>(), fixture.actions)
+        manager.detach()
+    }
+
+    @Test
+    fun offlineHandoverNeverUsesALegacyRouteOrAMarkedSourceAndRequiresScopedRecovery() = runTest {
+        val fixture = ManagerRuntimeFixture(ManagerWorkflowRunner())
+        val manager = RecordingManager()
+        manager.attach(fixture.runtime)
+        var calls = 0
+        val offline = LocalWiFiHandover("capture", { true }, { calls++; error("grant") },
+            { _, _, _, _, _ -> calls++; error("backend") })
+        for (marked in listOf(true, false)) {
+            val source = EncryptedUploadV2Recording(fixture.recording.uuid, 4u, 4096u, ByteArray(32), markersRequired = marked)
+            val operation = UUID.randomUUID()
+            assertTrue(runCatching { manager.syncLocalWiFiHandoverV2(
+                fixture.device, source, operation, 2, offline,
+            ) { calls++; error("provider") } }.isFailure)
+            assertTrue(runCatching { manager.confirmLocalWiFiDelivery(
+                fixture.device, source, operation, 2, offline,
+            ) { calls++; error("provider") } }.isFailure)
+        }
+        assertTrue(runCatching { manager.resumeLocalWiFiDelivery(offline, true) }.isFailure)
+        assertEquals(0, calls)
+        assertTrue(fixture.runner.commands.isEmpty())
+        manager.detach()
+    }
+
+    @Test
+    fun unsupportedLocalRouteFailsBeforeSelectingMaterialAndCannotDowngrade() = runTest {
+        val fixture = ManagerRuntimeFixture(ManagerWorkflowRunner())
+        val manager = RecordingManager()
+        manager.attach(fixture.runtime)
+        var callbacks = 0
+        for (marked in listOf(false, true)) {
+            val entry = EncryptedUploadV2Recording(fixture.recording.uuid, 4u, 4_096u, ByteArray(32), markersRequired = marked)
+            val result = runCatching {
+                manager.syncLocalWiFiRecordingV2(fixture.device, entry, UUID.randomUUID(), 2,
+                    { callbacks++; error("unexpected grant") }) { callbacks++; error("unexpected provider") }
+            }
+            assertEquals(BotaErrorCode.UnsupportedCapability, (result.exceptionOrNull() as BotaSDKError.Core).code)
+        }
+        assertEquals(0, callbacks)
+        assertTrue(fixture.runner.commands.isEmpty())
+        manager.detach()
+    }
+
+    @Test
     fun catalogDeviceRejectionRetainsStableProtocolStatus() = runTest {
         val fixture = ManagerRuntimeFixture(ManagerWorkflowRunner())
         fixture.encryptedV2CatalogFailure = dev.bota.sdk.internal.host.EncryptedUploadV2HostException(

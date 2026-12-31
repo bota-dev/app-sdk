@@ -166,6 +166,26 @@ impl<C: Channel> Authenticated<'_, C> {
 }
 
 impl<G: Gatt> LocalTransport<G> {
+    /// Authenticate only the active owner shown at confirmation. This
+    /// operation never binds, retries a pending bind or promotes a credential.
+    pub fn connect_for_retirement<H: SecureSlots>(
+        &mut self,
+        store: &mut InstallationStore<H>,
+        policy: &FactoryPolicy<'_>,
+        commands: Commands,
+        serial: &str,
+        binding: [u8; 16],
+    ) -> Result<Authenticated<'_, Self>, DeviceSdkError> {
+        connect_matching(
+            self,
+            store,
+            policy,
+            commands,
+            Intent::Reconnect { serial },
+            Some(binding),
+        )
+    }
+
     /// Query the original operation on a new protected connection. This path
     /// never submits a reset, reauthenticates with a retired key or changes
     /// permissions based on discovery. Unknown results leave the slot fenced.

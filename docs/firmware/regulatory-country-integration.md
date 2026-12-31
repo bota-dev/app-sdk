@@ -1,7 +1,8 @@
 # External firmware design: Project country synchronization
 
-**Status: unreleased SDK source; coordinated backend/App delivery and external
-BES firmware qualification remain separate.** The current source implements the
+**Status: generated JavaScript runtime support in beta.28. Native and Flutter
+support is unreleased source. Backend/App adoption and external BES firmware
+qualification remain separate.** The current source implements the
 [fixed country contract](../../protocol/country-config-v1.md) and reuses kind 8
 of SIGNED_BLOB_V2. The earlier B07A000C methods now reject before device I/O;
 its [wire contract](../../protocol/regulatory-country-v1.md) and old vector are
@@ -192,7 +193,10 @@ results remain separate evidence. The current source does not establish package 
 
 ## App-facing SDK integration
 
-Use `controls.applyCountryConfiguration(device, delivery)` or the DeviceManager
+See [end-to-end setup and native examples](../secure-wifi.md) for the
+`client.wifi.applyCountryConfiguration` entry points on Kotlin, Swift and Dart.
+
+On the React Native JavaScript runtime use `controls.applyCountryConfiguration(device, delivery)` or the DeviceManager
 method with the same arguments. Map backend `country_config` metadata to
 `protocolVersion`, `bindingGeneration`, `countryAlpha2`, `countryRevision`,
 `expectedFirmwareVersion`, and the unchanged `document` wrapper. The SDK compares

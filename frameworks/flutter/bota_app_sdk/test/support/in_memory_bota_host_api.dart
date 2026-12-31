@@ -12,6 +12,318 @@ final class HostCall {
 }
 
 final class InMemoryBotaHostApi extends BotaHostApi {
+  Completer<void>? wifiRefresh;
+  Completer<BotaCountryConfigurationResultMessage>? countryResult;
+  Future<void> Function(String, String, String)? savedGrant;
+  Future<void> Function(String operationId, String action, String? uuid)?
+  command;
+  @override
+  Future<BotaPairingStateMessage> readPairingState(
+    String op,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('readPairingState', op, device.id);
+    return BotaPairingStateMessage(name: 'paired');
+  }
+
+  @override
+  Future<BotaRecordingActivityMessage?> readRecordingActivity(
+    String op,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('readRecordingActivity', op, device.id);
+    return BotaRecordingActivityMessage(
+      state: 'paused',
+      recordingUuid: 'recording',
+      pauseSupported: true,
+    );
+  }
+
+  @override
+  Future<BotaRecordingControlResultMessage> requestRecordingControl(
+    String op,
+    BotaDeviceReferenceMessage device,
+    String action,
+    String? uuid,
+  ) async {
+    _record('requestRecordingControl', op, action);
+    await command!(op, action, uuid);
+    return BotaRecordingControlResultMessage(success: true);
+  }
+
+  @override
+  Future<BotaDeprovisionResultMessage> deprovisionAuthorized(
+    String op,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('deprovisionAuthorized', op, device.id);
+    await command!(op, 'deprovision', null);
+    return BotaDeprovisionResultMessage(success: true);
+  }
+
+  @override
+  Future<BotaDeviceDiagnosticsBatchMessage> readDiagnosticEvents(
+    String op,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('readDiagnosticEvents', op, device.id);
+    return BotaDeviceDiagnosticsBatchMessage(
+      schemaVersion: 1,
+      events: [
+        BotaDeviceDiagnosticEventMessage(
+          eventId: 'event',
+          eventType: 'type',
+          reasonCode: 'reason',
+          uptimeMs: 42,
+          signature: 'signature',
+          firmwareBuildId: 'build',
+          subsystem: 'system',
+          stateBeforeEvent: 'idle',
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<void> acknowledgeDiagnosticEvents(
+    String op,
+    BotaDeviceReferenceMessage device,
+    List<String> ids,
+  ) async {
+    _record('acknowledgeDiagnosticEvents', op, ids);
+  }
+
+  @override
+  Future<BotaSavedWifiCapabilitiesMessage> wifiSetupSavedCapabilities(
+    String op,
+    String session,
+  ) async {
+    _record('wifiSetupSavedCapabilities', op, session);
+    return BotaSavedWifiCapabilitiesMessage(
+      list: true,
+      forget: true,
+      maxForgetSsidBytes: 32,
+    );
+  }
+
+  @override
+  Future<BotaSavedWifiListMessage> wifiSetupListSaved(
+    String op,
+    String session,
+  ) async {
+    _record('wifiSetupListSaved', op, session);
+    await savedGrant?.call(op, session, 'list_saved');
+    return BotaSavedWifiListMessage(
+      snapshotId: 'snapshot',
+      networks: [
+        BotaSavedWifiNetworkMessage(
+          reference: 1,
+          source: 'personal',
+          isCurrent: false,
+          canForget: true,
+          ssid: 'network',
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<BotaWifiConfigResultMessage> wifiSetupForget(
+    String op,
+    String session,
+    String snapshotId,
+    int reference,
+    String ssid,
+  ) async {
+    _record('wifiSetupForget', op, [snapshotId, reference, ssid]);
+    await savedGrant?.call(op, session, 'forget');
+    return BotaWifiConfigResultMessage(name: 'success');
+  }
+
+  @override
+  Future<List<BotaEncryptedUploadV2RecordingMessage>>
+  listEncryptedUploadV2Recordings(
+    String op,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('listEncryptedUploadV2Recordings', op, device.id);
+    return [
+      BotaEncryptedUploadV2RecordingMessage(
+        uuid: 'recording',
+        generation: 4,
+        ciphertextLength: 123,
+        ciphertextSha256: 'a' * 64,
+        startedAtMs: 10,
+        durationMs: 40,
+        plaintextLength: 50,
+        storageFormat: 3,
+        markersRequired: marked,
+      ),
+    ];
+  }
+
+  @override
+  Future<void> syncEncryptedRecordingV2(
+    String op,
+    BotaDeviceReferenceMessage device,
+    BotaEncryptedUploadV2RecordingMessage selection,
+    String deviceId,
+    int generation,
+    String operationId,
+    String transport,
+  ) async {
+    syncedMarkers = selection.markersRequired;
+    _record('syncEncryptedRecordingV2', op, [
+      selection.uuid,
+      selection.generation,
+      deviceId,
+      generation,
+      operationId,
+      transport,
+    ]);
+  }
+
+  bool marked = false;
+  bool? syncedMarkers;
+  void Function(String id)? handover;
+  final deliveryKeys = <BotaDeliveryKeyMessage>[];
+
+  @override
+  Future<BotaDeliveryStatusMessage> startLocalWifiHandover(
+    String op,
+    BotaDeviceReferenceMessage device,
+    BotaEncryptedUploadV2RecordingMessage selection,
+    BotaDeliveryKeyMessage key,
+  ) async {
+    _record('startLocalWifiHandover', op, device.id);
+    deliveryKeys.add(key);
+    handover?.call(op);
+    return BotaDeliveryStatusMessage(name: 'pending_upload');
+  }
+
+  @override
+  Future<BotaDeliveryStatusMessage> resumeLocalWifiDelivery(
+    String op,
+    BotaDeliveryKeyMessage key,
+    bool wake,
+  ) async {
+    _record('resumeLocalWifiDelivery', op, wake);
+    deliveryKeys.add(key);
+    return wake
+        ? BotaDeliveryStatusMessage(name: 'pending_confirmation')
+        : BotaDeliveryStatusMessage(name: 'dormant');
+  }
+
+  @override
+  Future<BotaDeliveryStatusMessage> confirmLocalWifiDelivery(
+    String op,
+    BotaDeviceReferenceMessage device,
+    BotaDeliveryKeyMessage key,
+  ) async {
+    _record('confirmLocalWifiDelivery', op, device.id);
+    deliveryKeys.add(key);
+    return BotaDeliveryStatusMessage(name: 'confirmed');
+  }
+
+  @override
+  Future<void> openWifiSetup(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    String serialNumber,
+    String deviceId,
+    int bindingGeneration,
+  ) async {
+    _record('openWifiSetup', operationId, [
+      device.id,
+      serialNumber,
+      deviceId,
+      bindingGeneration,
+    ]);
+  }
+
+  @override
+  Future<void> wifiSetupOnReconnect(
+    String operationId,
+    String sessionId,
+  ) async {
+    _record('wifiSetupOnReconnect', operationId, sessionId);
+    await wifiRefresh?.future;
+  }
+
+  @override
+  Future<void> wifiSetupOnBound(
+    String operationId,
+    String sessionId,
+    String confirmationJson,
+  ) async {
+    _record('wifiSetupOnBound', operationId, [sessionId, confirmationJson]);
+  }
+
+  @override
+  Future<void> wifiSetupHandleHeartbeat(
+    String operationId,
+    String sessionId,
+    String responseJson,
+  ) async {
+    _record('wifiSetupHandleHeartbeat', operationId, [sessionId, responseJson]);
+  }
+
+  @override
+  Future<BotaWifiScanResultMessage> wifiSetupScan(
+    String operationId,
+    String sessionId,
+  ) async {
+    _record('wifiSetupScan', operationId, sessionId);
+    return BotaWifiScanResultMessage(networks: []);
+  }
+
+  @override
+  Future<BotaWifiConfigResultMessage> wifiSetupConnect(
+    String operationId,
+    String sessionId,
+    BotaWifiCredentialsMessage credentials,
+  ) async {
+    _record('wifiSetupConnect', operationId, [
+      sessionId,
+      credentials.ssid,
+      credentials.password,
+    ]);
+    return BotaWifiConfigResultMessage(name: 'success');
+  }
+
+  @override
+  Future<BotaWifiConfigResultMessage> wifiSetupConnectSaved(
+    String operationId,
+    String sessionId,
+    String ssid,
+  ) async {
+    _record('wifiSetupConnectSaved', operationId, [sessionId, ssid]);
+    return BotaWifiConfigResultMessage(name: 'success');
+  }
+
+  @override
+  Future<BotaWifiConfigResultMessage> wifiSetupDisconnect(
+    String operationId,
+    String sessionId,
+  ) async {
+    _record('wifiSetupDisconnect', operationId, sessionId);
+    return BotaWifiConfigResultMessage(name: 'success');
+  }
+
+  @override
+  Future<BotaWifiStatusMessage> wifiSetupStatus(
+    String operationId,
+    String sessionId,
+  ) async {
+    _record('wifiSetupStatus', operationId, sessionId);
+    return wifiStatusMessage();
+  }
+
+  @override
+  Future<void> closeWifiSetup(String operationId, String sessionId) async {
+    _record('closeWifiSetup', operationId, sessionId);
+  }
+
   BotaClientContextMessage? clientContext;
   @override
   Future<BotaClientContextMessage?> nextClientPresence(
@@ -80,9 +392,9 @@ final class InMemoryBotaHostApi extends BotaHostApi {
     String operationId,
     String serialNumber,
     BotaReconnectHintMessage hint,
-  ) async {
+  ) {
     _record('reconnect', operationId, <Object>[serialNumber, hint]);
-    return connectedDeviceMessage();
+    return connectCompleter?.future ?? Future.value(connectedDeviceMessage());
   }
 
   @override
@@ -262,6 +574,65 @@ final class InMemoryBotaHostApi extends BotaHostApi {
   @override
   Future<void> stopLogs(String operationId) async {
     _record('stopLogs', operationId);
+  }
+
+  @override
+  Future<bool> isProvisioned(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('isProvisioned', operationId, device);
+    return true;
+  }
+
+  @override
+  Future<String?> readAuthNonce(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('readAuthNonce', operationId, device);
+    return '01' * 16;
+  }
+
+  @override
+  Future<int> readWifiProvisioningVersion(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+  ) async {
+    _record('readWifiProvisioningVersion', operationId, device);
+    return 3;
+  }
+
+  @override
+  Future<BotaCountryConfigurationResultMessage> applyCountryConfiguration(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaCountryConfigurationDeliveryMessage delivery,
+  ) async {
+    _record('applyCountryConfiguration', operationId, delivery);
+    if (countryResult case final pending?) return pending.future;
+    return BotaCountryConfigurationResultMessage(
+      result: 0,
+      bindingGeneration: delivery.bindingGeneration,
+      countryAlpha2: delivery.countryAlpha2,
+      countryRevision: delivery.countryRevision,
+    );
+  }
+
+  @override
+  Future<BotaWifiConfigResultMessage> configureSecureWifi(
+    String operationId,
+    BotaDeviceReferenceMessage device,
+    BotaWifiCredentialsMessage credentials,
+    BotaWifiConfigGrantMessage grant,
+    bool useSaved,
+  ) async {
+    _record('configureSecureWifi', operationId, <Object>[
+      credentials,
+      grant,
+      useSaved,
+    ]);
+    return BotaWifiConfigResultMessage(name: 'authFailed');
   }
 
   @override

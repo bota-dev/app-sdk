@@ -14,6 +14,153 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'device disconnect retires Wi-Fi setup before handing off BLE',
+    () async {
+      final host = InMemoryBotaHostApi();
+      final client = BotaDeviceClient.forTesting(
+        PigeonBotaPlatform(hostApi: host),
+      );
+      await client.configure();
+      final session = await client.wifi.setupSession(
+        connectedDevice,
+        deviceId: 'dev_verified',
+        bindingGeneration: 7,
+        post: (_, _) async => {},
+      );
+      await client.devices.disconnect();
+      await expectLater(session.status(), throwsA(isA<BotaSdkException>()));
+      expect(host.methodNames, [
+        'configure',
+        'openWifiSetup',
+        'closeWifiSetup',
+        'disconnect',
+      ]);
+      await client.destroy();
+    },
+  );
+
+  test('one native Wi-Fi session owns all app-facing setup calls', () async {
+    final host = InMemoryBotaHostApi();
+    final platform = PigeonBotaPlatform(hostApi: host);
+    final client = BotaDeviceClient.forTesting(platform);
+    await client.configure();
+    final session = await client.wifi.setupSession(
+      connectedDevice,
+      deviceId: 'dev_verified',
+      bindingGeneration: 7,
+      post: (_, _) async => {},
+    );
+    final id = host.calls.last.id;
+    expect(host.calls.last.value, [
+      connectedDevice.id,
+      connectedDevice.serialNumber,
+      'dev_verified',
+      7,
+    ]);
+    await session.onBound({'opaque': 'confirm'});
+    expect(host.calls.last.value, [id, '{"opaque":"confirm"}']);
+    await session.handleHeartbeat({'opaque': 'heartbeat'});
+    expect(host.calls.last.value, [id, '{"opaque":"heartbeat"}']);
+    await session.onReconnect();
+    expect((await session.scan()).networks, isEmpty);
+    expect(
+      await session.connect(ssid: ' office ', password: 'private'),
+      BotaWifiConfigResult.success,
+    );
+    expect(host.calls.last.value, [id, ' office ', 'private']);
+    await session.connectSaved(ssid: ' office ');
+    expect(host.calls.last.value, [id, ' office ']);
+    await session.disconnect();
+    await session.status();
+    await session.close();
+    await session.close();
+    await expectLater(session.scan(), throwsA(isA<BotaSdkException>()));
+    expect(host.methodNames, [
+      'configure',
+      'openWifiSetup',
+      'wifiSetupOnBound',
+      'wifiSetupHandleHeartbeat',
+      'wifiSetupOnReconnect',
+      'wifiSetupScan',
+      'wifiSetupConnect',
+      'wifiSetupConnectSaved',
+      'wifiSetupDisconnect',
+      'wifiSetupStatus',
+      'closeWifiSetup',
+    ]);
+    await client.destroy();
+  });
+
+  test(
+    'Wi-Fi backend callbacks require an active session, operation and one-use request ID',
+    () async {
+      final host = InMemoryBotaHostApi()..wifiRefresh = Completer();
+      final platform = PigeonBotaPlatform(hostApi: host);
+      final client = BotaDeviceClient.forTesting(platform);
+      await client.configure();
+      int requests = 0;
+      final lateResponse = Completer<Map<String, dynamic>>();
+      final session = await client.wifi.setupSession(
+        connectedDevice,
+        deviceId: 'dev_verified',
+        bindingGeneration: 7,
+        post: (path, body) async {
+          requests++;
+          if (requests == 2) return lateResponse.future;
+          return {
+            'error': {'code': 'stale_binding'},
+          };
+        },
+      );
+      final id = host.calls.last.id;
+      final refresh = session.onReconnect();
+      final request = BotaWifiPostRequestMessage(
+        requestId: RequestId.next(),
+        sessionId: id,
+        operationId: host.calls.last.id,
+        path: '/api/devices/dev_verified/country-sync',
+        bodyJson: '{}',
+      );
+      final reply = await platform.postWifiRequest(request);
+      expect(reply.requestId, request.requestId);
+      expect(reply.responseJson, '{"error":{"code":"stale_binding"}}');
+      await expectLater(
+        platform.postWifiRequest(request),
+        throwsA(isA<PlatformException>()),
+      );
+      request.requestId = RequestId.next();
+      request.sessionId = RequestId.next();
+      await expectLater(
+        platform.postWifiRequest(request),
+        throwsA(isA<PlatformException>()),
+      );
+      request.sessionId = id;
+      request.path = '/api/devices/dev_other/country-sync';
+      await expectLater(
+        platform.postWifiRequest(request),
+        throwsA(isA<PlatformException>()),
+      );
+      request.path = '/api/devices/dev_verified/country-sync';
+      final rejected = expectLater(
+        platform.postWifiRequest(request),
+        throwsA(isA<PlatformException>()),
+      );
+      await expectLater(session.status(), throwsA(isA<BotaSdkException>()));
+      await session.close();
+      await rejected;
+      lateResponse.complete({});
+      host.wifiRefresh!.complete();
+      await expectLater(refresh, throwsA(isA<BotaSdkException>()));
+      await expectLater(
+        platform.postWifiRequest(request),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(requests, 2);
+      await client.destroy();
+    },
+  );
+
+  test(
     'presence preserves native session and sequence and is null after destroy',
     () async {
       final host = InMemoryBotaHostApi();
@@ -421,6 +568,192 @@ void main() {
     }
   });
 
+  for (final operation in [BotaOperation.connect, BotaOperation.reconnect]) {
+    test(
+      '${operation.name} propagates native link verification failure',
+      () async {
+        final link = Completer<BotaConnectedDeviceMessage>();
+        final host = InMemoryBotaHostApi()..connectCompleter = link;
+        final client = BotaDeviceClient.forTesting(
+          PigeonBotaPlatform(hostApi: host),
+        );
+        await client.configure();
+        addTearDown(client.destroy);
+        final pending = operation == BotaOperation.connect
+            ? client.devices.connect(discoveredDevice)
+            : client.devices.reconnect(connectedDevice.serialNumber);
+        final failure = BotaSdkException(
+          code: BotaErrorCode.connectionFailed,
+          operation: operation,
+          retryable: false,
+          detail: 'Link verification failed.',
+        );
+        final rejected = expectLater(pending, throwsA(failure));
+        link.completeError(_nativeFailure(failure));
+        await rejected;
+        expect(host.methodNames, ['configure', operation.name]);
+      },
+    );
+  }
+
+  test('country application propagates a rejected native RESULT', () async {
+    final receipt = Completer<BotaCountryConfigurationResultMessage>();
+    final host = InMemoryBotaHostApi()..countryResult = receipt;
+    final client = BotaDeviceClient.forTesting(
+      PigeonBotaPlatform(hostApi: host),
+    );
+    await client.configure();
+    addTearDown(client.destroy);
+    const failure = BotaSdkException(
+      code: BotaErrorCode.protocolRejected,
+      operation: BotaOperation.provision,
+      retryable: false,
+      protocolStatus: 5,
+      detail: 'Device rejected the signed document.',
+    );
+    final rejected = expectLater(
+      client.wifi.applyCountryConfiguration(connectedDevice, _countryDelivery),
+      throwsA(failure),
+    );
+    receipt.completeError(_nativeFailure(failure));
+    await rejected;
+    expect(host.methodNames, ['configure', 'applyCountryConfiguration']);
+  });
+
+  test('Wi-Fi scan cannot overtake a pending native country refresh', () async {
+    final receipt = Completer<void>();
+    final host = InMemoryBotaHostApi()..wifiRefresh = receipt;
+    final client = BotaDeviceClient.forTesting(
+      PigeonBotaPlatform(hostApi: host),
+    );
+    await client.configure();
+    addTearDown(client.destroy);
+    final session = await client.wifi.setupSession(
+      connectedDevice,
+      deviceId: 'dev_verified',
+      bindingGeneration: 7,
+      post: (_, _) async => {},
+    );
+    const failure = BotaSdkException(
+      code: BotaErrorCode.timeout,
+      operation: BotaOperation.provision,
+      retryable: true,
+      detail: 'Timed out waiting for the signed document result.',
+    );
+    final rejected = expectLater(session.onReconnect(), throwsA(failure));
+    await expectLater(
+      session.scan(),
+      throwsA(
+        isA<BotaSdkException>().having(
+          (error) => error.code,
+          'code',
+          BotaErrorCode.operationInProgress,
+        ),
+      ),
+    );
+    receipt.completeError(_nativeFailure(failure));
+    await rejected;
+    expect(host.methodNames, [
+      'configure',
+      'openWifiSetup',
+      'wifiSetupOnReconnect',
+    ]);
+    await session.close();
+  });
+
+  test(
+    'country and secure WiFi preserve the signed fields and one-use grant',
+    () async {
+      final host = InMemoryBotaHostApi();
+      final client = BotaDeviceClient.forTesting(
+        PigeonBotaPlatform(hostApi: host),
+      );
+      await client.configure();
+      final result = await client.wifi.applyCountryConfiguration(
+        connectedDevice,
+        _countryDelivery,
+      );
+      expect(result.result, 0);
+      expect(result.bindingGeneration, 7);
+      expect(result.countryAlpha2, 'GB');
+      expect(result.countryRevision, '9007199254740993');
+      final delivery =
+          host.calls.last.value! as BotaCountryConfigurationDeliveryMessage;
+      expect(delivery.protocolVersion, 1);
+      expect(delivery.document.data, 'document');
+      expect(delivery.document.encoding, 'base64url');
+      expect(delivery.document.format, 'bota-country-config-v1');
+      expect(delivery.expectedFirmwareVersion, '1.2.0');
+      expect(await client.wifi.readProvisioningVersion(connectedDevice), 3);
+      expect(await client.controls.isProvisioned(connectedDevice), isTrue);
+      final nonce = await client.controls.readAuthNonce(connectedDevice);
+      expect(nonce, '01' * 16);
+      final grant = BotaWifiConfigGrant(
+        format: 'bota-wifi-config-v3',
+        grantBlob: 'envelope',
+        keyBase64: 'ephemeral',
+        requestId: '18446744073709551615',
+        authNonce: nonce!,
+        action: 'set',
+        serialNumber: connectedDevice.serialNumber,
+        bindingGeneration: 7,
+        expiresAt: '2030-01-01T00:00:00Z',
+      );
+      expect(
+        await client.wifi.configureSecure(
+          connectedDevice,
+          const BotaWifiCredentials(ssid: 'test', password: ''),
+          grant: grant,
+          useSaved: true,
+        ),
+        BotaWifiConfigResult.authFailed,
+      );
+      final args = host.calls.last.value! as List<Object>;
+      final sent = args[1] as BotaWifiConfigGrantMessage;
+      expect(sent.format, grant.format);
+      expect(sent.grantBlob, grant.grantBlob);
+      expect(sent.keyBase64, grant.keyBase64);
+      expect(sent.requestId, grant.requestId);
+      expect(sent.authNonce, nonce);
+      expect(sent.action, grant.action);
+      expect(sent.serialNumber, grant.serialNumber);
+      expect(sent.bindingGeneration, 7);
+      expect(sent.expiresAt, grant.expiresAt);
+      expect((args.first as BotaWifiCredentialsMessage).ssid, 'test');
+      expect(args.last, true);
+      // A failed attempt also consumes the grant. Never make a second native
+      // grant object from the same authorization.
+      await expectLater(
+        client.wifi.configureSecure(
+          connectedDevice,
+          const BotaWifiCredentials(ssid: 'test', password: ''),
+          grant: grant,
+          useSaved: true,
+        ),
+        throwsA(
+          isA<BotaSdkException>().having(
+            (e) => e.code,
+            'code',
+            BotaErrorCode.invalidInput,
+          ),
+        ),
+      );
+      expect(host.methodNames, [
+        'configure',
+        'applyCountryConfiguration',
+        'readWifiProvisioningVersion',
+        'isProvisioned',
+        'readAuthNonce',
+        'configureSecureWifi',
+      ]);
+      expect(
+        host.calls.map((call) => call.id).toSet(),
+        hasLength(host.calls.length),
+      );
+      await client.destroy();
+    },
+  );
+
   test(
     'every one-shot manager operation uses its generated host route',
     () async {
@@ -546,6 +879,30 @@ void main() {
     },
   );
 }
+
+const _countryDelivery = BotaCountryConfigurationDelivery(
+  protocolVersion: 1,
+  bindingGeneration: 7,
+  countryAlpha2: 'GB',
+  countryRevision: '9007199254740993',
+  expectedFirmwareVersion: '1.2.0',
+  document: BotaCountryConfigurationDocument(
+    format: 'bota-country-config-v1',
+    encoding: 'base64url',
+    data: 'document',
+  ),
+);
+
+PlatformException _nativeFailure(BotaSdkException failure) => PlatformException(
+  code: 'bota_sdk_error',
+  details: BotaErrorMessage(
+    code: BotaErrorCodeMessage(name: failure.code.name),
+    operation: BotaOperationMessage(name: failure.operation.name),
+    retryable: failure.retryable,
+    protocolStatus: failure.protocolStatus,
+    detail: failure.detail,
+  ),
+);
 
 Future<Object> _captureError(Future<Object?> future) async {
   try {

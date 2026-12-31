@@ -1,3 +1,5 @@
+export { createWiFiSetupSession, type WiFiSetupOptions, type WiFiSetupSession } from './wifiSetup';
+export { createCountrySession, type CountrySession, type CountrySyncRequest } from './countrySession';
 export type { FirmwareLogFile } from './jsHost/logArchive';
 export const FIRMWARE_LOG_EXPORT_VERSION = 1;
 export type { ActiveDiagnosticSession, DiagnosticAccess, DiagnosticProfile, DiagnosticSnapshot, DiagnosticTest, DiagnosticPrompt } from './activeDiagnostics';
@@ -86,6 +88,7 @@ export { startBlePreconnection } from './jsHost/preconnection';
 export type { BlePreconnection } from './jsHost/preconnection';
 
 export interface BotaReactNativeJsRuntimeOptions {
+  recordingAccess?: JsDeviceAdapterOptions['recordingAccess'];
   /** Supply only after confirming the original account, workspace and binding. */
   preconnection?: JsDeviceAdapterOptions['preconnection'];
   bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
@@ -118,6 +121,7 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  recoverRecording: import('./jsHost/deviceAdapter').RecoverRecording;
   exportFirmwareLogs: ReturnType<typeof createJsDeviceAdapter>['exportFirmwareLogs'];
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
@@ -153,6 +157,7 @@ export function createBotaReactNativeJsRuntime(
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
       preconnection: options.preconnection,
+      recordingAccess: options.recordingAccess,
       bleDiagnostics: options.bleDiagnostics,
       earlyReconnectProbe: options.earlyReconnectProbe,
       isGattConnected: options.backgroundBle?.isGattConnected?.bind(options.backgroundBle),
@@ -179,6 +184,8 @@ export function createBotaReactNativeJsRuntime(
         readNonce: operationId => device.readNonce(operationId),
         context: (operationId, signal) => device.context(operationId, signal),
         checkOperation: operationId => device.checkOperation(operationId),
+        recordingBinding: device.recordingBinding,
+        deliverRebind: device.deliverRebind,
         registerMaterial: (operationId, material) => device.registerMaterial(operationId, material),
         unregisterMaterial: registrationId => device.releaseEncryptedUploadV2Material!(registrationId),
         signal: scopedBackendOptions.signal, checkScope: scopedBackendOptions.checkScope });
@@ -238,6 +245,7 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      recoverRecording: device.recoverRecording,
       exportFirmwareLogs: device.exportFirmwareLogs,
       openActiveDiagnostics: device.openActiveDiagnostics,
       readDiagnosticModel: device.readDiagnosticModel,

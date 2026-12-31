@@ -221,9 +221,122 @@ final class CoreModelMapper: @unchecked Sendable {
         )
     }
 
+    func localWiFi(_ command: String, handle: UInt64? = nil, fields: [CoreField] = []) throws -> PacketFields {
+        var input: [CoreField] = [.text(id: 97, value: command)]
+        if let handle { input.append(.unsigned(id: 232, value: handle)) }
+        return try encodePacket(0x0539, input + fields)
+    }
+
+    func preflightLocalWiFi(_ capability: Data, mtu: Int) throws {
+        guard let mtu = UInt64(exactly: mtu) else { throw Self.invalid("invalid local Wi-Fi MTU") }
+        _ = try localWiFi("preflight", fields: [.bytes(id: 30, value: capability), .unsigned(id: 57, value: mtu)])
+    }
+
+    private func encodePacket(_ kind: UInt32, _ fields: [CoreField]) throws -> PacketFields {
+        do {
+            return PacketFields(try client.protocolEncode(Self.protocolPacket(kind: kind, fields: fields)).fields)
+        } catch let error as CoreError {
+            throw BotaSDKError(error)
+        }
+    }
+
+    func recordingAccessField(_ command: UInt64, _ bytes: Data) throws -> Data {
+        try encodePacket(0x053a, [.unsigned(id: 97, value: command), .bytes(id: 30, value: bytes)]).requiredBytes(30)
+    }
+
+    func validateLinkSecurity(_ probe: Data) throws {
+        _ = try encodePacket(0x0536, [.bytes(id: 30, value: probe)])
+    }
+
+    func prepareCountry(_ delivery: CountryConfigurationDelivery, firmware: String, capacity: Int,
+                        deviceID: String? = nil) throws -> (UInt8, Data) {
+        let document = delivery.document
+        guard document.data.utf8.count <= 1024 else { throw Self.invalid("oversize country document") }
+        let encoded = document.data.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        guard delivery.protocolVersion == 1, delivery.bindingGeneration > 0,
+              document.format == "bota-country-config-v1", document.encoding == "base64url",
+              !document.data.contains("+"), !document.data.contains("/"), !document.data.contains("="),
+              let bytes = Data(base64Encoded: encoded), bytes.base64EncodedString() == encoded
+        else { throw Self.invalid("invalid country document wrapper") }
+        var fields: [CoreField] = [
+            .bytes(id: 33, value: bytes), .text(id: 224, value: delivery.countryAlpha2),
+            .text(id: 225, value: delivery.countryRevision), .unsigned(id: 226, value: UInt64(delivery.bindingGeneration)),
+            .text(id: 18, value: firmware), .text(id: 227, value: delivery.expectedFirmwareVersion),
+            .unsigned(id: 112, value: UInt64(capacity)),
+        ]
+        if let deviceID { fields.append(.text(id: 233, value: deviceID)) }
+        let reply = try encodePacket(0x0531, fields)
+        return try (reply.requiredUInt8(151), reply.requiredBytes(30))
+    }
+
+    func wiFiProvisioningVersion(_ capability: Data) throws -> Int {
+        try Int(encodePacket(0x0532, [.bytes(id: 30, value: capability)]).requiredUInt8(100))
+    }
+
+    func beginSecureWiFi(_ grant: WiFiConfigGrant, version: Int, nonce: Data, serial: String, ssid: String,
+                         password: String, useSaved: Bool, capacity: Int, target: SavedWiFiTarget? = nil) throws -> (handle: UInt64, chunks: [Data], credentials: Data) {
+        guard grant.format == "bota-wifi-config-v\(version)", grant.bindingGeneration > 0,
+              grant.grantBlob.utf8.count <= 1024, grant.keyBase64.utf8.count <= 64,
+              let envelope = Data(base64Encoded: grant.grantBlob), envelope.base64EncodedString() == grant.grantBlob,
+              var key = Data(base64Encoded: grant.keyBase64), key.base64EncodedString() == grant.keyBase64
+        else { throw Self.invalid("invalid Wi-Fi grant") }
+        defer { key.resetBytes(in: key.indices) }
+        var fields: [CoreField] = [
+            .bytes(id: 58, value: envelope), .bytes(id: 29, value: key),
+            .text(id: 228, value: grant.requestId), .unsigned(id: 100, value: UInt64(version)),
+            .text(id: 97, value: grant.action), .bytes(id: 41, value: nonce), .text(id: 229, value: grant.authNonce),
+            .text(id: 3, value: serial), .text(id: 230, value: grant.serialNumber),
+            .unsigned(id: 226, value: UInt64(grant.bindingGeneration)), .text(id: 114, value: ssid),
+            .text(id: 119, value: password), .bool(id: 231, value: useSaved), .unsigned(id: 112, value: UInt64(capacity)),
+        ]
+        if let target {
+            guard let reference = UInt64(exactly: target.reference) else { throw Self.invalid("invalid Wi-Fi profile") }
+            fields += [.text(id: 237, value: target.snapshotID), .unsigned(id: 238, value: reference)]
+        }
+        let reply = try encodePacket(0x0533, fields)
+        let handle = try reply.requiredUInt64(232)
+        do { return try (handle, reply.bytes(113), reply.requiredBytes(33)) }
+        catch { releaseSecureWiFi(handle); throw error }
+    }
+
+    func releaseSecureWiFi(_ handle: UInt64) {
+        _ = try? encodePacket(0x0535, [.unsigned(id: 232, value: handle)])
+    }
+
+    func savedWiFiProbe() throws -> Data {
+        try encodePacket(0x0537, []).requiredBytes(33)
+    }
+
+    func savedWiFiCapabilities(_ data: Data, capacity: Int) throws -> SavedWiFiCapabilities? {
+        let fields = try encodePacket(0x0537, [.bytes(id: 30, value: data), .unsigned(id: 112, value: UInt64(capacity))])
+        guard let list = fields.bool(234) else { return nil }
+        return try SavedWiFiCapabilities(list: list, forget: fields.requiredBool(235), maxForgetSsidBytes: fields.requiredInt(236))
+    }
+
+    func acceptSecureWiFiResult(_ data: Data, handle: UInt64) throws -> SecureWiFiReceipt? {
+        let fields = try encodePacket(0x0534, [.unsigned(id: 232, value: handle), .bytes(id: 30, value: data)])
+        guard let code = try fields.optionalUInt8(99) else { return nil }
+        let result = Self.wifiConfigResult(code)
+        guard let id = fields.text(237) else { return SecureWiFiReceipt(result: result, list: nil) }
+        let refs = fields.unsigneds(238), sources = fields.texts(239), ssids = fields.texts(114)
+        let current = fields.bools(117), forget = fields.bools(240)
+        guard [sources.count, ssids.count, current.count, forget.count].allSatisfy({ $0 == refs.count }) else {
+            throw Self.invalid("inconsistent Wi-Fi snapshot")
+        }
+        let networks = try refs.indices.map { i in
+            try SavedWiFiNetwork(reference: Int(Self.uint8(refs[i], "profile reference")), source: sources[i],
+                                 isCurrent: current[i], canForget: forget[i], ssid: ssids[i])
+        }
+        return SecureWiFiReceipt(result: result, list: SavedWiFiList(snapshotID: id, networks: networks))
+    }
+
     func parseWiFiConfigResult(_ data: Data) throws -> WiFiConfigResult {
         let fields = try decode(UInt32(BOTA_DEVICE_SDK_V1_PROTOCOL_DECODE_WIFI_CONFIG_RESULT), data)
-        switch try fields.requiredUInt8(UInt32(BOTA_DEVICE_SDK_V1_FIELD_WIFI_RESULT)) {
+        return try Self.wifiConfigResult(fields.requiredUInt8(UInt32(BOTA_DEVICE_SDK_V1_FIELD_WIFI_RESULT)))
+    }
+
+    private static func wifiConfigResult(_ result: UInt8) -> WiFiConfigResult {
+        switch result {
         case 0: return .success
         case 1: return .invalidGrant
         case 2: return .grantExpired
@@ -350,13 +463,46 @@ final class CoreModelMapper: @unchecked Sendable {
         return try encode(UInt32(BOTA_DEVICE_SDK_V1_PROTOCOL_ENCODE_TRANSFER_COMMAND), fields: fields)
     }
 
+    func recordingFormat(_ settings: Data? = nil) throws -> (minimumMTU: Int, selection: Data, state: String?) {
+        var input: [CoreField] = [.unsigned(id: 97, value: 5)]
+        if let settings { input.append(.bytes(id: 30, value: settings)) }
+        let output = try encodePacket(0x0538, input)
+        return try (output.requiredInt(112), output.requiredBytes(33), output.text(244))
+    }
+
+    func recordingActivity(before: Data, capability: Data, capacity: Int,
+                           status: Data? = nil, after: Data? = nil) throws -> RecordingActivity? {
+        var fields: [CoreField] = [.bytes(id: 30, value: before), .bytes(id: 241, value: capability),
+                                   .unsigned(id: 112, value: UInt64(capacity))]
+        if let status, let after { fields += [.bytes(id: 242, value: status), .bytes(id: 243, value: after)] }
+        let value = try encodePacket(0x0538, fields)
+        guard let phase = value.text(244) else { return nil }
+        return try RecordingActivity(state: phase, recordingUUID: value.text(13), mediaDurationMs: value.optionalUInt64(87),
+                                     pauseSupported: value.requiredBool(245))
+    }
+
+    func validateFirmwareGrant(_ grant: Data, capacity: Int) throws {
+        _ = try encodePacket(0x0538, [.unsigned(id: 97, value: 6), .bytes(id: 58, value: grant),
+                                      .unsigned(id: 112, value: UInt64(capacity))])
+    }
+
+    func validateDeviceGrant(_ grant: Data, capacity: Int) throws {
+        _ = try encodePacket(0x0538, [.bytes(id: 58, value: grant), .unsigned(id: 112, value: UInt64(capacity))])
+    }
+
+    func recordingReceipt(_ data: Data, command: RecordingControlCommand) throws -> RecordingControlResult? {
+        let value = try encodePacket(0x0538, [.unsigned(id: 97, value: command.rawValue), .bytes(id: 30, value: data)])
+        guard let success = value.bool(122) else { return nil }
+        return RecordingControlResult(success: success, error: success ? nil : Self.recordingControlError(value.text(50)))
+    }
+
     func createRecordingControlCommand(_ command: RecordingControlCommand) throws -> Data {
         try encode(
             BotaPrivateProtocol.encodeRecordingControlCommand,
             fields: [
                 .unsigned(
                     id: UInt32(BOTA_DEVICE_SDK_V1_FIELD_COMMAND),
-                    value: command == .start ? 1 : 2
+                    value: command.rawValue
                 ),
             ]
         )
@@ -986,6 +1132,7 @@ final class CoreModelMapper: @unchecked Sendable {
         let auth = try authorizationFields(bytes.count == 864 ? bytes.prefix(408) : bytes,
                                            capabilities: capability.capabilities, manifest: nil)
         let flags = try auth.requiredUInt16(69)
+        let channels = try auth.requiredUInt8(201)
         let replacement = flags & 8 != 0
         _ = try client.protocolDecode(Self.protocolPacket(kind: 0x052c, fields: [
             .bytes(id: 30, value: capability.rawValue), .bool(id: 204, value: replacement),
@@ -997,7 +1144,7 @@ final class CoreModelMapper: @unchecked Sendable {
               try auth.requiredUInt8(154) == 3, recording.storageFormat == 3,
               try auth.requiredUInt8(147) == recording.storageFormat,
               try auth.requiredUInt8(167) == policy,
-              try auth.requiredUInt8(201) & 1 != 0, flags & ~0x1f == 0, flags & 1 != 0,
+              (material.localWiFi == nil ? channels & 1 != 0 : channels == 0x08), flags & ~0x1f == 0, flags & 1 != 0,
               flags & 0x10 == 0 || (!recording.markersRequired && capability.capabilities.flags & 0x400 != 0),
               try auth.requiredBytes(132) == Self.bytes(of: material.uploadSessionID),
               try auth.requiredText(13).lowercased() == recording.uuid.lowercased(),
@@ -1270,7 +1417,7 @@ enum BotaProtocolConstants {
     }
 }
 
-private struct PacketFields {
+struct PacketFields {
     let values: [CoreField]
 
     init(_ values: [CoreField]) {

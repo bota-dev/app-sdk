@@ -188,6 +188,20 @@ actor EncryptedUploadV2TransferReceiver {
         opening = false
     }
 
+    func acceptLocal(_ transfer: EncryptedUploadV2CompletedTransferValue) throws {
+        guard !completed, transfer.evidence.ciphertextLength == expectedCiphertextLength,
+              transfer.evidence.ciphertextSHA256 == expectedCiphertextSHA256,
+              Data(SHA256.hash(data: transfer.manifest)) == transfer.evidence.manifestSHA256,
+              transfer.evidence.manifestLength == transfer.manifest.count else {
+            throw EncryptedUploadV2TransferReceiverError.integrityMismatch
+        }
+        localFile = transfer.fileURL
+        completed = true
+        try verifyCompletedFile()
+    }
+
+    private var localFile: URL?
+
     func verifyCompletedFile() throws {
         guard completed, try fileSize() == expectedCiphertextLength,
               try Self.secureEqual(sha256Prefix(length: expectedCiphertextLength), expectedCiphertextSHA256) else {
@@ -317,7 +331,7 @@ actor EncryptedUploadV2TransferReceiver {
     }
 
     private var fileURL: URL {
-        rootDirectory.appendingPathComponent(sinkID).appendingPathExtension("encrypted-upload-v2")
+        localFile ?? rootDirectory.appendingPathComponent(sinkID).appendingPathExtension("encrypted-upload-v2")
     }
 
     private func receiveData(_ value: EncryptedUploadV2DataValue) throws {

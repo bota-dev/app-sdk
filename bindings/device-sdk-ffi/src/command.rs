@@ -177,6 +177,7 @@ pub(crate) unsafe fn command_from_packet(
         }
         packet_kind::COMMAND_TRANSFER_ENCRYPTED_RECORDING => {
             fields.validate_allowed(&[
+                field_id::LOCAL_WIFI,
                 field_id::SERIAL_NUMBER,
                 field_id::RECORDING_UUID,
                 field_id::RECORDING_GENERATION,
@@ -202,7 +203,7 @@ pub(crate) unsafe fn command_from_packet(
             ])?;
             Ok(Command::TransferEncryptedRecording {
                 request: EncryptedUploadV2BatchRequest {
-                    local_wifi: false,
+                    local_wifi: fields.optional_bool(field_id::LOCAL_WIFI)?.unwrap_or(false),
                     device: serial()?,
                     recording: RecordingUuid::from_str(
                         &fields.required_text(field_id::RECORDING_UUID)?,
@@ -461,6 +462,13 @@ impl<'a> PacketFields<'a> {
             validate_field_shape(field)?;
         }
         Ok(Self { fields })
+    }
+
+    pub(crate) fn validate_max_data_len(&self, limit: u64) -> Result<(), DeviceSdkError> {
+        if self.fields.iter().any(|field| field.data.len > limit) {
+            return Err(invalid("packet field exceeds the operation limit"));
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_allowed(&self, allowed: &[u32]) -> Result<(), DeviceSdkError> {

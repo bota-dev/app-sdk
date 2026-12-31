@@ -1,0 +1,480 @@
+{
+  "manifestVersion": 2,
+  "sdkFamily": "bota-app-sdk",
+  "sdkVersion": "2.0.0-beta.28",
+  "sourceRevision": "a158b61fb706ad234128c74424976655ba53a6fb",
+  "protocolFixtureDigest": "e3803e1e7774b9a7513d1c8059a7ea6ee30bf37d91a8b6662bf2f6fb06dd9639",
+  "firmwareCompatibility": {
+    "minimum": "1.0.17",
+    "maximum": "1.0.17",
+    "baselineRevision": "8b175a89374c9833bdaa67fe73ada6672618e5f7"
+  },
+  "artifacts": [
+    {
+      "platform": "apple",
+      "packageIdentifier": "BotaAppSDK",
+      "name": "BotaDeviceSDKCore.xcframework.zip",
+      "ecosystem": "swiftpm",
+      "version": "2.0.0-beta.28",
+      "checksumSha256": "8d4e1b60d9d6e0a1cebd21854b6629cf86b9fef93a07ed51f110b0e7b0580fc5",
+      "capabilities": [
+        "connection_settings",
+        "device_logs",
+        "device_status",
+        "firmware_ota_transfer",
+        "recording_list",
+        "recording_transfer_and_control",
+        "workflow_connection",
+        "workflow_device_logs",
+        "workflow_encrypted_upload_v2",
+        "workflow_factory_reset",
+        "workflow_firmware_update",
+        "workflow_provisioning",
+        "workflow_recording_transfer",
+        "workflow_upload_handoff"
+      ]
+    },
+    {
+      "platform": "android",
+      "packageIdentifier": "dev.bota:bota-app-sdk",
+      "name": "bota-app-sdk-2.0.0-beta.28.aar",
+      "ecosystem": "maven",
+      "version": "2.0.0-beta.28",
+      "checksumSha256": "f9e9c4947b833bdd55f62f9f46bf6b97af260793453e7c5d37ca08a5dc508bc9",
+      "capabilities": [
+        "android_device_sdk"
+      ]
+    },
+    {
+      "platform": "react-native",
+      "ecosystem": "npm",
+      "capabilities": [
+        "react_native_compatibility"
+      ],
+      "version": "2.0.0-beta.28",
+      "packageIdentifier": "@bota.dev/react-native-app-sdk",
+      "name": "bota.dev-react-native-app-sdk-2.0.0-beta.28.tgz",
+      "checksumSha256": "3a7395997d1dfac30f9c1381bd0bfe2598e45c0238bfa2e6c03c6f955e2bf29d"
+    },
+    {
+      "platform": "web",
+      "ecosystem": "npm",
+      "capabilities": [
+        "web_bluetooth_read_only"
+      ],
+      "version": "2.0.0-beta.28",
+      "packageIdentifier": "@bota.dev/web-app-sdk",
+      "name": "bota.dev-web-app-sdk-2.0.0-beta.28.tgz",
+      "checksumSha256": "8db54402a94311d4a9f95c899ef2d86a3bb72111f26eaa7df3f8a872cb56e78d"
+    },
+    {
+      "platform": "flutter",
+      "packageIdentifier": "bota_app_sdk",
+      "name": "bota_app_sdk-2.0.0-beta.28.tar.gz",
+      "ecosystem": "pub",
+      "version": "2.0.0-beta.28",
+      "checksumSha256": "222884e9bf263f5c29cfa76515cb7055efad68f14aa92d532a3b40541c3eea09",
+      "sourceRevision": "a158b61fb706ad234128c74424976655ba53a6fb",
+      "normalizedArchiveSha256": "924b4163b8fb5669e640ff913540e3c612063be518a203c0aa65d748d77f31d2",
+      "generator": {
+        "name": "pigeon",
+        "version": "28.0.0"
+      },
+      "packageInventory": [
+        {
+          "path": "AGENTS.md",
+          "byteLength": 7201,
+          "sha256": "1da92467b5011ba0ce778c27d3dd3b8e192b049881f3f99b82a81d8b3deff26a"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "byteLength": 13779,
+          "sha256": "7315566a42677328162a25f891d25abbcc86088c9e22ee4b41944c41aa5f9d3c"
+        },
+        {
+          "path": "LICENSE",
+          "byteLength": 1061,
+          "sha256": "e2b6b4713e4848d115ea00965c34849a9f3eabde11e1ca9c027ad6cde3aff4a4"
+        },
+        {
+          "path": "README.md",
+          "byteLength": 22344,
+          "sha256": "dd646c0cdd9c586112ae7861221fd759976b2692bb91b55c8e3131cd75736cf7"
+        },
+        {
+          "path": "analysis_options.yaml",
+          "byteLength": 110,
+          "sha256": "80ffbbb0b4283a975e1c4bd16edfb7c11a30229e15fd10f86ed6bdb9581e114f"
+        },
+        {
+          "path": "android/build.gradle.kts",
+          "byteLength": 2625,
+          "sha256": "cd83a53a46d6ddec047a150ec89927fde44ab2b99f007c1bd55b7f59fbf08c4d"
+        },
+        {
+          "path": "android/sdk-version.toml",
+          "byteLength": 26,
+          "sha256": "a8bfe09889195ad49a7c1faa92fd6f53b0781598bbce3353896679a5a4a17a66"
+        },
+        {
+          "path": "android/settings.gradle.kts",
+          "byteLength": 647,
+          "sha256": "7fdedfc18899fe97afd9ffd340c5ce9fb3f500f0f29fd94604ab95f340373ef9"
+        },
+        {
+          "path": "android/src/main/AndroidManifest.xml",
+          "byteLength": 72,
+          "sha256": "343d5be1ac17cdd45d1a2f2ddc616c509290e655869125a9422a96d88aa66066"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaAndroidAdapter.kt",
+          "byteLength": 79756,
+          "sha256": "3b2a4636bd5beb64ce8206b2ca4097e2fc2f9b394495e06dce84d79ff635b7e4"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaAndroidMapper.kt",
+          "byteLength": 26703,
+          "sha256": "0981e996a795b2c7ce46cb9b79c0e1a7c001237887592589b4b4f106c957634c"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaApi.g.kt",
+          "byteLength": 315742,
+          "sha256": "367fd443c802a4955c2050479cb111955e291428b72d30c9d6b6e1ec0ee31c7d"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaDeviceOperations.kt",
+          "byteLength": 4143,
+          "sha256": "ae5ce4e1c0911487db77389e5e8e26546737539ed9a244ab0fac080df36c4553"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaFlutterSdkPlugin.kt",
+          "byteLength": 5075,
+          "sha256": "cc6ef44cd7db28cd574f39f677784f657bd0636d762a5a864ed5fae2c010233a"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaRecordingSpeechAdapter.kt",
+          "byteLength": 9546,
+          "sha256": "e62242e5c1b251278abe1130f3773762fb2b94a06b89d3a6c2ef0aba31a02935"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/BotaSpeechAdapter.kt",
+          "byteLength": 14058,
+          "sha256": "f2b41f6e98a294e8c84ee0bd3c47c2689103343509f57e5697348b7cc7ac6f12"
+        },
+        {
+          "path": "android/src/main/kotlin/dev/bota/sdk/flutter/NativeLeaseCoordinator.kt",
+          "byteLength": 13532,
+          "sha256": "889181f4205911a6a90889d015c0c92a59d8a8d10386d1cf5286492127f97c27"
+        },
+        {
+          "path": "android/src/test/kotlin/dev/bota/sdk/flutter/BotaAndroidAdapterTest.kt",
+          "byteLength": 56824,
+          "sha256": "b446be72b76d834f89f16f7c44fc3ba2a267ada89da6167345468f46e7714218"
+        },
+        {
+          "path": "android/src/test/kotlin/dev/bota/sdk/flutter/BotaRecordingSpeechAdapterTest.kt",
+          "byteLength": 4281,
+          "sha256": "207df257e6be1e4b90c892ed3c238c7d7d786914e283e332ea82cdd2cc6a864f"
+        },
+        {
+          "path": "android/src/test/kotlin/dev/bota/sdk/flutter/BotaSpeechAdapterTest.kt",
+          "byteLength": 8734,
+          "sha256": "82a516a0c65dd9aa5a3246c276e618c521280462a0c93cfc53d4cb6693f7e938"
+        },
+        {
+          "path": "android/src/test/kotlin/dev/bota/sdk/flutter/NativeLeaseCoordinatorTest.kt",
+          "byteLength": 7393,
+          "sha256": "dd1ca321cfc2410590c379e9e14e5efb75413efa1e4a33765d0470b99f853505"
+        },
+        {
+          "path": "example/android/app/src/main/AndroidManifest.xml",
+          "byteLength": 2060,
+          "sha256": "9996715937a64aae5a1afd9358660004427a7b4b00a73869b1360dd074c15b76"
+        },
+        {
+          "path": "example/ios/Runner/Info.plist",
+          "byteLength": 1878,
+          "sha256": "40ab620da1e0239330229095cb431b1e658be5612cac85278f5a203315456bdf"
+        },
+        {
+          "path": "example/lib/main.dart",
+          "byteLength": 36872,
+          "sha256": "94fc6fb9736be64a123b5a3781e8d221088fc285c8562e4dcde602fbad6bec4d"
+        },
+        {
+          "path": "example/pubspec.yaml",
+          "byteLength": 351,
+          "sha256": "33e33ac012545d86050f5e7e19b6231da70e8e46cfae4fa3ec499a9ceafc1b57"
+        },
+        {
+          "path": "ios/Tests/BotaAppleAdapterTests.swift",
+          "byteLength": 82538,
+          "sha256": "cca29c1d3fea9a56d7a810491abec48caeaee0d0583a9baae1cf29745c5ea66d"
+        },
+        {
+          "path": "ios/Tests/NativeLeaseCoordinatorTests.swift",
+          "byteLength": 9856,
+          "sha256": "7fb91eede6676cd976dedaa03d9f9425dcb2df5af8222965b1d7934a616f387d"
+        },
+        {
+          "path": "ios/Tests/SpeechBridgeChecks.swift",
+          "byteLength": 13642,
+          "sha256": "4849c5ec8d0f47a9eb0d92200ace172c01689a86a0df9a4ec3b6f3834941be51"
+        },
+        {
+          "path": "ios/Tests/SpeechBridgeTests.swift",
+          "byteLength": 1597,
+          "sha256": "32b8d4204610be3eaa34a89e9ac98a8b4a3cf9338a7c30840429f77340d170bc"
+        },
+        {
+          "path": "ios/bota_app_sdk.podspec",
+          "byteLength": 844,
+          "sha256": "3fe92b486c4eca44bea19ff2925f904e53eab7ad6202ce2e05b0ae12d87c082b"
+        },
+        {
+          "path": "ios/bota_app_sdk/Package.swift",
+          "byteLength": 753,
+          "sha256": "1cdc0417855b68afe4231ad233a282fe2913b7d453a6fad5a9ef58e87fdabbeb"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaApi.g.swift",
+          "byteLength": 322692,
+          "sha256": "98999ca1e1c92c2c9f30f112cebef5f601b6a8d484a968adbfe3bbac6434108b"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleAdapter.swift",
+          "byteLength": 89823,
+          "sha256": "42d2a73d42e92909b482ed0f4fe743bf13b0a40d87a6377eda1552be7d81aec2"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleMapper.swift",
+          "byteLength": 24378,
+          "sha256": "82b30b0ddcf42d1b3b1d6ce1451c15d702d232e0c5f57555d6f2edb6ab8f2614"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaDeviceOperations.swift",
+          "byteLength": 4509,
+          "sha256": "3d3eaaad06a1e2849ada57343ee70e003bda5ee395837e26543a9765d5368b53"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaFlutterSdkPlugin.swift",
+          "byteLength": 4027,
+          "sha256": "cfbe91971995ac2f58ac4cd5c63d8ddcccd45c70964cc59835cb79a553a2943a"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaRecordingSpeechAdapter.swift",
+          "byteLength": 9383,
+          "sha256": "076ce4b1add4d901172bddaf3f888cf27f1ecb1b756e6cd2fea524a65caa1408"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaSpeechAdapter.swift",
+          "byteLength": 17114,
+          "sha256": "1dee331c2f3a8da884cd60dfe1f621b19f896016d723032f0b3d020d5a8bec24"
+        },
+        {
+          "path": "ios/bota_app_sdk/Sources/bota_app_sdk/NativeLeaseCoordinator.swift",
+          "byteLength": 12501,
+          "sha256": "dc8e9bd57ca41b649fdb298aac5299df292e3e800f79e6c35d55b2677ceaa3c0"
+        },
+        {
+          "path": "lib/bota_app_sdk.dart",
+          "byteLength": 4357,
+          "sha256": "ffc3e6103882a277861f62f07257b793a9e39516b91134c10f4312215ff71a88"
+        },
+        {
+          "path": "lib/src/bridge_mapper.dart",
+          "byteLength": 23549,
+          "sha256": "7d4dc111b7b31153789a55db094104b3f8c516ad1410294ca0d8f3aab8f0bef2"
+        },
+        {
+          "path": "lib/src/client.dart",
+          "byteLength": 2059,
+          "sha256": "7fce5f1224c48ce9c58cbbfab35d3302cbc55e72caa601847d4ca88d55d55ec1"
+        },
+        {
+          "path": "lib/src/client_presence.dart",
+          "byteLength": 781,
+          "sha256": "d1c7ba9d675ffae9ca195dd939478d153767ec71517ee8db88cfdc96c2620234"
+        },
+        {
+          "path": "lib/src/errors.dart",
+          "byteLength": 4581,
+          "sha256": "45ea25fcb24c95d890d0743307dae65bf29e7037be71970c335e02e1cc2ced81"
+        },
+        {
+          "path": "lib/src/generated/bota_api.g.dart",
+          "byteLength": 265580,
+          "sha256": "3d0d785cbe148902648b45ab304541af895dd982c99efbef4e5c23ce2e7c020e"
+        },
+        {
+          "path": "lib/src/managers.dart",
+          "byteLength": 20166,
+          "sha256": "7474a9f936dffc613c5b78afbf411ce0164762874dfc0df3a283d84f5c548239"
+        },
+        {
+          "path": "lib/src/models/device.dart",
+          "byteLength": 13249,
+          "sha256": "e46da7d97a4516e6dbc6aa5c7339cd726e05796ec67c7f60b204dd81326ec6ef"
+        },
+        {
+          "path": "lib/src/models/device_operations.dart",
+          "byteLength": 5447,
+          "sha256": "a5e92479b4d9c8d757ad75b06385c0454636744d5280b3b2e61879b302f034b0"
+        },
+        {
+          "path": "lib/src/models/ota.dart",
+          "byteLength": 2140,
+          "sha256": "9d21b7a2adce2ca459f0f0cc4d541f44107c27f8eb3483cc44d12a71c7828f63"
+        },
+        {
+          "path": "lib/src/models/recording.dart",
+          "byteLength": 6541,
+          "sha256": "1be0a0382cdcf99c5034e63d31dcd1136b846eedf7e1e67bf316dc46975b22fa"
+        },
+        {
+          "path": "lib/src/models/security.dart",
+          "byteLength": 9995,
+          "sha256": "831f2703c3f97a9b52cfeb276f63f9394267c1131b5a8f28f8091c72a03d8002"
+        },
+        {
+          "path": "lib/src/models/settings.dart",
+          "byteLength": 4241,
+          "sha256": "7b71761dd989ecf265a56667b1ff5773b36827a9750b69e2fc42c0e9c8be5233"
+        },
+        {
+          "path": "lib/src/models/wifi.dart",
+          "byteLength": 7062,
+          "sha256": "73fcb53b20fe77d181a5f2574729345197ea94dfa51a0ae48e18fdc8382de5a4"
+        },
+        {
+          "path": "lib/src/operations_mapper.dart",
+          "byteLength": 5481,
+          "sha256": "664e3c9f107ef8f80abb24990ccb7d1a62c43c083943c878178782ced6830db4"
+        },
+        {
+          "path": "lib/src/pigeon_platform.dart",
+          "byteLength": 56385,
+          "sha256": "53c6e4577441fd0e1e4a74f6007ab5f1c10f890e394b90ed6c5d8872d5707e00"
+        },
+        {
+          "path": "lib/src/platform.dart",
+          "byteLength": 6192,
+          "sha256": "596e87007507a21abb820f050e13aa824907ae55345bea5091f9205b5b99f0b2"
+        },
+        {
+          "path": "lib/src/request_ids.dart",
+          "byteLength": 537,
+          "sha256": "2054c0ef31d6be187ae09f8dc33b291074372e5e9a3d1e6993c164d1762c79ec"
+        },
+        {
+          "path": "lib/src/sdk_identity.dart",
+          "byteLength": 138,
+          "sha256": "1d0f5419695cdb9592b8d515474828dcdf3b5388fbf7daf9b2ccc1bafadd9dfb"
+        },
+        {
+          "path": "lib/src/speech/client.dart",
+          "byteLength": 7953,
+          "sha256": "5ed46603273b589aa1d7c2b0a8186ef599c8e4375606dd272ef44082790a9fbe"
+        },
+        {
+          "path": "lib/src/speech/models.dart",
+          "byteLength": 6602,
+          "sha256": "72f79836a33228d4669b064e2e1eba189b7a7483cafe2eb17c154b3773aa4d48"
+        },
+        {
+          "path": "lib/src/speech/recording_client.dart",
+          "byteLength": 6744,
+          "sha256": "918eefb694a721ec400a88a66536b76cb4fa895d73c289abef4751b5b7fb1a14"
+        },
+        {
+          "path": "lib/src/speech/recording_models.dart",
+          "byteLength": 1360,
+          "sha256": "7e127141c9dc275855fad9c4470f5589d4727c7030eb44d8a3d674c8895f8f1e"
+        },
+        {
+          "path": "pigeon_options.yaml",
+          "byteLength": 326,
+          "sha256": "7d95c712941f63eebecd2157598df8844a0e236f5f5b0a870b25e6947bc7f4f4"
+        },
+        {
+          "path": "pigeons/bota_api.dart",
+          "byteLength": 39882,
+          "sha256": "90f19ca9f33502be0a0252865f01f92b186d3a642c5ea4144764be3063ece026"
+        },
+        {
+          "path": "pubspec.yaml",
+          "byteLength": 646,
+          "sha256": "dd34d14873ade515ae209a6896cc10ac1e534f7ecec7adec1bee4522ad616c00"
+        },
+        {
+          "path": "test/bridge_contract_test.dart",
+          "byteLength": 18270,
+          "sha256": "68c65fc094539f2795a5362f8ad7299c02ce911ac6971d7dcab3f5326ef475d3"
+        },
+        {
+          "path": "test/callback_broker_test.dart",
+          "byteLength": 15442,
+          "sha256": "b1d37525a4c24a2f0a12391acb5e6c5fad68de90a32fc7d743ddef5526c752b4"
+        },
+        {
+          "path": "test/client_lifecycle_test.dart",
+          "byteLength": 31199,
+          "sha256": "6b4a45fb735bd9ec49aed1d92593254f5482dd5adc7f67104c4b335139b3b528"
+        },
+        {
+          "path": "test/example_device_console_test.dart",
+          "byteLength": 16886,
+          "sha256": "1fdebebe264839abc38cf7f733759789b0f57ece6aa6b51f2a142d6676aad3e6"
+        },
+        {
+          "path": "test/models_test.dart",
+          "byteLength": 6859,
+          "sha256": "b34aef832a48141df450c05b5626c179e19b4f6bd46bd04eb8d21a8c379aa993"
+        },
+        {
+          "path": "test/package_contract_test.dart",
+          "byteLength": 229,
+          "sha256": "98b292fd9b34d13f65b49f3b73cf9b1d99b2ae767a7ce1a5e9e83d502d3e2245"
+        },
+        {
+          "path": "test/parity_test.dart",
+          "byteLength": 12553,
+          "sha256": "9a8739e9f058c4a7be5a107fd0f462c81acf1de42d087f4ac9e09c4efc69b5e0"
+        },
+        {
+          "path": "test/public_api_test.dart",
+          "byteLength": 17540,
+          "sha256": "7fc91457823c13311c7420d0adda310f7bf9e16d329f0d6baed170df6788d1b1"
+        },
+        {
+          "path": "test/recording_speech_test.dart",
+          "byteLength": 4253,
+          "sha256": "0a5ecf5643314415082cf2ed66613312f3059ae90733897c5541b371e051ddfc"
+        },
+        {
+          "path": "test/speech_client_test.dart",
+          "byteLength": 12118,
+          "sha256": "74d5991a3360fddead70995ad43b2092203ae636bb5668cd3bba7cbe01ea2e6e"
+        },
+        {
+          "path": "test/stream_lifecycle_test.dart",
+          "byteLength": 14015,
+          "sha256": "8d00e0bf94bacf5828db0e6b587637c94a2606c74e0f285d10d070682f464193"
+        },
+        {
+          "path": "test/support/in_memory_bota_host_api.dart",
+          "byteLength": 22632,
+          "sha256": "b547b5c9d336d667d9f4569d0b901af3f2b66073b21c5b6d63da1cbc8600ce48"
+        },
+        {
+          "path": "test/workflow_conformance_test.dart",
+          "byteLength": 21833,
+          "sha256": "3ba92e969de8d5c0f9074c150af03882a32d821e6d2a55dab10d18cff9114da1"
+        }
+      ],
+      "capabilities": [
+        "flutter_sdk"
+      ]
+    }
+  ]
+}

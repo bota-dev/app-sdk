@@ -1329,10 +1329,8 @@ fn reboot_reconnect_retries_empty_scans_without_restarting_the_overall_deadline(
     );
 }
 
-#[test]
-fn successful_reconnect_reads_back_the_target_firmware_version() {
-    let mut engine = WorkflowEngine::default();
-    let reconnecting = reach_reconnect(&mut engine);
+fn reach_reconnected_version_read(engine: &mut WorkflowEngine) -> RequestId {
+    let reconnecting = reach_reconnect(engine);
     let scan_request = request_id(&reconnecting, |effect| {
         matches!(effect, Effect::Ble(BleEffect::StartScan { .. }))
     });
@@ -1407,13 +1405,59 @@ fn successful_reconnect_reads_back_the_target_firmware_version() {
             HostEventKind::ConnectionIdentitySaved,
         ))
         .unwrap();
-    let version_request = request_id(&reading_version, |effect| {
+    request_id(&reading_version, |effect| {
         matches!(
             effect,
             Effect::Ble(BleEffect::Read { characteristic_uuid, .. })
                 if characteristic_uuid == CHAR_FIRMWARE_REVISION
         )
-    });
+    })
+}
+
+#[test]
+fn reconnected_version_read_stops_on_link_security_rejection() {
+    let mut engine = WorkflowEngine::default();
+    let version_request = reach_reconnected_version_read(&mut engine);
+    let effects = engine
+        .dispatch(host(
+            version_request,
+            HostEventKind::Ble(BleEvent::Failed {
+                platform_code: Some(-5306),
+            }),
+        ))
+        .unwrap();
+    assert!(matches!(engine.status(), WorkflowStatus::Failed { error }
+        if error.code == ErrorCode::ProtocolRejected
+            && error.operation == Operation::UpdateFirmware
+            && !error.retryable));
+    assert!(!effects.iter().any(|request| matches!(
+        request.effect,
+        Effect::Ble(BleEffect::StartScan { .. }) | Effect::Timer(TimerEffect::Schedule { .. })
+    )));
+}
+
+#[test]
+fn reconnected_version_read_keeps_retrying_transport_loss() {
+    let mut engine = WorkflowEngine::default();
+    let version_request = reach_reconnected_version_read(&mut engine);
+    let effects = engine
+        .dispatch(host(
+            version_request,
+            HostEventKind::Ble(BleEvent::Failed {
+                platform_code: Some(-8),
+            }),
+        ))
+        .unwrap();
+    assert!(effects.iter().any(|request| matches!(
+        request.effect,
+        Effect::Timer(TimerEffect::Schedule { timer_id: 104, .. })
+    )));
+}
+
+#[test]
+fn successful_reconnect_reads_back_the_target_firmware_version() {
+    let mut engine = WorkflowEngine::default();
+    let version_request = reach_reconnected_version_read(&mut engine);
     let completed = engine
         .dispatch(host(
             version_request,

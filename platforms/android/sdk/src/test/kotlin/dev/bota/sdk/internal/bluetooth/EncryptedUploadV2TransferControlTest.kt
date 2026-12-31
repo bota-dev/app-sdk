@@ -41,6 +41,49 @@ import org.junit.Test
 
 class EncryptedUploadV2TransferControlTest {
     @Test
+    fun localManifestOwnsStorageWithoutBleStartAndReleasesWithoutBleAbort() = runBlocking {
+        for (confirm in listOf(false, true)) {
+            val driver = ControlDriver(immediateSubscribeReply = true)
+            val mapper = CoreModelMapper()
+            val control = testControl(driver, mapper)
+            try {
+                val frame = control.openLocal("device", 9uL)
+                assertEquals(0x40.toByte(), withTimeout(5_000) { frame() }.single())
+                assertEquals(0, driver.writeCount)
+                assertTrue(runCatching { control.openLocal("device", 10uL) }.isFailure)
+                var confirmed = false
+                if (confirm) control.confirm(9uL, byteArrayOf(1)) { confirmed = true }
+                else control.abort(9uL)
+                assertEquals(confirm, confirmed)
+                assertEquals(if (confirm) 1 else 0, driver.writeCount)
+                assertEquals(1, driver.subscribeCount)
+                assertEquals(1, driver.unsubscribeCompletedCount)
+            } finally {
+                control.release(9u)
+                control.close()
+                mapper.close()
+            }
+        }
+    }
+
+    @Test
+    fun lateLocalCancellationLeavesReplacementLinkUntouched() = runBlocking {
+        val driver = ControlDriver()
+        val mapper = CoreModelMapper()
+        val control = testControl(driver, mapper)
+        try {
+            control.openLocal("device", 9uL)
+            driver.connectionGeneration++
+            control.abort(9uL)
+            assertEquals(0, driver.unsubscribeCount)
+            assertEquals(0, driver.writeCount)
+        } finally {
+            control.close()
+            mapper.close()
+        }
+    }
+
+    @Test
     fun reconciliationRetainsOneSubscriptionAndUsesRustStartOrResumeEncoding() = runBlocking {
         for (offset in listOf(0uL, 1uL)) {
             val driver = ControlDriver()
@@ -644,7 +687,9 @@ private class ControlDriver(
         characteristicUuid: UUID,
         value: ByteArray,
         withResponse: Boolean,
+        onSubmit: (() -> Unit)?,
     ) {
+        onSubmit?.invoke()
         writeCount += 1
         startReplyPending.getAndSet(null)?.let { attached ->
             withTimeout(5_000) { attached.await() }

@@ -417,6 +417,17 @@ pub fn connect<'a, C: Channel>(
     commands: Commands,
     intent: Intent<'_>,
 ) -> Result<Authenticated<'a, C>, DeviceSdkError> {
+    connect_matching(io, store, policy, commands, intent, None)
+}
+
+fn connect_matching<'a, C: Channel>(
+    io: &'a mut C,
+    store: &mut impl SecureStore,
+    policy: &FactoryPolicy<'_>,
+    commands: Commands,
+    intent: Intent<'_>,
+    expected_owner: Option<[u8; 16]>,
+) -> Result<Authenticated<'a, C>, DeviceSdkError> {
     let mut link = Link {
         generation: io.generation(),
         io,
@@ -442,6 +453,13 @@ pub fn connect<'a, C: Channel>(
         }
         _ => return Err(error(ErrorCode::IdentityMismatch)),
     };
+    // A delayed confirmation must never authenticate or promote a later
+    // binding. Pending credentials may only be resolved by normal reconnect.
+    if let Some(expected) = expected_owner
+        && (saved.pending || saved.binding_id != expected)
+    {
+        return Err(error(ErrorCode::IdentityMismatch));
+    }
     let pending = saved.pending;
     let binding_id = saved.binding_id;
     let session = link.authenticate(serial, saved)?;

@@ -129,7 +129,7 @@ impl CloudCommand<'_> {
 mod local {
     use super::*;
     use crate::protocol::local_mode::{
-        Commands, FactoryPolicy, Gatt, InstallationStore, Intent, LocalTransport, RetirementAction,
+        Commands, FactoryPolicy, Gatt, InstallationStore, LocalTransport, RetirementAction,
         RetirementCommands, RetirementStatus, SecureSlots,
     };
 
@@ -167,17 +167,13 @@ mod local {
             self,
             LocalConfirmation::Erase: Self::Authorization,
         ) -> Result<ResetProgress, DeviceSdkError> {
-            let owner = self.link.connect(
+            let owner = self.link.connect_for_retirement(
                 self.store,
                 self.policy,
                 self.commands,
-                Intent::Reconnect {
-                    serial: self.serial,
-                },
+                self.serial,
+                self.binding,
             )?;
-            if owner.binding_id() != self.binding {
-                return Err(rejected());
-            }
             verified(owner.retire(self.store, self.receipts, RetirementAction::FactoryReset)?)
         }
 

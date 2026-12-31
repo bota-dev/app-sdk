@@ -3,12 +3,19 @@ package dev.bota.sdk.flutter
 import android.content.Context
 import dev.bota.sdk.BotaConfiguration
 import dev.bota.sdk.BotaDeviceClient
+import dev.bota.sdk.EncryptedUploadV2Recording
+import dev.bota.sdk.LocalWiFiHandover
+import dev.bota.sdk.model.DeviceDiagnosticsBatch
+import dev.bota.sdk.model.PairingState
 import dev.bota.sdk.DeviceReconnectHint
 import dev.bota.sdk.FirmwareImage
 import dev.bota.sdk.RecordingSyncEvent
 import dev.bota.sdk.RecordingTransferMetadata
 import dev.bota.sdk.UploadOwnershipEvent
 import dev.bota.sdk.model.ConnectedDevice
+import dev.bota.sdk.model.CountryConfigurationDelivery
+import dev.bota.sdk.model.CountryConfigurationDocument
+import dev.bota.sdk.model.CountryConfigurationResult
 import dev.bota.sdk.model.DeprovisionResult
 import dev.bota.sdk.model.DeviceConnectionSettings
 import dev.bota.sdk.model.DeviceLogLine
@@ -24,6 +31,7 @@ import dev.bota.sdk.model.ProvisioningMaterial
 import dev.bota.sdk.model.ProvisioningMaterialRequest
 import dev.bota.sdk.model.RecordingControlResult
 import dev.bota.sdk.model.RecordingState
+import dev.bota.sdk.model.WiFiConfigGrant
 import dev.bota.sdk.model.WiFiConfigResult
 import dev.bota.sdk.model.WiFiStatusInfo
 import java.io.File
@@ -46,9 +54,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.Request
 
 internal interface BotaFlutterBridge {
+    suspend fun onHandoverState(operationId: String, active: Boolean)
+    fun requestCommandGrant(request: BotaCommandGrantRequestMessage, callback: (Result<BotaCommandGrantReplyMessage>) -> Unit)
+    fun postWifiRequest(request: BotaWifiPostRequestMessage, callback: (Result<BotaWifiPostResponseMessage>) -> Unit)
     suspend fun onEvent(event: BotaEventMessage)
     fun requestMaterial(
         request: BotaMaterialRequestMessage,
@@ -67,7 +79,14 @@ internal interface BotaFlutterBridge {
 internal class PigeonBotaFlutterBridge(
     private val api: BotaFlutterApi,
 ) : BotaFlutterBridge {
+    override suspend fun onHandoverState(operationId: String, active: Boolean) =
+        api.onHandoverState(operationId, active)
+    override fun requestCommandGrant(request: BotaCommandGrantRequestMessage, callback: (Result<BotaCommandGrantReplyMessage>) -> Unit) =
+        api.requestCommandGrant(request, callback)
     override suspend fun onEvent(event: BotaEventMessage) = api.onEvent(event)
+
+    override fun postWifiRequest(request: BotaWifiPostRequestMessage, callback: (Result<BotaWifiPostResponseMessage>) -> Unit) =
+        api.postWifiRequest(request, callback)
 
     override fun requestMaterial(
         request: BotaMaterialRequestMessage,
@@ -86,6 +105,19 @@ internal class PigeonBotaFlutterBridge(
 }
 
 internal interface BotaAndroidClient : NativeLeaseClient {
+    suspend fun readPairingState(device: ConnectedDevice): PairingState
+    suspend fun readRecordingActivity(device: ConnectedDevice): BotaRecordingActivityMessage?
+    suspend fun control(device: ConnectedDevice, action: String, uuid: String?, grant: suspend (String) -> String): RecordingControlResult
+    suspend fun deprovisionAuthorized(device: ConnectedDevice, grant: suspend (String) -> String): DeprovisionResult
+    suspend fun readDiagnostics(device: ConnectedDevice): DeviceDiagnosticsBatch
+    suspend fun acknowledgeDiagnostics(device: ConnectedDevice, ids: List<String>)
+    suspend fun catalog(device: ConnectedDevice): List<EncryptedUploadV2Recording>
+    suspend fun syncV2(device: ConnectedDevice, scope: BotaFlutterUploadScope, authority: BotaFlutterUploadAuthorization)
+    suspend fun delivery(
+        device: ConnectedDevice?, scope: BotaFlutterDeliveryScope,
+        authority: BotaFlutterDeliveryAuthorization, handover: LocalWiFiHandover, wake: Boolean,
+    ): String
+    fun authorizedFirmware(device: ConnectedDevice, image: FirmwareImage, digest: String, grant: suspend () -> String): Flow<FirmwareUpdateProgress>
     suspend fun connect(device: DiscoveredDevice, serialNumber: String?): ConnectedDevice
     suspend fun reconnect(serialNumber: String, hint: DeviceReconnectHint): ConnectedDevice
     suspend fun disconnect()
@@ -128,6 +160,19 @@ internal interface BotaAndroidClient : NativeLeaseClient {
     suspend fun cancelRecordingOperation()
     suspend fun cancelOtaOperation()
     suspend fun stopLogs()
+    fun openWifiSetup(
+        device: ConnectedDevice, deviceId: String, generation: Long,
+        post: suspend (String, String) -> String, isCurrent: () -> Boolean,
+    ): NativeWifiSetup
+    suspend fun readAuthNonce(device: ConnectedDevice): String?
+    suspend fun isProvisioned(device: ConnectedDevice): Boolean
+    suspend fun readWifiProvisioningVersion(device: ConnectedDevice): Int
+    suspend fun applyCountryConfiguration(
+        device: ConnectedDevice, delivery: CountryConfigurationDelivery,
+    ): CountryConfigurationResult
+    suspend fun configureSecureWifi(
+        device: ConnectedDevice, ssid: String, password: String, grant: WiFiConfigGrant, useSaved: Boolean,
+    ): WiFiConfigResult
     suspend fun configureWifi(
         device: ConnectedDevice,
         ssid: String,
@@ -158,6 +203,22 @@ internal interface BotaAndroidClient : NativeLeaseClient {
     fun logFlow(device: ConnectedDevice): Flow<DeviceLogLine>
     fun wifiStatusFlow(device: ConnectedDevice): Flow<WiFiStatusInfo>
 }
+
+/** Testable references to exactly one SDK-owned Wi-Fi session. */
+internal class NativeWifiSetup(
+    val onBound: suspend (String) -> Unit,
+    val onReconnect: suspend () -> Unit,
+    val handleHeartbeat: suspend (String) -> Unit,
+    val scan: suspend () -> DeviceWiFiScanResult,
+    val connect: suspend (String, String) -> WiFiConfigResult,
+    val connectSaved: suspend (String) -> WiFiConfigResult,
+    val disconnect: suspend () -> WiFiConfigResult,
+    val status: suspend () -> WiFiStatusInfo,
+    val capabilities: suspend () -> BotaSavedWifiCapabilitiesMessage,
+    val listSaved: suspend () -> BotaSavedWifiListMessage,
+    val forget: suspend (String, Int, String) -> WiFiConfigResult,
+    val close: () -> Unit,
+)
 
 internal object BotaAndroidNativeClient : BotaAndroidClient {
     private val client = BotaDeviceClient.shared
@@ -240,6 +301,82 @@ internal object BotaAndroidNativeClient : BotaAndroidClient {
     override suspend fun cancelRecordingOperation() = client.recordings.cancelCurrentOperation()
     override suspend fun cancelOtaOperation() = client.ota.cancelCurrentOperation()
     override suspend fun stopLogs() = client.logs.stop()
+    override fun openWifiSetup(
+        device: ConnectedDevice, deviceId: String, generation: Long,
+        post: suspend (String, String) -> String, isCurrent: () -> Boolean,
+    ): NativeWifiSetup {
+        val session = client.wifi.setupSession(device, deviceId, generation, post, isCurrent)
+        return NativeWifiSetup(
+            { session.onBound(it) }, { session.onReconnect() }, { session.handleHeartbeat(it) },
+            session::scan, session::connect, session::connectSaved, session::disconnect, session::status,
+            capabilities = {
+                session.savedCapabilities().let { BotaSavedWifiCapabilitiesMessage(it.list, it.forget, it.maxForgetSsidBytes.toLong()) }
+            },
+            listSaved = {
+                val snapshot = session.listSaved()
+                BotaSavedWifiListMessage(snapshot.snapshotId, snapshot.networks.map {
+                    BotaSavedWifiNetworkMessage(it.reference.toLong(), it.source, it.isCurrent, it.canForget, it.ssid)
+                })
+            },
+            forget = session::forget,
+            close = session::close,
+        )
+    }
+    override suspend fun readPairingState(device: ConnectedDevice) = client.controls.readPairingState(device)
+    override suspend fun readRecordingActivity(device: ConnectedDevice) =
+        client.controls.readRecordingActivity(device)?.let {
+            BotaRecordingActivityMessage(it.state, it.recordingUuid, it.mediaDurationMs, it.pauseSupported)
+        }
+    override suspend fun control(device: ConnectedDevice, action: String, uuid: String?, grant: suspend (String) -> String) =
+        when (action) {
+            "start" -> client.controls.requestStartRecordingWhenIdle(device, grant)
+            "pause" -> client.controls.requestPauseRecording(device, requireNotNull(uuid), grant)
+            "resume" -> client.controls.requestResumeRecording(device, requireNotNull(uuid), grant)
+            "stop" -> client.controls.requestStopRecording(device, requireNotNull(uuid), grant)
+            else -> throw IllegalArgumentException("Unknown recording action")
+        }
+    override suspend fun deprovisionAuthorized(device: ConnectedDevice, grant: suspend (String) -> String) =
+        client.provisioning.deprovision(device, grant)
+    override suspend fun readDiagnostics(device: ConnectedDevice) = client.logs.readDiagnosticEvents(device)
+    override suspend fun acknowledgeDiagnostics(device: ConnectedDevice, ids: List<String>) =
+        client.logs.acknowledgeDiagnosticEvents(device, ids)
+    override suspend fun catalog(device: ConnectedDevice) = client.recordings.listEncryptedUploadV2Recordings(device)
+    override suspend fun delivery(
+        device: ConnectedDevice?, scope: BotaFlutterDeliveryScope,
+        authority: BotaFlutterDeliveryAuthorization, handover: LocalWiFiHandover, wake: Boolean,
+    ) = when (scope.action) {
+        BotaFlutterDeliveryAction.START -> client.recordings.syncLocalWiFiHandoverV2(
+            requireNotNull(device), authority.recording, scope.operationId, scope.bindingGeneration,
+            handover, authority.provider,
+        )
+        BotaFlutterDeliveryAction.RESUME -> client.recordings.resumeLocalWiFiDelivery(handover, wake)
+        BotaFlutterDeliveryAction.CONFIRM -> client.recordings.confirmLocalWiFiDelivery(
+            requireNotNull(device), authority.recording, scope.operationId, scope.bindingGeneration,
+            handover, authority.provider,
+        )
+    }
+    override suspend fun syncV2(device: ConnectedDevice, scope: BotaFlutterUploadScope, authority: BotaFlutterUploadAuthorization) {
+        if (scope.localWifi) {
+            client.recordings.syncLocalWiFiRecordingV2(
+                device, scope.recording, scope.operationId, scope.bindingGeneration,
+                requireNotNull(authority.controlGrant), authority.provider,
+            )
+        } else {
+            client.recordings.syncEncryptedRecordingV2(device, scope.recording, scope.operationId, authority.provider)
+        }
+    }
+    override fun authorizedFirmware(device: ConnectedDevice, image: FirmwareImage, digest: String, grant: suspend () -> String) =
+        client.ota.updateFirmware(device, image, digest, grant)
+    override suspend fun readAuthNonce(device: ConnectedDevice) = client.controls.readAuthNonce(device)
+    override suspend fun isProvisioned(device: ConnectedDevice) = client.controls.isProvisioned(device)
+    override suspend fun readWifiProvisioningVersion(device: ConnectedDevice) =
+        client.wifi.readProvisioningVersion(device)
+    override suspend fun applyCountryConfiguration(
+        device: ConnectedDevice, delivery: CountryConfigurationDelivery,
+    ) = client.wifi.applyCountryConfiguration(device, delivery)
+    override suspend fun configureSecureWifi(
+        device: ConnectedDevice, ssid: String, password: String, grant: WiFiConfigGrant, useSaved: Boolean,
+    ) = client.wifi.configureSecure(device, ssid, password, grant, useSaved)
     override suspend fun configureWifi(
         device: ConnectedDevice,
         ssid: String,
@@ -290,9 +427,12 @@ internal class BotaAndroidAdapter(
     private val client: BotaAndroidClient,
     private val leaseCoordinator: NativeLeaseCoordinator,
     private val flutterApi: BotaFlutterBridge,
-    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val beforeSubscriptionInstall: suspend () -> Unit = {},
 ) : BotaHostApi {
+    @Volatile internal var uploadAuthorizer: BotaFlutterUploadAuthorizer? = null
+    @Volatile internal var deliveryAuthorizer: BotaFlutterDeliveryAuthorizer? = null
+
     private enum class SubscriptionOwner(val category: NativeOperationCategory?) {
         DEVICE_OPERATION(NativeOperationCategory.DEVICE),
         CONNECTION(null),
@@ -330,6 +470,12 @@ internal class BotaAndroidAdapter(
     private val subscriptions = mutableMapOf<String, Subscription>()
     private val inFlightOperations = mutableMapOf<String, InFlightOperation>()
     private val pendingCallbacks = mutableMapOf<String, PendingCallback>()
+    private class Setup(val id: String) {
+        @Volatile var current = true
+        var operationId: String? = null
+        lateinit var native: NativeWifiSetup
+    }
+    private var setup: Setup? = null
     private var configuration: BotaConfigurationMessage? = null
     private var detached = false
     private var destroying = false
@@ -393,6 +539,7 @@ internal class BotaAndroidAdapter(
     ): BotaConnectedDeviceMessage = perform(operationId, NativeOperationCategory.DEVICE) {
         val native = synchronized(stateLock) { discoveredDevices[device.id] }
             ?: throw bridgeError("device_not_found", "device was not discovered by this engine")
+        retireSetup()
         val connected = client.connect(native, serialNumber)
         requireAttached()
         store(connected)
@@ -404,6 +551,7 @@ internal class BotaAndroidAdapter(
         serialNumber: String,
         hint: BotaReconnectHintMessage,
     ): BotaConnectedDeviceMessage = perform(operationId, NativeOperationCategory.DEVICE) {
+        retireSetup()
         val connected = client.reconnect(
             serialNumber,
             DeviceReconnectHint(
@@ -421,6 +569,7 @@ internal class BotaAndroidAdapter(
 
     override suspend fun disconnect(operationId: String) =
         perform<Unit>(operationId, NativeOperationCategory.DEVICE) {
+            retireSetup()
             client.disconnect()
             requireAttached()
             synchronized(stateLock) { connectedDevices.clear() }
@@ -444,6 +593,145 @@ internal class BotaAndroidAdapter(
         NativeOperationCategory.DEVICE,
         client::cancelDeviceOperation,
     )
+
+    override suspend fun readPairingState(operationId: String, device: BotaDeviceReferenceMessage) =
+        perform(operationId, NativeOperationCategory.DEVICE) { BotaAndroidMapper.pairingState(client.readPairingState(device(device))) }
+
+    override suspend fun readRecordingActivity(operationId: String, device: BotaDeviceReferenceMessage) =
+        perform(operationId, NativeOperationCategory.RECORDING) { client.readRecordingActivity(device(device)) }
+
+    private suspend fun grant(
+        operationId: String, category: NativeOperationCategory, device: ConnectedDevice,
+        action: String, uuid: String?, nonce: String?, sha256: String? = null,
+    ): String = withContext(dispatcher) {
+        val id = callbackId()
+        val reply = withTimeout(20_000) {
+            awaitCallback<BotaCommandGrantReplyMessage>(id, category) { complete ->
+                flutterApi.requestCommandGrant(
+                    BotaCommandGrantRequestMessage(operationId, id, device.serialNumber, action, uuid, nonce, sha256), complete,
+                )
+            }
+        }
+        if (id != reply.requestId) throw callbackIdMismatch()
+        requireText(reply.grantBlob, "Missing command grant")
+        reply.grantBlob
+    }
+
+    override suspend fun requestRecordingControl(
+        operationId: String, device: BotaDeviceReferenceMessage, action: String, recordingUuid: String?,
+    ) = perform(operationId, NativeOperationCategory.RECORDING) {
+        val resolved = device(device)
+        val result = client.control(resolved, action, recordingUuid) {
+            grant(operationId, NativeOperationCategory.RECORDING, resolved, action, recordingUuid, it)
+        }
+        BotaRecordingControlResultMessage(result.success, result.error?.wireValue)
+    }
+
+    override suspend fun deprovisionAuthorized(operationId: String, device: BotaDeviceReferenceMessage) =
+        perform(operationId, NativeOperationCategory.PROVISIONING) {
+            val resolved = device(device)
+            BotaAndroidMapper.deprovisionResult(client.deprovisionAuthorized(resolved) {
+                grant(operationId, NativeOperationCategory.PROVISIONING, resolved, "deprovision", null, it)
+            })
+        }
+
+    override suspend fun readDiagnosticEvents(operationId: String, device: BotaDeviceReferenceMessage) =
+        perform(operationId, NativeOperationCategory.LOGS) { client.readDiagnostics(device(device)).message() }
+
+    override suspend fun acknowledgeDiagnosticEvents(
+        operationId: String, device: BotaDeviceReferenceMessage, acceptedEventIds: List<String>,
+    ) = perform(operationId, NativeOperationCategory.LOGS) {
+        client.acknowledgeDiagnostics(device(device), acceptedEventIds)
+    }
+
+    override suspend fun listEncryptedUploadV2Recordings(operationId: String, device: BotaDeviceReferenceMessage) =
+        perform(operationId, NativeOperationCategory.RECORDING) { client.catalog(device(device)).map { it.message() } }
+
+    override suspend fun startLocalWifiHandover(
+        operationId: String, device: BotaDeviceReferenceMessage,
+        recording: BotaEncryptedUploadV2RecordingMessage, delivery: BotaDeliveryKeyMessage,
+    ) = deliver(operationId, BotaFlutterDeliveryAction.START, delivery, device, recording)
+
+    override suspend fun resumeLocalWifiDelivery(
+        operationId: String, delivery: BotaDeliveryKeyMessage, wake: Boolean,
+    ) = deliver(operationId, BotaFlutterDeliveryAction.RESUME, delivery, wake = wake)
+
+    override suspend fun confirmLocalWifiDelivery(
+        operationId: String, device: BotaDeviceReferenceMessage, delivery: BotaDeliveryKeyMessage,
+    ) = deliver(operationId, BotaFlutterDeliveryAction.CONFIRM, delivery, device)
+
+    private suspend fun deliver(
+        id: String, action: BotaFlutterDeliveryAction, key: BotaDeliveryKeyMessage,
+        reference: BotaDeviceReferenceMessage? = null,
+        recording: BotaEncryptedUploadV2RecordingMessage? = null, wake: Boolean = false,
+    ) = perform(id, NativeOperationCategory.RECORDING) {
+        if (recording?.markersRequired == true) {
+            throw bridgeError("invalid_request", "Marked transfers must retain BLE")
+        }
+        val authorize = deliveryAuthorizer ?: throw bridgeError("callback_unavailable", "Delivery authorizer required")
+        val operation = UUID.fromString(key.operationId)
+        require(operation.toString().equals(key.operationId, ignoreCase = true) && operation != UUID(0, 0))
+        require(key.deviceId.matches(Regex("dev_[A-Za-z0-9]+")) && key.serialNumber.isNotBlank())
+        require(key.bindingGeneration in 1..9_007_199_254_740_991L)
+        val current = reference?.let { device(it) }
+        if (current != null) {
+            check(current.serialNumber == key.serialNumber && client.isProvisioned(current))
+        }
+        val selected = recording?.let { expected ->
+            client.catalog(requireNotNull(current)).singleOrNull { it.message() == expected }
+                ?: throw bridgeError("invalid_request", "Refresh recording selection")
+        }
+        val request = BotaFlutterDeliveryScope(
+            key.deviceId, key.serialNumber, key.bindingGeneration, operation, action, selected,
+        )
+        val authority = authorize.authorize(request)
+        check(!authority.recording.markersRequired && (recording == null || authority.recording.message() == recording))
+        val host = authority.handover
+        val isCurrent = { deliveryAuthorizer === authorize && !isDetached() && host.isCurrent() }
+        val handover = LocalWiFiHandover(
+            host.scope, isCurrent,
+            host.grant, host.request,
+        ) { state ->
+            if (isCurrent() && (state == "pending" || state == "active")) {
+                host.onState(state)
+                scope.launch {
+                    if (isCurrent()) runCatching { flutterApi.onHandoverState(id, state == "active") }
+                }
+            }
+        }
+        if (reference != null) {
+            val status = client.readDeviceStatus()
+            check(status.state == dev.bota.sdk.model.WireValue.Known(dev.bota.sdk.model.DeviceState.Idle) && !status.flags.syncActive)
+            check(device(reference) === current)
+        }
+        currentCoroutineContext().ensureActive()
+        check(handover.isCurrent())
+        val outcome = client.delivery(current, request, authority, handover, wake)
+        currentCoroutineContext().ensureActive()
+        check(handover.isCurrent())
+        action.result(outcome)
+    }
+
+    override suspend fun syncEncryptedRecordingV2(
+        operationId: String, device: BotaDeviceReferenceMessage, recording: BotaEncryptedUploadV2RecordingMessage,
+        deviceId: String, bindingGeneration: Long, uploadOperationId: String, transport: String,
+    ) = perform(operationId, NativeOperationCategory.RECORDING) {
+        val authorize = uploadAuthorizer ?: throw bridgeError("callback_unavailable", "Native upload authorizer required")
+        require(transport == "ble" || transport == "localWifi")
+        require(bindingGeneration > 0 && deviceId.matches(Regex("dev_[A-Za-z0-9]+")))
+        val uuid = UUID.fromString(uploadOperationId)
+        require(uuid.toString().equals(uploadOperationId, ignoreCase = true))
+        val resolved = device(device)
+        check(client.isProvisioned(resolved))
+        val current = client.catalog(resolved).singleOrNull { it.message() == recording }
+            ?: throw bridgeError("invalid_request", "Refresh recording selection")
+        val scope = BotaFlutterUploadScope(deviceId, resolved.serialNumber, bindingGeneration, current, uuid, transport == "localWifi")
+        val authority = authorize.authorize(scope)
+        val status = client.readDeviceStatus()
+        check(status.state == dev.bota.sdk.model.WireValue.Known(dev.bota.sdk.model.DeviceState.Idle) && !status.flags.syncActive)
+        check(uploadAuthorizer === authorize && device(device) === resolved)
+        client.syncV2(resolved, scope, authority)
+    }
 
     override suspend fun startRecording(
         operationId: String,
@@ -596,6 +884,157 @@ internal class BotaAndroidAdapter(
     override suspend fun stopLogs(operationId: String) =
         cancel(operationId, NativeOperationCategory.LOGS, client::stopLogs)
 
+    override suspend fun openWifiSetup(
+        operationId: String, device: BotaDeviceReferenceMessage, serialNumber: String,
+        deviceId: String, bindingGeneration: Long,
+    ) = perform<Unit>(operationId, NativeOperationCategory.WIFI) {
+        val verified = device(device)
+        if (verified.serialNumber != serialNumber) throw bridgeError("invalid_request", "device identity changed")
+        retireSetup()
+        val next = Setup(operationId)
+        next.native = client.openWifiSetup(
+            verified, deviceId, bindingGeneration,
+            { path, json -> postWifi(next, path, json) }, { next.current },
+        )
+        synchronized(stateLock) {
+            if (destroying || detached || connectedDevices[verified.id] !== verified) {
+                next.current = false
+                next.native.close()
+                throw bridgeError("device_not_found", "device connection ended")
+            }
+            setup = next
+        }
+    }
+
+    private suspend fun postWifi(session: Setup, path: String, json: String): String = withContext(dispatcher) {
+        val op = synchronized(stateLock) { session.operationId?.takeIf { setup === session } }
+            ?: throw bridgeError("operation_not_owned", "Wi-Fi setup is no longer active")
+        val id = callbackId()
+        val request = BotaWifiPostRequestMessage(id, session.id, op, path, json)
+        val response = withTimeout(20_000L) {
+            awaitCallback<BotaWifiPostResponseMessage>(id, NativeOperationCategory.WIFI) { complete ->
+                flutterApi.postWifiRequest(request, complete)
+            }
+        }
+        if (response.requestId != id || !session.current || session.operationId != op) throw callbackIdMismatch()
+        response.responseJson
+    }
+
+    private suspend fun <T> withSetup(
+        operationId: String, sessionId: String, block: suspend (NativeWifiSetup) -> T,
+    ): T = perform(operationId, NativeOperationCategory.WIFI) {
+        val active = synchronized(stateLock) {
+            setup?.takeIf { it.id == sessionId }?.also { it.operationId = operationId }
+        } ?: throw bridgeError("operation_not_owned", "Wi-Fi setup is no longer active")
+        try {
+            val result = block(active.native)
+            if (!active.current) throw bridgeError("operation_not_owned", "Wi-Fi setup ended")
+            result
+        } finally {
+            synchronized(stateLock) { active.operationId = null }
+        }
+    }
+
+    override suspend fun wifiSetupSavedCapabilities(operationId: String, sessionId: String) =
+        withSetup(operationId, sessionId) { it.capabilities() }
+    override suspend fun wifiSetupListSaved(operationId: String, sessionId: String) =
+        withSetup(operationId, sessionId) { it.listSaved() }
+    override suspend fun wifiSetupForget(operationId: String, sessionId: String, snapshotId: String, reference: Long, ssid: String) =
+        withSetup(operationId, sessionId) { BotaAndroidMapper.wifiConfigResult(it.forget(snapshotId, Math.toIntExact(reference), ssid)) }
+
+    override suspend fun wifiSetupOnBound(operationId: String, sessionId: String, confirmationJson: String) =
+        withSetup(operationId, sessionId) { it.onBound(confirmationJson) }
+    override suspend fun wifiSetupOnReconnect(operationId: String, sessionId: String) =
+        withSetup(operationId, sessionId) { it.onReconnect() }
+    override suspend fun wifiSetupHandleHeartbeat(operationId: String, sessionId: String, responseJson: String) =
+        withSetup(operationId, sessionId) { it.handleHeartbeat(responseJson) }
+    override suspend fun wifiSetupScan(operationId: String, sessionId: String) =
+        withSetup(operationId, sessionId) { BotaAndroidMapper.wifiScan(it.scan()) }
+    override suspend fun wifiSetupConnect(operationId: String, sessionId: String, credentials: BotaWifiCredentialsMessage) =
+        withSetup(operationId, sessionId) { BotaAndroidMapper.wifiConfigResult(it.connect(credentials.ssid, credentials.password)) }
+    override suspend fun wifiSetupConnectSaved(operationId: String, sessionId: String, ssid: String) =
+        withSetup(operationId, sessionId) { BotaAndroidMapper.wifiConfigResult(it.connectSaved(ssid)) }
+    override suspend fun wifiSetupDisconnect(operationId: String, sessionId: String) =
+        withSetup(operationId, sessionId) { BotaAndroidMapper.wifiConfigResult(it.disconnect()) }
+    override suspend fun wifiSetupStatus(operationId: String, sessionId: String) =
+        withSetup(operationId, sessionId) { BotaAndroidMapper.wifiStatus(it.status()) }
+
+    // Closing must interrupt a pending backend callback, even while WIFI is leased.
+    override suspend fun closeWifiSetup(operationId: String, sessionId: String) {
+        try {
+            beginIdentifier(operationId, requiresConfiguration = true)
+            try { retireSetup(sessionId) } finally { finishIdentifier(operationId) }
+        } catch (error: Throwable) {
+            throw BotaAndroidMapper.flutterError(mapLeaseError(error))
+        }
+    }
+
+    private fun retireSetup(id: String? = null) {
+        val old = synchronized(stateLock) {
+            val active = setup ?: return
+            if (id != null && active.id != id) return
+            setup = null
+            active.current = false
+            active.operationId?.let { inFlightOperations[it]?.task?.cancel() }
+            active
+        }
+        old.native.close()
+    }
+
+    override suspend fun readAuthNonce(operationId: String, device: BotaDeviceReferenceMessage): String? =
+        perform(operationId, NativeOperationCategory.DEVICE) { client.readAuthNonce(device(device)) }
+
+    override suspend fun isProvisioned(operationId: String, device: BotaDeviceReferenceMessage): Boolean =
+        perform(operationId, NativeOperationCategory.DEVICE) { client.isProvisioned(device(device)) }
+
+    override suspend fun readWifiProvisioningVersion(operationId: String, device: BotaDeviceReferenceMessage): Long =
+        perform(operationId, NativeOperationCategory.WIFI) { client.readWifiProvisioningVersion(device(device)).toLong() }
+
+    override suspend fun applyCountryConfiguration(
+        operationId: String,
+        device: BotaDeviceReferenceMessage,
+        delivery: BotaCountryConfigurationDeliveryMessage,
+    ): BotaCountryConfigurationResultMessage = perform(operationId, NativeOperationCategory.WIFI) {
+        if (delivery.protocolVersion.toInt().toLong() != delivery.protocolVersion) {
+            throw bridgeError("invalid_request", "Invalid country protocol version")
+        }
+        val result = client.applyCountryConfiguration(
+            device(device),
+            CountryConfigurationDelivery(
+                protocolVersion = delivery.protocolVersion.toInt(),
+                bindingGeneration = delivery.bindingGeneration,
+                countryAlpha2 = delivery.countryAlpha2,
+                countryRevision = delivery.countryRevision,
+                expectedFirmwareVersion = delivery.expectedFirmwareVersion,
+                document = CountryConfigurationDocument(
+                    format = delivery.document.format,
+                    encoding = delivery.document.encoding,
+                    data = delivery.document.data,
+                ),
+            ),
+        )
+        BotaCountryConfigurationResultMessage(
+            result.result.toLong(), result.bindingGeneration, result.countryAlpha2, result.countryRevision,
+        )
+    }
+
+    override suspend fun configureSecureWifi(
+        operationId: String,
+        device: BotaDeviceReferenceMessage,
+        credentials: BotaWifiCredentialsMessage,
+        grant: BotaWifiConfigGrantMessage,
+        useSaved: Boolean,
+    ): BotaWifiConfigResultMessage = perform(operationId, NativeOperationCategory.WIFI) {
+        val authority = WiFiConfigGrant(
+            format = grant.format, grantBlob = grant.grantBlob, keyBase64 = grant.keyBase64,
+            requestId = grant.requestId, authNonce = grant.authNonce, action = grant.action,
+            serialNumber = grant.serialNumber, bindingGeneration = grant.bindingGeneration, expiresAt = grant.expiresAt,
+        )
+        BotaAndroidMapper.wifiConfigResult(
+            client.configureSecureWifi(device(device), credentials.ssid, credentials.password, authority, useSaved),
+        )
+    }
+
     override suspend fun configureWifi(
         operationId: String,
         device: BotaDeviceReferenceMessage,
@@ -644,7 +1083,7 @@ internal class BotaAndroidAdapter(
                 if (category != null) leaseCoordinator.beginOperation(engineId, category, subscriptionId)
                 try {
                     ensureActive()
-                    prepareSubscription(owner, request)
+                    prepareSubscription(subscriptionId, owner, request)
                 } catch (error: Throwable) {
                     if (category != null) {
                         leaseCoordinator.finishOperation(engineId, category, subscriptionId)
@@ -779,6 +1218,7 @@ internal class BotaAndroidAdapter(
     }
 
     private suspend fun prepareSubscription(
+        subscriptionId: String,
         owner: SubscriptionOwner,
         request: BotaSubscriptionRequestMessage,
     ): PreparedSubscription {
@@ -791,6 +1231,7 @@ internal class BotaAndroidAdapter(
                 BotaDiscoveredDeviceEventMessage(BotaAndroidMapper.discoveredDevice(value))
             }
             is BotaConnectionSubscriptionMessage -> client.connectionFlow().map { value ->
+                if (value == null) retireSetup()
                 synchronized(stateLock) {
                     if (value == null) connectedDevices.clear() else connectedDevices[value.id] = value
                 }
@@ -830,7 +1271,17 @@ internal class BotaAndroidAdapter(
             }
             is BotaFirmwareUpdateSubscriptionMessage -> {
                 requireCallback { it.hasFirmwareCallback }
-                client.firmwareFlow(device(request.device), firmwareImage(request.image)).map {
+                val resolved = device(request.device)
+                val image = firmwareImage(request.image)
+                val digest = request.sha256
+                val flow = if (digest == null) {
+                    client.firmwareFlow(resolved, image)
+                } else {
+                    client.authorizedFirmware(resolved, image, digest) {
+                        grant(subscriptionId, NativeOperationCategory.OTA, resolved, "updateFirmware", null, null, digest)
+                    }
+                }
+                flow.map {
                     BotaFirmwareProgressEventMessage(BotaAndroidMapper.firmwareProgress(it))
                 }
             }
@@ -914,6 +1365,7 @@ internal class BotaAndroidAdapter(
     }
 
     private suspend fun cleanUpEngine() {
+        retireSetup()
         val rejectedCategories = rejectPendingCallbacks()
         val operations = synchronized(stateLock) { inFlightOperations.toMap() }
         val starting = synchronized(stateLock) { startingSubscriptions.toMap() }

@@ -21,6 +21,15 @@ generated artifact. Job selection and build time are in
   CI and license workflows. CI concurrency must preserve every main run and
   cancel only superseded pull-request runs.
 - Run Android unit tests separately from parallel lint and APK assembly.
+- For the React Native upload recovery tests, set `JAVA_HOME` to JDK 17 and
+  `ANDROID_HOME` to an SDK with platform 36. After the Android build has
+  populated the Gradle cache, run `node tools/react-native/test-upload-backend-android.mjs`.
+  The Kotlin compiler needs the platform classes for the Wi-Fi transport.
+  The host tests run without Android stubs on the JVM classpath.
+- Generate and verify Flutter candidate inventories with the Node version in
+  `.nvmrc`. Different compression libraries can produce different archive
+  checksums for identical files. Compare both the file inventory and the
+  compressed archive. Keep published release manifests unchanged.
 - The xtask manifest uses `toml` 1.x; validate future major changes with the
   full Rust and tooling workflow. Keep root TypeScript on 6.x while
   `tools/baseline/react-native-api-contract.mjs` depends on its stable compiler
@@ -88,6 +97,12 @@ generated artifact. Job selection and build time are in
   Apple checksums after main is merged.
 - A synchronized version bump regenerates the canonical JavaScript, the Apple
   metadata, and the complete Flutter inventory.
+- `THIRD_PARTY_NOTICES.md` and its license texts in the React Native package
+  must match the locked crates, JavaScript dependencies, Binaryen and Terser.
+  A lock update that changes one of them renames the texts, compares them with
+  the new upstream files and updates the index in the same change. The runtime
+  fixture keeps an exact copy.
+  `tools/react-native/third-party-notices.test.mjs` fails when they differ.
 
 ## Tooling locks
 

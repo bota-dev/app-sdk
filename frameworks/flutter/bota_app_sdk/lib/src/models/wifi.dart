@@ -1,5 +1,112 @@
 import 'package:flutter/foundation.dart';
 
+import 'device_operations.dart';
+
+/// Application-owned authenticated POST. Return the decoded JSON response,
+/// including structured server errors. Throw only for transport failures.
+typedef BotaWifiPost =
+    Future<Map<String, dynamic>> Function(
+      String path,
+      Map<String, dynamic> body,
+    );
+
+/// One verified binding on one BLE connection. Hand the SDK complete responses
+/// without inspecting their contents. Close on sign-out or binding changes.
+abstract interface class BotaWifiSetupSession {
+  Future<void> onBound(Map<String, dynamic> confirmation);
+  Future<void> onReconnect();
+  Future<void> handleHeartbeat(Map<String, dynamic> response);
+  Future<BotaWifiScanResult> scan();
+  Future<BotaWifiConfigResult> connect({
+    required String ssid,
+    required String password,
+  });
+  Future<BotaWifiConfigResult> connectSaved({required String ssid});
+  Future<BotaWifiConfigResult> disconnect();
+  Future<BotaWifiStatus> status();
+  Future<BotaSavedWifiCapabilities> savedCapabilities();
+  Future<BotaSavedWifiList> listSaved();
+  Future<BotaWifiConfigResult> forget({
+    required String snapshotId,
+    required int reference,
+    required String ssid,
+  });
+  Future<void> close();
+}
+
+/// Signed project country document. Forward all fields unchanged.
+final class BotaCountryConfigurationDocument {
+  const BotaCountryConfigurationDocument({
+    required this.format,
+    required this.encoding,
+    required this.data,
+  });
+
+  final String format;
+  final String encoding;
+  final String data;
+}
+
+/// A country_config from binding confirmation or a fresh authorized heartbeat.
+final class BotaCountryConfigurationDelivery {
+  const BotaCountryConfigurationDelivery({
+    required this.protocolVersion,
+    required this.bindingGeneration,
+    required this.countryAlpha2,
+    required this.countryRevision,
+    required this.expectedFirmwareVersion,
+    required this.document,
+  });
+
+  final int protocolVersion;
+  final int bindingGeneration;
+  final String countryAlpha2;
+  final String countryRevision;
+  final String expectedFirmwareVersion;
+  final BotaCountryConfigurationDocument document;
+}
+
+/// Observation of a completed country write on the current connection.
+final class BotaCountryConfigurationResult {
+  const BotaCountryConfigurationResult({
+    required this.result,
+    required this.bindingGeneration,
+    required this.countryAlpha2,
+    required this.countryRevision,
+  });
+
+  final int result;
+  final int bindingGeneration;
+  final String countryAlpha2;
+  final String countryRevision;
+}
+
+/// One-use Wi-Fi authorization. Never log, cache, or reuse it.
+/// Keep the decimal request ID and UTC expiry text exactly as issued.
+final class BotaWifiConfigGrant {
+  BotaWifiConfigGrant({
+    required this.format,
+    required this.grantBlob,
+    required this.keyBase64,
+    required this.requestId,
+    required this.authNonce,
+    required this.action,
+    required this.serialNumber,
+    required this.bindingGeneration,
+    required this.expiresAt,
+  });
+
+  final String format;
+  final String grantBlob;
+  final String keyBase64;
+  final String requestId;
+  final String authNonce;
+  final String action;
+  final String serialNumber;
+  final int bindingGeneration;
+  final String expiresAt;
+}
+
 final class BotaWifiCredentials {
   const BotaWifiCredentials({required this.ssid, required this.password});
 

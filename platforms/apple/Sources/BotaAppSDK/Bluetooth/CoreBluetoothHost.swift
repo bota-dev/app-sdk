@@ -1,11 +1,18 @@
 import BotaDeviceSDKC
 import Foundation
 
+// HostEffectExecutor carries this code in BLE_FAILED. The firmware workflow
+// must stop after a rejected proof instead of retrying another reconnect.
+private struct FirmwareLinkSecurityFailure: CustomNSError {
+    var errorCode: Int { -5306 }
+}
+
 actor CoreBluetoothHost: BluetoothHost {
     private let driver: any CentralDriver
     private let radioArbiter: RadioArbiter
     private let operationGate = PeripheralOperationGate()
     private let serviceDiscoveryTimeoutNanoseconds: UInt64
+    private var serialLink: (peripheralID: String, transport: String, pendingSecurity: Bool)?
 
     init(
         driver: any CentralDriver,
@@ -74,9 +81,24 @@ actor CoreBluetoothHost: BluetoothHost {
         return pair.stream
     }
 
-    func disconnect(peripheralID: String) async throws {
-        try await driver.disconnect(peripheralID: peripheralID)
+    func disconnect(peripheralID: String, ifCurrent transport: String? = nil) async throws {
+        do {
+            try await driver.disconnect(peripheralID: peripheralID, ifCurrent: transport)
+        } catch {
+            // A prior disconnect callback may already have cleared the token.
+            // A replacement link still owns the radio, even with the same ID.
+            if transport != nil, await driver.connectionIdentity(peripheralID: peripheralID) == nil {
+                await radioArbiter.release(peripheralID: peripheralID)
+            }
+            throw error
+        }
         await radioArbiter.release(peripheralID: peripheralID)
+    }
+
+    func serialConnectionIdentity(peripheralID: String) async -> String? {
+        guard let current = await driver.connectionIdentity(peripheralID: peripheralID),
+              serialLink?.peripheralID == peripheralID, serialLink?.transport == current else { return nil }
+        return current
     }
 
     func read(
@@ -96,13 +118,15 @@ actor CoreBluetoothHost: BluetoothHost {
     func subscribe(
         peripheralID: String,
         serviceUUID: String,
-        characteristicUUID: String
+        characteristicUUID: String,
+        afterWrite: Data? = nil
     ) async throws -> AsyncThrowingStream<Data, Error> {
         try await serialized(peripheralID) {
             try await driver.subscribe(
                 peripheralID: peripheralID,
                 serviceUUID: serviceUUID,
-                characteristicUUID: characteristicUUID
+                characteristicUUID: characteristicUUID,
+                afterWrite: afterWrite
             )
         }
     }
@@ -173,11 +197,12 @@ actor CoreBluetoothHost: BluetoothHost {
             : .backgroundReconnect
         if let preempted = await radioArbiter.acquire(peripheralID: peripheralID, priority: priority),
            preempted != peripheralID {
-            try? await driver.disconnect(peripheralID: preempted)
+            try? await driver.disconnect(peripheralID: preempted, ifCurrent: nil)
         } else if await radioArbiter.owner?.peripheralID != peripheralID {
             throw CentralDriverError.bluetoothUnavailable
         }
         try await serialized(peripheralID) { try await driver.connect(peripheralID: peripheralID) }
+        serialLink = nil
         continuation.yield(.init(
             kind: UInt32(BOTA_DEVICE_SDK_V1_HOST_EVENT_BLE_CONNECTED),
             fields: [.text(id: UInt32(BOTA_DEVICE_SDK_V1_FIELD_PERIPHERAL_ID), value: peripheralID)]
@@ -203,7 +228,7 @@ actor CoreBluetoothHost: BluetoothHost {
                 }
             }
         } catch is TimeoutError {
-            try? await driver.disconnect(peripheralID: peripheralID)
+            try? await driver.disconnect(peripheralID: peripheralID, ifCurrent: nil)
             await radioArbiter.release(peripheralID: peripheralID)
             throw CentralDriverError.serviceDiscoveryTimedOut(peripheralID)
         }
@@ -219,7 +244,16 @@ actor CoreBluetoothHost: BluetoothHost {
     ) async throws {
         let values = try await characteristicFields(effect)
         let data = try await serialized(values.peripheralID) {
-            try await driver.read(
+            if values.serviceUUID == BotaBluetoothUUIDs.deviceInformationService {
+                let updating = effect.operation == UInt32(BOTA_DEVICE_SDK_V1_OPERATION_UPDATE_FIRMWARE)
+                if values.characteristicUUID == ProtocolIdentifiers.CHAR_SERIAL_NUMBER {
+                    return try await self.readSerialNumber(values.peripheralID, updating: updating)
+                }
+                if updating, values.characteristicUUID == BotaBluetoothUUIDs.firmwareRevision {
+                    return try await self.readVersionAfterOTA(values.peripheralID)
+                }
+            }
+            return try await driver.read(
                 peripheralID: values.peripheralID,
                 serviceUUID: values.serviceUUID,
                 characteristicUUID: values.characteristicUUID
@@ -229,6 +263,57 @@ actor CoreBluetoothHost: BluetoothHost {
             kind: UInt32(BOTA_DEVICE_SDK_V1_HOST_EVENT_BLE_READ_COMPLETED),
             fields: [.bytes(id: UInt32(BOTA_DEVICE_SDK_V1_FIELD_VALUE), value: data)]
         ))
+    }
+
+    private func readSerialNumber(_ id: String, updating: Bool) async throws -> Data {
+        guard let transport = await driver.connectionIdentity(peripheralID: id) else {
+            throw CentralDriverError.disconnected(id)
+        }
+        let serial = try await driver.read(
+            peripheralID: id,
+            serviceUUID: BotaBluetoothUUIDs.deviceInformationService,
+            characteristicUUID: ProtocolIdentifiers.CHAR_SERIAL_NUMBER
+        )
+        guard await driver.connectionIdentity(peripheralID: id) == transport else {
+            throw CentralDriverError.disconnected(id)
+        }
+        // A new connect clears serialLink. An OTA serial read on the original
+        // connection is just the final identity check after version polling.
+        if updating, let serialLink {
+            guard serialLink.peripheralID == id, serialLink.transport == transport else {
+                throw CentralDriverError.disconnected(id)
+            }
+        } else {
+            serialLink = (id, transport, updating)
+        }
+        return serial
+    }
+
+    // Firmware recovery embeds a reconnect in Rust and proceeds directly to
+    // version readback, without calling DeviceManager.runConnection.
+    private func readVersionAfterOTA(_ id: String) async throws -> Data {
+        let link = try await BLELinkAdmission(operation: .updateFirmware) {
+            await self.serialConnectionIdentity(peripheralID: id)
+        }
+        if serialLink?.pendingSecurity == true {
+            do {
+                try await link.verify { [driver] service, characteristic in
+                    try await driver.read(peripheralID: id, serviceUUID: service, characteristicUUID: characteristic)
+                }
+            } catch {
+                try await disconnect(peripheralID: id, ifCurrent: link.transport)
+                guard let failure = error as? BotaSDKError, failure.code != .notConnected else { throw error }
+                throw FirmwareLinkSecurityFailure()
+            }
+            serialLink?.pendingSecurity = false
+        }
+        let version = try await driver.read(
+            peripheralID: id,
+            serviceUUID: BotaBluetoothUUIDs.deviceInformationService,
+            characteristicUUID: BotaBluetoothUUIDs.firmwareRevision
+        )
+        try await link.requireCurrent()
+        return version
     }
 
     private func write(
@@ -259,7 +344,8 @@ actor CoreBluetoothHost: BluetoothHost {
             try await driver.subscribe(
                 peripheralID: values.peripheralID,
                 serviceUUID: values.serviceUUID,
-                characteristicUUID: values.characteristicUUID
+                characteristicUUID: values.characteristicUUID,
+                afterWrite: nil
             )
         }
         continuation.yield(.init(
@@ -478,7 +564,8 @@ private func withTimeout<T: Sendable>(
             catch { race.resolve(.failure(error)) }
         }
         Task {
-            try await Task.sleep(nanoseconds: nanoseconds)
+            do { try await Task.sleep(nanoseconds: nanoseconds) }
+            catch { return }
             race.resolve(.failure(TimeoutError()))
         }
     }

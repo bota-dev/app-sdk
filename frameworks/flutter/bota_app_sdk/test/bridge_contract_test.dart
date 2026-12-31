@@ -98,6 +98,35 @@ void main() {
       'cancelRecordingOperation',
       'cancelOtaOperation',
       'stopLogs',
+      'openWifiSetup',
+      'wifiSetupOnBound',
+      'wifiSetupOnReconnect',
+      'wifiSetupHandleHeartbeat',
+      'wifiSetupScan',
+      'wifiSetupConnect',
+      'wifiSetupConnectSaved',
+      'wifiSetupDisconnect',
+      'wifiSetupStatus',
+      'closeWifiSetup',
+      'applyCountryConfiguration',
+      'readWifiProvisioningVersion',
+      'readAuthNonce',
+      'readPairingState',
+      'readRecordingActivity',
+      'requestRecordingControl',
+      'deprovisionAuthorized',
+      'readDiagnosticEvents',
+      'acknowledgeDiagnosticEvents',
+      'wifiSetupSavedCapabilities',
+      'wifiSetupListSaved',
+      'wifiSetupForget',
+      'listEncryptedUploadV2Recordings',
+      'syncEncryptedRecordingV2',
+      'startLocalWifiHandover',
+      'resumeLocalWifiDelivery',
+      'confirmLocalWifiDelivery',
+      'isProvisioned',
+      'configureSecureWifi',
       'configureWifi',
       'disconnectWifi',
       'readWifiStatus',
@@ -153,11 +182,16 @@ void main() {
 
     expect(_declaredMethods(body), <String>{
       'onEvent',
+      'onHandoverState',
+      'requestCommandGrant',
+      'postWifiRequest',
       'requestMaterial',
       'requestFirmware',
       'persistFactoryResetResult',
     });
     expect(_asyncMethods(body, '@asyncCallback'), <String>{
+      'requestCommandGrant',
+      'postWifiRequest',
       'requestMaterial',
       'requestFirmware',
       'persistFactoryResetResult',
@@ -290,6 +324,36 @@ sealed class BotaEventPayloadMessage {}''')
       expect(pattern.hasMatch('0123456789ABCDEF0123456789ABCDEF'), isFalse);
       expect(pattern.hasMatch('0123456789abcdef0123456789abcde'), isFalse);
       expect(pattern.hasMatch('g123456789abcdef0123456789abcdef'), isFalse);
+    },
+  );
+
+  test(
+    'callback starts keep the idle gate and legacy grant starts keep their route',
+    () {
+      for (final path in [
+        'ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleAdapter.swift',
+        'android/src/main/kotlin/dev/bota/sdk/flutter/BotaAndroidAdapter.kt',
+      ]) {
+        // Both native SDKs also have a nonce callback overload without the idle
+        // gate. Adapter fakes alone cannot distinguish those two entry points.
+        final adapter = File(
+          path,
+        ).readAsStringSync().replaceAll(RegExp(r'\s+'), '');
+        expect(
+          RegExp(
+            r'client\.controls\.requestStartRecordingWhenIdle\(device,(?:grant:)?grant\)',
+          ).hasMatch(adapter),
+          isTrue,
+          reason: path,
+        );
+        expect(
+          RegExp(
+            r'client\.controls\.requestStartRecording\(device,(?:grantBlob:)?grantBlob\)',
+          ).hasMatch(adapter),
+          isTrue,
+          reason: path,
+        );
+      }
     },
   );
 

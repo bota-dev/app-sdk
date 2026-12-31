@@ -49,75 +49,76 @@ public struct BotaConfiguration: @unchecked Sendable {
                 }
                 return device.id
             }
+            let services = EncryptedUploadV2TransferHostServices(
+                materialRegistry: encryptedUploadV2Material,
+                sendSignedDocument: { kind, writeID, document, maximumDocumentBytes in
+                    try await encryptedUploadV2SignedBlobWriter.send(
+                        peripheralID: currentPeripheralID(),
+                        kind: kind,
+                        writeID: writeID,
+                        document: document,
+                        maximumDocumentBytes: maximumDocumentBytes
+                    )
+                },
+                uploadCiphertext: { request, fileURL in
+                    let configuration = URLSessionConfiguration.ephemeral
+                    configuration.httpShouldSetCookies = false
+                    configuration.urlCredentialStorage = nil
+                    let session = URLSession(configuration: configuration, delegate: CiphertextUploadDelegate(), delegateQueue: nil)
+                    defer { session.finishTasksAndInvalidate() }
+                    let (_, response) = try await session.upload(for: request, fromFile: fileURL)
+                    guard let response = response as? HTTPURLResponse,
+                          (200 ..< 300).contains(response.statusCode)
+                    else { throw NativeHostError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0) }
+                },
+                confirmTransfer: { transportSessionID, frame in
+                    try await encryptedUploadV2TransferControl.confirmActiveTransferFrame(
+                        transportSessionID: transportSessionID,
+                        frame: frame
+                    )
+                },
+                nextWriteID: { encryptedUploadV2WriteIDs.next() },
+                refreshUploadContext: { provider, validateOwner in
+                    guard let device = await connection.current else { throw facadeCancelled(operation: .transferRecording) }
+                    let generation = try await connection.generation(for: device)
+                    let context = EncryptedUploadV2ContextHost(
+                        begin: { attemptID in
+                            try await validateOwner()
+                            try await connection.require(device, generation: generation)
+                            try Task.checkCancellation()
+                            try await bluetooth.write(peripheralID: device.id,
+                                serviceUUID: BotaBluetoothUUIDs.storageService, characteristicUUID: BotaBluetoothUUIDs.uploadContextV2,
+                                data: mapper.createEncryptedUploadV2ContextBegin(attemptID: attemptID))
+                            try await connection.require(device, generation: generation)
+                        },
+                        read: {
+                            try await validateOwner()
+                            try await connection.require(device, generation: generation)
+                            try Task.checkCancellation()
+                            let data = try await bluetooth.read(peripheralID: device.id,
+                                serviceUUID: BotaBluetoothUUIDs.storageService, characteristicUUID: BotaBluetoothUUIDs.uploadContextV2)
+                            try await connection.require(device, generation: generation)
+                            return try mapper.decodeEncryptedUploadV2ContextSnapshot(data)
+                        },
+                        sendDocument: { kind, bytes in
+                            try await validateOwner()
+                            try await connection.require(device, generation: generation)
+                            try Task.checkCancellation()
+                            try await encryptedUploadV2SignedBlobWriter.send(peripheralID: device.id,
+                                kind: kind, writeID: encryptedUploadV2WriteIDs.next(), document: bytes, maximumDocumentBytes: 408)
+                            try await connection.require(device, generation: generation)
+                        },
+                        validateDocument: { try mapper.validateEncryptedUploadV2ContextDocument(kind: $0, data: $1) }
+                    )
+                    try await context.refresh(provider: provider)
+                }
+            )
             let encryptedUploadV2Transfer = EncryptedUploadV2TransferHost(
                 rootDirectory: root.appendingPathComponent("EncryptedUploadV2", isDirectory: true),
                 mapper: mapper,
                 transferControl: encryptedUploadV2TransferControl,
                 resolvePeripheralID: currentPeripheralID,
-                services: .init(
-                    materialRegistry: encryptedUploadV2Material,
-                    sendSignedDocument: { kind, writeID, document, maximumDocumentBytes in
-                        try await encryptedUploadV2SignedBlobWriter.send(
-                            peripheralID: currentPeripheralID(),
-                            kind: kind,
-                            writeID: writeID,
-                            document: document,
-                            maximumDocumentBytes: maximumDocumentBytes
-                        )
-                    },
-                    uploadCiphertext: { request, fileURL in
-                        let configuration = URLSessionConfiguration.ephemeral
-                        configuration.httpShouldSetCookies = false
-                        configuration.urlCredentialStorage = nil
-                        let session = URLSession(configuration: configuration, delegate: CiphertextUploadDelegate(), delegateQueue: nil)
-                        defer { session.finishTasksAndInvalidate() }
-                        let (_, response) = try await session.upload(for: request, fromFile: fileURL)
-                        guard let response = response as? HTTPURLResponse,
-                              (200 ..< 300).contains(response.statusCode)
-                        else { throw NativeHostError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0) }
-                    },
-                    confirmTransfer: { transportSessionID, frame in
-                        try await encryptedUploadV2TransferControl.confirmActiveTransferFrame(
-                            transportSessionID: transportSessionID,
-                            frame: frame
-                        )
-                    },
-                    nextWriteID: { encryptedUploadV2WriteIDs.next() },
-                    refreshUploadContext: { provider, validateOwner in
-                        guard let device = await connection.current else { throw facadeCancelled(operation: .transferRecording) }
-                        let generation = try await connection.generation(for: device)
-                        let context = EncryptedUploadV2ContextHost(
-                            begin: { attemptID in
-                                try await validateOwner()
-                                try await connection.require(device, generation: generation)
-                                try Task.checkCancellation()
-                                try await bluetooth.write(peripheralID: device.id,
-                                    serviceUUID: BotaBluetoothUUIDs.storageService, characteristicUUID: BotaBluetoothUUIDs.uploadContextV2,
-                                    data: mapper.createEncryptedUploadV2ContextBegin(attemptID: attemptID))
-                                try await connection.require(device, generation: generation)
-                            },
-                            read: {
-                                try await validateOwner()
-                                try await connection.require(device, generation: generation)
-                                try Task.checkCancellation()
-                                let data = try await bluetooth.read(peripheralID: device.id,
-                                    serviceUUID: BotaBluetoothUUIDs.storageService, characteristicUUID: BotaBluetoothUUIDs.uploadContextV2)
-                                try await connection.require(device, generation: generation)
-                                return try mapper.decodeEncryptedUploadV2ContextSnapshot(data)
-                            },
-                            sendDocument: { kind, bytes in
-                                try await validateOwner()
-                                try await connection.require(device, generation: generation)
-                                try Task.checkCancellation()
-                                try await encryptedUploadV2SignedBlobWriter.send(peripheralID: device.id,
-                                    kind: kind, writeID: encryptedUploadV2WriteIDs.next(), document: bytes, maximumDocumentBytes: 408)
-                                try await connection.require(device, generation: generation)
-                            },
-                            validateDocument: { try mapper.validateEncryptedUploadV2ContextDocument(kind: $0, data: $1) }
-                        )
-                        try await context.refresh(provider: provider)
-                    }
-                )
+                services: services
             )
             let recordingSink = FileRecordingSinkHost(
                 rootDirectory: root.appendingPathComponent("Recordings", isDirectory: true)
@@ -145,7 +146,8 @@ public struct BotaConfiguration: @unchecked Sendable {
                 disconnect: { peripheralID in
                     try await bluetooth.disconnect(peripheralID: peripheralID)
                 },
-                connectionIdentity: { await driver.connectionIdentity(peripheralID: $0) },
+                connectionIdentity: { await bluetooth.serialConnectionIdentity(peripheralID: $0) },
+                disconnectIfCurrent: { try await bluetooth.disconnect(peripheralID: $0, ifCurrent: $1) },
                 readStatus: { peripheralID in
                     let data = try await bluetooth.read(
                         peripheralID: peripheralID,
@@ -196,11 +198,12 @@ public struct BotaConfiguration: @unchecked Sendable {
                         data: data
                     )
                 },
-                directSubscribe: { peripheralID, serviceUUID, characteristicUUID in
+                directSubscribe: { peripheralID, serviceUUID, characteristicUUID, afterWrite in
                     try await bluetooth.subscribe(
                         peripheralID: peripheralID,
                         serviceUUID: serviceUUID,
-                        characteristicUUID: characteristicUUID
+                        characteristicUUID: characteristicUUID,
+                        afterWrite: afterWrite
                     )
                 },
                 directUnsubscribe: { peripheralID, serviceUUID, characteristicUUID in
@@ -233,6 +236,7 @@ public struct BotaConfiguration: @unchecked Sendable {
                 encryptedUploadV2MaximumWriteLength: { peripheralID in
                     try await bluetooth.maximumWriteValueLength(peripheralID: peripheralID)
                 },
+                localServices: .init(root: root.appendingPathComponent("EncryptedUploadV2", isDirectory: true), services: services),
                 registerEncryptedUploadV2Material: { id, material in
                     guard let device = await connection.current else { throw facadeCancelled(operation: .transferRecording) }
                     let generation = try await connection.generation(for: device)
@@ -282,6 +286,9 @@ public struct BotaConfiguration: @unchecked Sendable {
                 },
                 unregisterStreamingSink: { sinkID in
                     await recordingSink.unregisterStreaming(sinkID: sinkID)
+                },
+                registerFirmwareAuthorization: { id, admission in
+                    await network.registerFirmwareAuthorization(id, admission: admission)
                 },
                 registerFirmwareDownload: { id, request, fileURL in
                     try FileManager.default.createDirectory(
