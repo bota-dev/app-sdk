@@ -21,9 +21,10 @@ test('the build glob bounds advisory pattern amplification', () => {
   assert.equal(ordinary.match('../a/b/../c/d'), true);
   assert.equal(ordinary.match('x/a/b/y/c/d'), true);
   assert.equal(ordinary.match('x/a/b/y/c/e'), false);
-  assert.equal(matcher('minimatch/package.json').version, '11.0.15');
+  assert.equal(builder('glob/package.json').version, '15.0.20');
+  assert.equal(matcher('minimatch/package.json').version, '11.0.31');
   const fixed = createRequire(matcher.resolve('minimatch/package.json'));
-  assert.equal(fixed('@isaacs/nonrecursive-glob-match/package.json').version, '1.1.4');
+  assert.equal(fixed('@isaacs/nonrecursive-glob-match/package.json').version, '1.1.14');
 });
 
 test('the actual build glob preserves file, brace, dot and ignore selection', async () => {
