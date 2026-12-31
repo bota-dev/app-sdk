@@ -88,6 +88,7 @@ export { startBlePreconnection } from './jsHost/preconnection';
 export type { BlePreconnection } from './jsHost/preconnection';
 
 export interface BotaReactNativeJsRuntimeOptions {
+  recordingAccess?: JsDeviceAdapterOptions['recordingAccess'];
   /** Supply only after confirming the original account, workspace and binding. */
   preconnection?: JsDeviceAdapterOptions['preconnection'];
   bleDiagnostics?: JsDeviceAdapterOptions['bleDiagnostics'];
@@ -155,6 +156,7 @@ export function createBotaReactNativeJsRuntime(
     let managedBackend: JsEncryptedUploadV2Backend | undefined;
     const device = createJsDeviceAdapter(core, ports, { upload: options.upload,
       preconnection: options.preconnection,
+      recordingAccess: options.recordingAccess,
       bleDiagnostics: options.bleDiagnostics,
       earlyReconnectProbe: options.earlyReconnectProbe,
       isGattConnected: options.backgroundBle?.isGattConnected?.bind(options.backgroundBle),
@@ -181,6 +183,8 @@ export function createBotaReactNativeJsRuntime(
         readNonce: operationId => device.readNonce(operationId),
         context: (operationId, signal) => device.context(operationId, signal),
         checkOperation: operationId => device.checkOperation(operationId),
+        recordingBinding: device.recordingBinding,
+        deliverRebind: device.deliverRebind,
         registerMaterial: (operationId, material) => device.registerMaterial(operationId, material),
         unregisterMaterial: registrationId => device.releaseEncryptedUploadV2Material!(registrationId),
         signal: scopedBackendOptions.signal, checkScope: scopedBackendOptions.checkScope });

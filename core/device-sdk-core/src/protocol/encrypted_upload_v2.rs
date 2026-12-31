@@ -1952,6 +1952,9 @@ fn signed_document_limit(kind: u8, operation: Operation) -> Result<usize, Device
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_AUTHORIZATION => Ok(864),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_MARKED_RECEIPT => Ok(632),
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_LOCAL_WIFI_CONTROL => Ok(509),
+        protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_RECORDING_ACCESS => {
+            Ok(protocol::RECORDING_ACCESS_ENVELOPE_BYTES)
+        }
         protocol::ENCRYPTED_UPLOAD_V2_BLOB_KIND_CLOUD_COMMAND => {
             Ok(protocol::CLOUD_COMMAND_ENVELOPE_MAX_LENGTH)
         }

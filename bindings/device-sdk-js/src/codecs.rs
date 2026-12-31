@@ -314,6 +314,46 @@ impl CodecState {
         if name == "resetHttps" {
             return crate::reset_https::execute(&mut self.reset_stream, value);
         }
+        if name == "recordingAccessChallenge" {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Challenge {
+                bytes: Vec<u8>,
+            }
+            let challenge: Challenge = input(value)?;
+            if challenge.bytes.len() != 17
+                || challenge.bytes[0] != 1
+                || challenge.bytes[1..].iter().all(|byte| *byte == 0)
+            {
+                return Err(invalid("invalid recording access challenge"));
+            }
+            return public_output(object!({"nonce":STANDARD.encode(&challenge.bytes[1..])}));
+        }
+        if name == "prepareRecordingAccess" {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Access {
+                envelope: String,
+            }
+            let access: Access = input(value)?;
+            let size = wire::RECORDING_ACCESS_ENVELOPE_BYTES;
+            if access.envelope.len() != size.div_ceil(3) * 4 {
+                return Err(invalid("invalid recording access length"));
+            }
+            let bytes = STANDARD
+                .decode(&access.envelope)
+                .map_err(|_| invalid("invalid recording access encoding"))?;
+            if bytes.len() != size
+                || !bytes.starts_with(b"BOTARAC1")
+                || bytes[15] != 1
+                || STANDARD.encode(&bytes) != access.envelope
+            {
+                return Err(invalid("invalid recording access envelope"));
+            }
+            return public_output(
+                object!({"bytes":bytes,"blobKind":wire::ENCRYPTED_UPLOAD_V2_BLOB_KIND_RECORDING_ACCESS}),
+            );
+        }
         if name == "prepareCloudCommandEnvelope" {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1408,6 +1448,7 @@ fn metadata() -> Value {
         CHAR_RESET_HTTPS,
         SERVICE_BOTA_UPLOAD_EXTENSIONS,
         CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT,
+        CHAR_RECORDING_ACCESS_CHALLENGE,
         CHAR_TRANSFER_SIGNED_BLOB_V2,
         CHAR_TRANSFER_CONTROL_V2,
         CHAR_RECORDING_TRANSFER_V2,

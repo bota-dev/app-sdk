@@ -33,6 +33,10 @@ import type { OpaqueHostHandle } from './contracts';
 declare const performance: { now(): number };
 
 export interface JsDeviceAdapterOptions {
+  recordingAccess?(serialNumber: string, nonce: string, signal: AbortSignal): Promise<{
+    envelope: string; bindingGeneration: number; deviceId: string; isCurrent(): boolean;
+    acknowledge(signature: string): Promise<string>;
+  }>;
   preconnection?: PreconnectionClaim;
   bleDiagnostics?: BleDiagnostics;
   earlyReconnectProbe?: boolean;
@@ -62,6 +66,8 @@ export type JsDeviceAdapter = BotaDeviceAdapter & {
   registerMaterial(operationId: string, material: JsEncryptedUploadV2Material): string;
   context(operationId: string, signal?: AbortSignal): JsHostContext;
   profileContext(operationId: string, signal?: AbortSignal): JsHostContext;
+  deliverRebind(operationId: string, accessId: string, document: string): Promise<void>;
+  recordingBinding(serial: string, deviceId: string): { generation: number; accessId: string } | undefined;
   checkOperation(operationId: string): void;
   markCleanupFailed(error: unknown): void;
 };
@@ -381,6 +387,62 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
   const address = (device: NativeConnectedDevice, service: string, characteristic: string): GattAddress => ({
     peripheralId: device.id, serviceUuid: text(metadata[service]), characteristicUuid: text(metadata[characteristic]),
   });
+  let access: { generation: string; serial: string; id: string; binding: number; accessId: string; expiry: number; isCurrent(): boolean } | undefined;
+  const protectedSerials = new Set<string>();
+  const authorizeRecording = async (device: NativeConnectedDevice, context: JsHostContext, lease?: OperationLease) => {
+    if (!options.recordingAccess) return;
+    const link = connection;
+    const check = () => {
+      executor.check(context);
+      if (lease) checkLease(lease, context.operation);
+      if (!link || link.generation !== connection?.generation || device.id !== link.device.id ||
+          device.serialNumber !== link.device.serialNumber) throw new BotaJsHostError('identity_mismatch', context.operation);
+    };
+    check();
+    if (access?.generation === link!.generation && access.isCurrent() && access.expiry > performance.now()) {
+      return access.binding;
+    }
+    const endpoint = address(device, 'SERVICE_BOTA_UPLOAD_EXTENSIONS', 'CHAR_RECORDING_ACCESS_CHALLENGE');
+    if (lease) await reserveTransferGrant(lease);
+    try {
+      let challenge;
+      try { challenge = await executor.gatt(context, () => ports.ble.read(endpoint, context)); }
+      catch (error) {
+        check();
+        const absent = error as Partial<GattAddress> & { code?: string };
+        if (!protectedSerials.has(device.serialNumber) && absent?.peripheralId === device.id &&
+            ((absent.code === 'characteristic_not_found' && absent.characteristicUuid === endpoint.characteristicUuid) ||
+             (absent.code === 'service_not_found' && absent.serviceUuid === endpoint.serviceUuid))) return;
+        throw error;
+      }
+      protectedSerials.add(device.serialNumber);
+      check();
+      if (!(challenge instanceof Uint8Array)) throw new BotaJsHostError('invalid_capability_value', context.operation);
+      const nonce = text(object(core.codec('recordingAccessChallenge', { bytes: Array.from(challenge) })).nonce);
+      const expiry = performance.now() + 45000;
+      const grant = await options.recordingAccess(device.serialNumber, nonce, context.signal);
+      check();
+      if (!grant.isCurrent() || !grant.deviceId || !Number.isSafeInteger(grant.bindingGeneration) ||
+          grant.bindingGeneration < 1 || performance.now() >= expiry) throw new BotaJsHostError('identity_mismatch', context.operation);
+      await deviceControls.deliverRecordingAccess(grant.envelope, link!, context);
+      check();
+      if (!grant.isCurrent() || performance.now() >= expiry) throw new BotaJsHostError('identity_mismatch', context.operation);
+      const ack = await executor.gatt(context, () => ports.ble.read(endpoint, context));
+      check();
+      if (!grant.isCurrent() || !(ack instanceof Uint8Array)) throw new BotaJsHostError('identity_mismatch', context.operation);
+      const signature = text(core.codec('decodeHex', { bytes: Array.from(ack), length: 64 }));
+      const accessId = await grant.acknowledge(signature);
+      check();
+      if (!grant.isCurrent() || performance.now() >= expiry || !/^[0-9a-f]{64}$/.test(accessId)) {
+        throw new BotaJsHostError('identity_mismatch', context.operation);
+      }
+      access = { accessId, generation: link!.generation, serial: device.serialNumber, id: grant.deviceId,
+        binding: grant.bindingGeneration, expiry, isCurrent: grant.isCurrent };
+      return access.binding;
+    } finally {
+      if (lease) { lease.grantReserved = false; pumpControls(); }
+    }
+  };
   const uploadCapabilities = (device: NativeConnectedDevice, context: JsHostContext) => readUploadCapabilities(
     endpoint => executor.gatt(context, () => ports.ble.read(endpoint, context)),
     address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_STORAGE_TRANSFER_CAPABILITIES_V2'),
@@ -644,6 +706,14 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       catch(error) { await session.close(); throw error; }
     },
     markCleanupFailed(error) { executor.markCleanupFailed(error); },
+    recordingBinding(serial, deviceId) {
+      if (!protectedSerials.has(serial)) return;
+      if (access?.serial !== serial || access.generation !== connection?.generation) {
+        throw new BotaJsHostError('identity_mismatch', 'TransferRecording');
+      }
+      if (access.id !== deviceId || !access.isCurrent()) throw new BotaJsHostError('identity_mismatch', 'TransferRecording');
+      return { generation: access.binding, accessId: access.accessId };
+    },
     checkOperation(operationId) {
       const lease = operationLeases.get(operationId);
       if (!lease) throw new BotaJsHostError('stale_material_request', 'TransferRecording');
@@ -753,6 +823,21 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         }
         return identity.firmwareVersion;
       }) as string;
+    },
+    async deliverRebind(operationId, accessId, document) {
+      const context = adapter.context(operationId);
+      const lease = operationLeases.get(operationId)!;
+      const validate = () => {
+        checkLease(lease, context.operation);
+        if (!connection || !access || accessId !== access.accessId || !access.isCurrent() ||
+            access.generation !== connection.generation || performance.now() >= access.expiry) {
+          throw new BotaJsHostError('identity_mismatch', context.operation);
+        }
+        return connection;
+      };
+      await reserveTransferGrant(lease);
+      await deviceControls.deliverRecordingAccess(document, validate(), context);
+      validate();
     },
     async readNonce(operationId) {
       const context = adapter.context(operationId);
@@ -889,6 +974,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       captured(device);
       return direct('ListRecordings', async context => {
         await deviceControls.execute('readIdentity', [device], context);
+        await authorizeRecording(device, context);
         const value = await response(context, address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_RECORDING_LIST'),
           () => executor.gatt(context, () => ports.ble.write(address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_TRANSFER_CONTROL'),
             packet(core.codec('encodeRecordingListCommand', {})), true, context)));
@@ -900,6 +986,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
       captured(device);
       await direct('ConfirmRecording', async context => {
         await deviceControls.execute('readIdentity', [device], context);
+        await authorizeRecording(device, context);
         await executor.gatt(context, () => ports.ble.write(address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_TRANSFER_CONTROL'),
           packet(core.codec('encodeRecordingConfirm', { recordingUuid })), true, context));
       });
@@ -961,6 +1048,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
     device = { ...captured(device) };
     return queueControl('ListPendingRecordings', [], async context => {
       await deviceControls.execute('readIdentity', [device], context);
+      await authorizeRecording(device, context);
       const legacyValue = await response(context, address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_RECORDING_LIST'),
         () => executor.gatt(context, () => ports.ble.write(address(device, 'SERVICE_BOTA_STORAGE', 'CHAR_TRANSFER_CONTROL'),
           packet(core.codec('encodeRecordingListCommand', {})), true, context)));
@@ -1161,7 +1249,10 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
               checkLease(lease, context.operation);
               await deviceControls.execute('readIdentity', [device], context);
               checkLease(lease, context.operation);
+              const binding = await authorizeRecording(device, context, lease);
+              checkLease(lease, context.operation);
               const capture = {
+                ...(binding ? { recordingBinding: binding } : {}),
                 scope: lease.scope, serialNumber: device.serialNumber, recording: recording as unknown as JsValue,
               };
               const localIdentity = object(core.codec('encryptedUploadV2LocalIdentity', capture));
@@ -1308,6 +1399,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         if (ticket) diagnostics!.bind(ticket, context);
         checkLease(lease, context.operation);
         await deviceControls.execute('readIdentity', [physical], context);
+        await authorizeRecording(physical, context, lease);
         checkLease(lease, context.operation);
         lease.context = context;
         pumpControls();
@@ -1540,6 +1632,7 @@ export function createJsDeviceAdapter(core: RawJsCoreFactory, ports: BotaJsHostP
         checkLease(lease, operation);
         await deviceControls.execute('readIdentity', [device], context);
         checkLease(lease, operation);
+        if (operation === 'VerifyStreamingIdentity') await authorizeRecording(device, context, lease);
       });
       return lease;
     } catch (error) { operationLeases.delete(operationId); throw error; }

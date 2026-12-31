@@ -630,3 +630,14 @@ Synchronized publication is complete; app and device acceptance remain separate.
 earlier TypeScript-adapter milestone's 227 RN tests remain historical evidence.
 Hardware, customer proxy/TLS,
 OS background behavior and deployed app OTA require separate acceptance evidence.
+
+## Recording access v1 review
+
+| Requirement | Evidence and status | Remaining work |
+| --- | --- | --- |
+| Authenticate before either catalog | Generated-host adapter tests exercise a challenged link, signed-blob result, device ACK, denial and failed downgrade. Source covered with a host callback. | Verify firmware refusal on every data path, disconnect and reboot. Native Android, Apple and Web have identifiers only. |
+| Preserve recording identity and replace the upload owner | Managed prepare tests check the acknowledged access ID and delivery of the sealed decision before transfer. | Verify the device's durable parent comparison and retry after power loss. |
+| Never mix file checkpoints across bindings | Rust derives different sink and journal keys. Managed host tests leave both old BLE and Wi-Fi entries untouched. | Check interoperability with two phones and retained data on real devices. |
+| Keep unsupported states safe | No new WSS takeover or receipt-based deletion path. The server can withhold a decision. | Cross-generation confirmation after publication and marker-only repair need dedicated protocols. |
+
+The source-only wire proposal is in [the firmware protocol](../../FIRMWARE_PROTOCOL.md#recording-access-v1-source-only-proposal). A published SDK and hardware acceptance remain separate gates.

@@ -103,6 +103,8 @@ struct Journal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JournalInput {
+    #[serde(rename = "recordingBinding")]
+    recording_binding: Option<u32>,
     journal: Option<Journal>,
     scope: String,
     #[serde(rename = "serialNumber")]
@@ -112,6 +114,7 @@ struct JournalInput {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalIdentityInput {
+    recording_binding: Option<u32>,
     scope: String,
     serial_number: String,
     recording: Recording,
@@ -585,6 +588,7 @@ fn native_checkpoint(input: JournalInput) -> Result<Option<NativeCheckpoint>, De
     let expected_length = input.recording.ciphertext_length;
     let expected = local_identity(&LocalIdentityInput {
         scope: input.scope.clone(),
+        recording_binding: input.recording_binding,
         serial_number: input.serial_number.clone(),
         recording: input.recording,
     })?;
@@ -674,7 +678,15 @@ fn local_identity(input: &LocalIdentityInput) -> Result<LocalIdentity, DeviceSdk
         input.recording.markers_required.unwrap_or(false),
     ))
     .map_err(|_| invalid("cannot encode recording identity"))?;
-    let digest = hex(&Sha256::digest(canonical));
+    let digest = match input.recording_binding {
+        Some(0) => return Err(invalid("invalid recording binding")),
+        Some(generation) => hex(&Sha256::new()
+            .chain_update(b"recording-binding-v1")
+            .chain_update(generation.to_be_bytes())
+            .chain_update(canonical)
+            .finalize()),
+        None => hex(&Sha256::digest(canonical)),
+    };
     Ok(LocalIdentity {
         journal_key: format!("v1/{digest}"),
         sink_id: format!("encrypted-v2/{digest}"),
