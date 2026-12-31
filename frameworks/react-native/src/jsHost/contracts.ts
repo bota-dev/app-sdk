@@ -47,6 +47,10 @@ export interface RawJsCoreFactory {
 }
 
 export interface JsHostContext {
+  /** Ordinal scoped to a single firmware operation, with no device identifiers. */
+  readonly firmwareCandidateOrdinal?: number;
+  /** Optional observation of native Connect cancellation and its joined result. */
+  readonly onConnectCancel?: (phase: 'started' | 'completed' | 'failed', error?: unknown) => void;
   /** Android system lookup found the bound GATT link for this connect only. */
   readonly retainedGatt?: boolean;
   /** Set only on the initial foreground Android auto-reconnect scan. */
