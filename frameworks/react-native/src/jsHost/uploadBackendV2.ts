@@ -61,6 +61,8 @@ export interface JsEncryptedUploadV2BackendOptions {
   readonly requestCredentials: (operationId: string, signal?: AbortSignal) => Promise<string>;
   readonly readNonce: (operationId: string, signal?: AbortSignal) => Promise<Uint8Array | string>;
   readonly context: (operationId: string, signal?: AbortSignal) => JsHostContext;
+  readonly deliverRebind?: (operationId: string, accessId: string, document: string) => Promise<void>;
+  readonly recordingBinding?: (serial: string, deviceId: string) => { generation: number; accessId: string } | undefined;
   readonly checkOperation?: (operationId: string) => void;
   readonly registerMaterial: (operationId: string, material: JsEncryptedUploadV2Material) => string;
   readonly unregisterMaterial: (registrationId: string) => void | Promise<void>;
@@ -199,8 +201,17 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   };
   // Pre-capability lookup uses the same Rust keys as the transfer host. A legacy
   // checkpoint is a routing hint. The transfer still verifies owner, prefix and file.
+  const recordingProof = (scope: Input['scope']) => {
+    const proof = options.recordingBinding?.(String(scope.serialNumber), scope.deviceId);
+    if (proof && scope.bindingGeneration !== proof.generation) throw failure('BOTA_UPLOAD_IDENTITY_CONFLICT');
+    return proof;
+  };
+  const recordingScope = (scope: Input['scope']) => {
+    const proof = recordingProof(scope);
+    return proof ? { recordingBinding: proof.generation } : {};
+  };
   const checkpoints = async (capture: Pick<Input, 'scope' | 'recording'>, context: JsHostContext) => {
-    const local = { scope: namespace, serialNumber: capture.scope.serialNumber, recording: capture.recording } as JsValue;
+    const local = { ...recordingScope(capture.scope), scope: namespace, serialNumber: capture.scope.serialNumber, recording: capture.recording } as JsValue;
     return readTransferCheckpoint(options.core, options.persistence, local, context);
   };
   const track = <T>(slot: Slot, promise: Promise<T>): Promise<T> => {
@@ -256,6 +267,8 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
     const url = exactUrl(slot.input.scope.apiOrigin + path);
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' };
     if (slot.input.scope.organizationId) headers['X-Organization-Id'] = slot.input.scope.organizationId;
+    const proof = preparedStatus && recordingProof(slot.input.scope);
+    if (proof) headers['X-Bota-Recording-Access'] = proof.accessId;
     if (requestsLease(slot)) headers['X-Bota-Upload-Lease'] = '1';
     if (partialDelivery) headers['X-Bota-Partial-Delivery'] = partialDelivery;
     if (parts) {
@@ -397,6 +410,16 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
         recovering: !!journal?.recoveryNonceBase64, allowCreate: plan.allowCreate,
         checkpointSessionId: slot.checkpointOwner?.sessionId, checkpointOwnerRevision: slot.checkpointOwner?.ownerRevision,
         nonceSha256: plan.nonceSha256, responseJson: text });
+      const document = JSON.parse(text).rebind_base64;
+      if (document !== undefined) {
+        const access = recordingProof(slot.input.scope);
+        if (!access || !options.deliverRebind || typeof document !== 'string' || !proof.entry || proof.needsNonce) {
+          throw failure('BOTA_UPLOAD_INVALID_DOCUMENT');
+        }
+        check(slot);
+        await options.deliverRebind(slot.input.operationId, access.accessId, document);
+        check(slot);
+      }
       return { text, proof };
     };
     let result = await request(first, false);
@@ -1061,7 +1084,7 @@ export function createJsEncryptedUploadV2Backend(options: JsEncryptedUploadV2Bac
   };
 
   const localIdentity = (input: Input) => object(options.core.codec('encryptedUploadV2LocalIdentity', {
-    scope: namespace, serialNumber: input.scope.serialNumber, recording: input.recording,
+    ...recordingScope(input.scope), scope: namespace, serialNumber: input.scope.serialNumber, recording: input.recording,
   } as JsValue));
   const deliver = async (slot: Slot, wake: boolean): Promise<LocalWifiRecoveryResult> => {
     const { input, context } = slot;

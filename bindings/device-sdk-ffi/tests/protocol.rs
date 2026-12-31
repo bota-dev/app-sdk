@@ -399,6 +399,26 @@ fn secure_wifi_owns_one_operation_and_never_accepts_an_ordinary_status_as_a_rece
 }
 
 #[test]
+fn protected_recording_fields_have_exact_commands_and_bounds() {
+    with_engine(|engine, rejected| {
+        let packet = |command, bytes| {
+            BotaDeviceSdkPacketV1::new(packet_kind::PROTOCOL_RECORDING_ACCESS)
+                .with_u64(field_id::COMMAND, command)
+                .with_bytes(field_id::VALUE, bytes)
+        };
+        assert_eq!(encode(engine, &packet(0, vec![1; 17])).field_count, 1);
+        assert_eq!(encode(engine, &packet(2, vec![1; 64])).field_count, 1);
+        assert_eq!(encode(engine, &packet(3, vec![0; 4])).field_count, 1);
+        rejected(packet(1, vec![0; 658]));
+        rejected(packet(0, vec![0; 17]));
+        rejected(packet(2, vec![1; 17]));
+        rejected(packet(4, vec![0; 4]));
+        rejected(packet(0, vec![1; 17]).with_u64(field_id::COMMAND, 0));
+        rejected(packet(0, vec![1; 17]).with_u64(field_id::CAPACITY, 1));
+    });
+}
+
+#[test]
 fn activity_snapshots_and_control_notifications_are_distinct() {
     with_engine(|engine, rejected| {
         let activity = || BotaDeviceSdkPacketV1::new(packet_kind::PROTOCOL_RECORDING_ACTIVITY);

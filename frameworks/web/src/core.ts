@@ -626,7 +626,7 @@ export interface CoreEncryptedUploadV2Status {
   transportProfile: number
 }
 
-export type CoreSignedBlobKind = 'authorization' | 'receipt' | 'context_challenge' | 'context_result'
+export type CoreSignedBlobKind = 'authorization' | 'receipt' | 'context_challenge' | 'context_result' | 'recording_access'
 export type CoreEncryptedUploadV2SignedBlobFrame =
   | {
       kind: 'begin'
@@ -662,6 +662,7 @@ export interface CoreIntegrityHasher {
 }
 
 export interface CoreBridge {
+  recordingAccessField?(command: number, bytes: Uint8Array): Uint8Array
   encodeUploadContextBegin(attemptId: number): Uint8Array
   decodeUploadContextSnapshot(value: Uint8Array): { state: number; attemptId: number; result: number; payload: Uint8Array }
   validateUploadContextDocument(kind: 3 | 4, value: Uint8Array): void

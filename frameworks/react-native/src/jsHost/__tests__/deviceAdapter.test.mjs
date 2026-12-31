@@ -34,7 +34,7 @@ function fixture(options = {}) {
       async connect(id) { calls.push(['connect', id]); }, async discoverServices(id) { calls.push(['discover', id]); },
       async disconnect(id) { calls.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) { calls.push(['read', address]); const value = values.get(address.characteristicUuid);
-        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
+        if (!value && [metadata.CHAR_RECORDING_ACCESS_CHALLENGE, metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
           throw Object.assign(new Error('Optional extension is absent'), { code: 'characteristic_not_found', ...address });
         }
         if (!value) throw new Error(`No fixture for ${address.characteristicUuid}`); return Uint8Array.from(value); },
@@ -1434,7 +1434,7 @@ function otaFixture(options = {}) {
   };
   f.ports.ble.scan = async (_duplicates, candidate) => {
     const id = options.samePeripheral || options.connect ? 'original' : 'rebooted';
-    queueMicrotask(() => candidate({ peripheral_id: id, name: 'Bota Note', advertised_address: null, rssi: -40 }));
+    queueMicrotask(() => candidate({ peripheral_id: id, name: 'Bota Note XWHI', advertised_address: null, rssi: -40 }));
     return { async remove() { f.calls.push(['remove-scan']); } };
   };
   f.ports.ble.connect = async id => {
@@ -1481,6 +1481,166 @@ function otaFixture(options = {}) {
 const firmwareDataWrites = f => f.calls.filter(call => Array.isArray(call) && call[0] === 'write'
   && call[1].serviceUuid === f.metadata.SERVICE_BOTA_STORAGE
   && call[1].characteristicUuid === f.metadata.CHAR_RECORDING_TRANSFER && call[2][0] === f.data);
+
+test('OTA candidate hints cannot turn a generic name, another suffix, or an address conflict into a match', () => {
+  const { classifyFirmwareCandidate } = loadSource('firmwareCandidate.ts');
+  const verify = { peripheralId: 'original', serial: 'C8SU2XXWHI' };
+  const match = (name, id = 'rotated', mac = null, expected) =>
+    classifyFirmwareCandidate(verify, expected, { name, peripheral_id: id, advertised_address: mac, rssi: -32 });
+  for (const name of [null, 'Bota', 'Bota Pin', 'Bota Note XWHJ', 'Bota xyz XWHI', 'Bota Note xwhi', 'Bota Note YXWHI']) {
+    assert.equal(match(name), 'rejected');
+  }
+  for (const model of ['Bota Pin', 'Bota Pin Pro', 'Bota Pin 4G', 'Bota Note']) {
+    assert.equal(match(model + ' XWHI'), 'serial_suffix');
+  }
+  const address = '02:11:22:33:44:AB';
+  assert.equal(match(null, 'original', null, address), 'rejected');
+  assert.equal(match(null, 'rotated', '0211223344ab', address), 'bound_address');
+  assert.equal(match('Bota Note XWHI', 'rotated', null, address), 'rejected');
+  assert.equal(match('Bota Note XWHI', 'original', '0211223344cd', address), 'rejected');
+});
+
+test('OTA suffix collision cannot publish the wrong serial or complete the firmware confirmation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+  const f = otaFixture({ samePeripheral: true });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  const rows = [];
+  f.ports.onFirmwareDiagnostic = event => rows.push(event);
+  let scans = 0;
+  f.ports.ble.scan = async (_, notify) => {
+    const id = ++scans === 1 ? 'collision' : 'original';
+    notify({ peripheral_id: id, name: 'Bota Note XWHI', advertised_address: null, rssi: -45 });
+    return { async remove() {} };
+  };
+  const read = f.ports.ble.read;
+  f.ports.ble.read = async (address, context) => {
+    if (address.peripheralId === 'collision') {
+      assert.equal(address.characteristicUuid, f.metadata.CHAR_SERIAL_NUMBER);
+      return Buffer.from('WRONG0XWHI');
+    }
+    return read(address, context);
+  };
+  const update = f.adapter.updateFirmware(device, f.image);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.ok(f.calls.some(c => c[0] === 'disconnect' && c[1] === 'collision'));
+  assert.equal(await f.adapter.nextClientPresence('collision'), null);
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  assert.equal(scans, 2);
+  await update;
+  assert.ok(await f.adapter.nextClientPresence('original'));
+  assert.deepEqual(rows.filter(r => r.stage === 'ble_connect' && r.phase === 'started')
+    .map(row => [row.candidateMatch, row.candidateOrdinal]), [['serial_suffix', 1], ['stored_id', 2]]);
+  assert.doesNotMatch(JSON.stringify(rows), /collision|C8SU2XXWHI|WRONG0XWHI/);
+});
+
+for (const stale of ['other serial', 'old OS ID']) {
+  test('OTA ignores stale address hints from ' + stale, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+    const f = otaFixture({ samePeripheral: true });
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+    const staleAddress = '02:11:22:33:44:CD';
+    f.saved.set('connection/' + device.serialNumber, {
+      device: stale === 'other serial' ? 'OTHER00001' : device.serialNumber,
+      candidate: { peripheral_id: stale === 'old OS ID' ? 'retired' : 'original', advertised_address: staleAddress },
+    });
+    f.ports.ble.scan = async (_, notify) => {
+      notify({ peripheral_id: 'neighbor', name: 'Bota Note', advertised_address: staleAddress, rssi: -10 });
+      notify({ peripheral_id: 'original', name: null, advertised_address: '02:11:22:33:44:AB', rssi: -80 });
+      return { async remove() {} };
+    };
+    const update = f.adapter.updateFirmware(device, f.image);
+    await new Promise(setImmediate);
+    assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original'], ['connect', 'original']]);
+    await update;
+  });
+}
+
+test('OTA ignores unscoped neighbors, then scans again and accepts the original OS ID', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+  const f = otaFixture({ samePeripheral: true });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  let scans = 0, active = 0;
+  f.ports.ble.scan = async (_, notify) => {
+    assert.equal(active++, 0);
+    scans++;
+    notify({ peripheral_id: 'neighbor', name: 'Bota Note', advertised_address: null, rssi: -10 });
+    notify({ peripheral_id: 'other', name: 'Bota Note XYZZ', advertised_address: null, rssi: -15 });
+    if (scans > 1) notify({ peripheral_id: 'original', name: null, advertised_address: null, rssi: -90 });
+    return { async remove() { active--; } };
+  };
+  const update = f.adapter.updateFirmware(device, f.image);
+  await new Promise(setImmediate);
+  assert.equal(scans, 1);
+  t.mock.timers.tick(5000);
+  await new Promise(setImmediate);
+  assert.equal(active, 0);
+  assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original']]);
+  t.mock.timers.tick(1000);
+  await new Promise(setImmediate);
+  assert.equal(scans, 2);
+  await update;
+  assert.equal(active, 0);
+  assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original'], ['connect', 'original']]);
+  assert.equal(firmwareDataWrites(f).length, 1);
+});
+
+test('OTA accepts an OS-retained addressless link only for the original ID with full verification', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+  const f = otaFixture({ samePeripheral: true, adapterOptions: { resolveBoundDeviceMac: () => '0211223344ab' } });
+  t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+  await f.adapter.configure({ logLevel: 'none' });
+  const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0 });
+  f.ports.ble.scan = async (_, notify) => {
+    const retained = { systemConnected: true, name: null, advertised_address: null, rssi: -127 };
+    notify({ ...retained, peripheral_id: 'neighbor' });
+    notify({ ...retained, peripheral_id: 'original' });
+    return { async remove() {} };
+  };
+  f.calls.length = 0;
+  const update = f.adapter.updateFirmware(device, f.image);
+  await new Promise(setImmediate);
+  const connect = f.calls.findIndex(c => c[0] === 'connect');
+  assert.ok(connect >= 0);
+  assert.equal(f.calls[connect][1], 'original');
+  await update;
+  const reads = f.calls.slice(connect).filter(c => c[0] === 'read').map(c => c[1].characteristicUuid);
+  assert.equal(reads[0], f.metadata.CHAR_SERIAL_NUMBER);
+  assert.ok(reads.includes(f.metadata.CHAR_FIRMWARE_REVISION));
+});
+
+for (const source of ['binding', 'verified cache']) {
+  test('OTA rediscovers a rotated OS ID by ' + source + ' and rejects a conflicting original ID', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1793230112000 });
+    const wanted = '02:11:22:33:44:AB', stale = '02:11:22:33:44:CD';
+    const f = otaFixture({ samePeripheral: true, adapterOptions: { resolveBoundDeviceMac: serial =>
+      source === 'binding' && serial === 'C8SU2XXWHI' ? '0211223344ab' : null } });
+    t.after(async () => { await f.adapter.destroy(); f.core.dispose(); });
+    await f.adapter.configure({ logLevel: 'none' });
+    const device = await f.adapter.connectSelected({ id: 'original', rssi: -50, discoveredAtMs: 0,
+      macAddress: source === 'binding' ? stale : wanted });
+    f.ports.ble.scan = async (_, notify) => {
+      notify({ peripheral_id: 'original', name: 'Bota Note XWHI', advertised_address: null, rssi: -10 });
+      notify({ peripheral_id: 'original', name: 'Bota Note XWHI', advertised_address: stale, rssi: -10 });
+      notify({ peripheral_id: 'neighbor', name: 'Bota Note XWHI', advertised_address: null, rssi: -15 });
+      notify({ peripheral_id: 'rotated', name: null, advertised_address: wanted, rssi: -90 });
+      return { async remove() {} };
+    };
+    const update = f.adapter.updateFirmware(device, f.image);
+    await new Promise(setImmediate);
+    assert.deepEqual(f.calls.filter(c => c[0] === 'connect'), [['connect', 'original'], ['connect', 'rotated']]);
+    await update;
+    assert.ok(await f.adapter.nextClientPresence('rotated'));
+  });
+}
 
 test('generated OTA repairs a missing tail packet from memory before VERIFY', { timeout: 15000 }, async t => {
   const frames = [];
@@ -4589,4 +4749,104 @@ test('firmware ZIP admits 4 MiB at MTU 517 with one write per window and bounded
   assert.ok(events.length < 20, `Expected aggregated BLE events, received ${events.length}`);
   assert.equal(events.filter(e => e.stage === 'writes').reduce((n, e) => n + e.count, 0), host.writes.length);
   assert.deepEqual(host.writes.at(-1), host.frames[21]);
+});
+
+test('protected catalogs require the link challenge and a matching signed acknowledgment before LIST', async () => {
+  const events = [], chunks = [];
+  const envelope = Buffer.alloc(657);
+  envelope.write('BOTARAC1'); envelope[15] = 1;
+  let current = true, notify;
+  const f = fixture({ adapterOptions: { async recordingAccess(serial, nonce) {
+    events.push('authorize');
+    assert.equal(serial, 'C8SU2XXWHI');
+    assert.equal(nonce, Buffer.alloc(16, 9).toString('base64'));
+    return { envelope: envelope.toString('base64'), deviceId: 'dev_1', bindingGeneration: 5,
+      isCurrent: () => current, async acknowledge(signature) {
+        assert.equal(signature, '0b'.repeat(64)); events.push('verified'); return 'aa'.repeat(32);
+      } };
+  } } });
+  const challenge = f.metadata.CHAR_RECORDING_ACCESS_CHALLENGE;
+  f.values.set(challenge, Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 9)]));
+  const stop = new Error('stop before catalog data');
+  f.ports.ble.subscribe = async (address, cb) => {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_LIST) { events.push('list'); throw stop; }
+    assert.equal(address.characteristicUuid, f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2);
+    notify = cb;
+    return { async remove() {} };
+  };
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, bytes, ...args) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) return write(address, bytes, ...args);
+    assert.equal(bytes[2], 10);
+    chunks.push(Buffer.from(bytes));
+    if (bytes[0] === 0x62) {
+      const result = Buffer.alloc(10);
+      Buffer.from(bytes).copy(result, 0, 0, 8);
+      result[0] = 0x64;
+      f.values.set(challenge, Buffer.alloc(64, 11));
+      events.push('delivered');
+      notify(result);
+    }
+  };
+  try {
+    await f.adapter.configure();
+    const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+    const before = structuredClone(f.saved);
+    await assert.rejects(f.adapter.listPendingRecordings(device), error => error === stop);
+    assert.deepEqual(events, ['authorize','delivered','verified','list']);
+    assert.ok(chunks.length > 3);
+    await assert.rejects(f.adapter.listRecordings(device), error => error === stop);
+    assert.deepEqual(events.slice(3), ['list','list']);
+    assert.equal(f.adapter.recordingBinding(device.serialNumber, 'dev_1').generation, 5);
+    const recover = fn => f.adapter.recoverRecording(device.serialNumber,'dev_1',new AbortController().signal,fn);
+    const document_id = 'ab'.repeat(32);
+    const envelope_base64 = envelope.toString('base64');
+    assert.deepEqual(await recover(async (access, generation, ack) => {
+      assert.equal(generation,5);
+      assert.equal(access,'aa'.repeat(32));
+      if (!ack) return {action:'confirm',document_id,envelope_base64};
+      assert.deepEqual(ack,{id:document_id,signature:'0b'.repeat(64)});
+      return {action:'confirmed',recording_id:'rec_test'};
+    }),{action:'confirmed',recordingId:'rec_test'});
+    const read = f.ports.ble.read;
+    const stream = [Buffer.alloc(64,11),Buffer.from('00000000aabb','hex'),Buffer.from('01000000','hex')];
+    f.ports.ble.read = async (address,...args) => address.characteristicUuid === challenge ? stream.shift() : read(address,...args);
+    assert.deepEqual(await recover(async (_, __, ack) => {
+      if (!ack) return {action:'markers',document_id,envelope_base64};
+      assert.equal(ack.markerHex,'aabb');
+      return {action:'waiting'};
+    }),{action:'waiting'});
+    assert.equal(stream.length,0);
+    assert.deepEqual(events.slice(5),['delivered','delivered']);
+    current = false;
+    assert.throws(() => f.adapter.recordingBinding(device.serialNumber, 'dev_1'));
+    await assert.rejects(f.adapter.listRecordings(device));
+    assert.equal(events.length, 7);
+    assert.deepEqual(f.saved, before);
+  } finally { await f.adapter.destroy(); f.core.dispose(); }
+});
+
+test('malformed, denied and missing-after-observation challenges never downgrade to an older catalog', async () => {
+  let grants = 0;
+  const f = fixture({ adapterOptions: { async recordingAccess() { grants++; throw new Error('denied'); } } });
+  try {
+    await f.adapter.configure();
+    const device = await f.adapter.connectSelected({ id:'selected', rssi:-50, discoveredAtMs:0 });
+    let subscriptions = 0;
+    f.ports.ble.subscribe = async () => { subscriptions++; throw new Error('unexpected subscription'); };
+    const endpoint = f.metadata.CHAR_RECORDING_ACCESS_CHALLENGE;
+    for (const bytes of [Buffer.alloc(17),Buffer.alloc(16,1),Buffer.alloc(17,2),Buffer.alloc(17,1)]) {
+      f.values.set(endpoint, bytes);
+      await assert.rejects(f.adapter.listPendingRecordings(device));
+    }
+    const read = f.ports.ble.read;
+    f.ports.ble.read = async (address,...args) => {
+      if (address.characteristicUuid !== endpoint) return read(address,...args);
+      throw Object.assign(new Error('missing'), {code:'characteristic_not_found',...address});
+    };
+    await assert.rejects(f.adapter.listRecordings(device));
+    assert.equal(grants, 1);
+    assert.equal(subscriptions, 0);
+    assert.equal(writesBeyondTimeSync(f).length, 0);
+  } finally { await f.adapter.destroy(); f.core.dispose(); }
 });

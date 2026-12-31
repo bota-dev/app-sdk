@@ -26,6 +26,19 @@ import org.junit.Test
 
 class RecordingManagerTest {
     @Test
+    fun protectedDeviceRequiresProviderBeforeListAndKnownIdEvenAfterCapabilityLoss() = runTest {
+        val fixture = ManagerRuntimeFixture(ManagerWorkflowRunner())
+        val manager = RecordingManager()
+        manager.attach(fixture.runtime)
+        fixture.recordingChallenge = ByteArray(17) { 1 }
+        assertEquals(true, runCatching { manager.listPendingRecordings(fixture.device) }.isFailure)
+        fixture.recordingChallenge = null
+        assertEquals(true, runCatching { manager.confirmRecording(fixture.device, fixture.recording.uuid) }.isFailure)
+        assertEquals(emptyList<String>(), fixture.actions)
+        manager.detach()
+    }
+
+    @Test
     fun offlineHandoverNeverUsesALegacyRouteOrAMarkedSourceAndRequiresScopedRecovery() = runTest {
         val fixture = ManagerRuntimeFixture(ManagerWorkflowRunner())
         val manager = RecordingManager()

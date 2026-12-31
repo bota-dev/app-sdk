@@ -195,6 +195,7 @@ func transferRuntime(
     recorder: TransferFacadeRecorder,
     operations: DeviceOperationCoordinator = DeviceOperationCoordinator(),
     notificationData: Data = Data(),
+    recordingChallenge: Data? = nil,
     encryptedUploadV2Capabilities: @escaping @Sendable
         (String) async throws -> EncryptedUploadV2CapabilitySnapshot = { _ in
             throw NativeHostError.missingResource("encrypted upload v2 capabilities")
@@ -216,6 +217,10 @@ func transferRuntime(
         connection: connection,
         operations: operations,
         disconnect: { _ in },
+        directRead: { _, _, characteristic in
+            guard let recordingChallenge else { throw CentralDriverError.characteristicNotFound(characteristic) }
+            return recordingChallenge
+        },
         directWrite: { _, service, characteristic, data in
             await recorder.write(service: service, characteristic: characteristic, data: data)
         },

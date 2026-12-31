@@ -1568,3 +1568,32 @@ test('missing offline journal requests discovery without creating a session or a
     assert.equal(f.journal.size, 0);
   } finally {await f.backend.dispose();f.core.dispose();}
 });
+
+test('an acknowledged rebind changes BLE and Wi-Fi checkpoint keys and forwards only the access ID on prepare', async () => {
+  const accessId = 'ab'.repeat(32);
+  const value = dashboardInput('new-owner');
+  const delivered = [];
+  const f = fixture((url, req) => {
+    assert.ok(url.endsWith(preparePath));
+    assert.equal(req.headers['X-Bota-Recording-Access'], accessId);
+    return JSON.parse(req.body).auth_nonce_base64 ? response(url, 201, prepared({ rebind_base64: 'sealed' })) : response(url, 200, challenge);
+  }, { deliverRebind: async (...args) => { delivered.push(args); }, recordingBinding: () => ({ generation: 2, accessId }) });
+  try {
+    const local = { scope:f.options.persistence.namespace,serialNumber:value.scope.serialNumber,recording:value.recording };
+    const key = recordingBinding => f.core.codec('encryptedUploadV2LocalIdentity', { ...local, recordingBinding });
+    const old = key(1), next = key(2);
+    assert.notEqual(next.journalKey, old.journalKey);
+    assert.notEqual(next.sinkId, old.sinkId);
+    assert.notEqual(next.sinkId, f.core.codec('encryptedUploadV2LocalIdentity', local).sinkId);
+    assert.throws(() => key(0));
+    const oldKey = 'encrypted-upload-v2/' + old.journalKey;
+    f.journal.set(oldKey, { incompatible: true });
+    f.journal.set(oldKey + '/local-wifi', { incompatible: true });
+    f.nonceState.value = '07'.repeat(16);
+    assert.equal(JSON.parse(await f.backend.prepare(requestFor('new-owner'))).recordingId, 'rec_1');
+    assert.equal(f.calls.length, 2);
+    assert.deepEqual(delivered, [['new-owner', accessId, 'sealed']]);
+    assert.equal(f.journal.has(oldKey), true);
+    assert.equal(f.journal.has(oldKey + '/local-wifi'), true);
+  } finally { await f.backend.dispose(); f.core.dispose(); }
+});

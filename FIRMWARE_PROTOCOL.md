@@ -494,6 +494,122 @@ for recovery. A local transport ACK does not authorize deletion.
 `03 || result:u8`: 0 accepted, 1 no network, 2 busy, 3 no token. Accepted means
 the device admitted work, not that cloud verification or cleanup finished.
 
+## Recording access v1 (source-only proposal)
+
+The Android, Apple, Web and generated React Native hosts support this extension. Firmware support
+and hardware qualification are pending. Keep the capability absent until the
+entire storage subsystem enforces it. This is independent of upload transport.
+
+1. Read `B07A000D-0002-1000-8000-00805F9B34FB` on the upload extension service
+   after checking the physical serial and before any legacy or v2 catalog.
+   The challenge is byte 1 followed by 16 fresh nonzero random bytes, used once
+   on this connection. A newer challenge cancels the previous one. Only an
+   exact missing characteristic or service before observing support permits the
+   legacy path. Errors, malformed values and refusals must stop access.
+2. Relay the challenge to the authenticated host. Return its opaque 657-byte
+   envelope on the existing signed-blob V2 characteristic, kind 10, using the
+   existing BEGIN, chunk, END, result and abort rules. Require ATT MTU >= 67.
+   Enforce the same serial, environment, project, device, active credential,
+   EndUser, challenge, final binding generation and lifetime at the device.
+   Persist and read back the confirmed binding before a successful result.
+3. The next read of the challenge characteristic returns a 64-byte low-S P-256
+   IEEE P1363 signature over ASCII `bota-recording-access-ack-v1` followed by
+   SHA-256 of the entire envelope, signed with SHA-256 by the enrolled device.
+   The host must submit it for server verification before LIST. An identical
+   ACK may be retried until expiry. A new link requires a new challenge.
+4. Expire access at the earlier of 60 seconds and disconnect, restart, account
+   change, revocation or credential replacement. The host reuses the result
+   for at most 45 seconds from challenge read. Do not persist link access.
+   Check local provenance again at listing, lookup by ID, metadata, marker,
+   read, resume, confirmation and deletion. Filter before sending any bytes.
+   Require matching authenticated file identity and recording generation.
+   Unknown ownership stays on the device and is indistinguishable from absence.
+   Direct device uploads need the same local check under device authentication.
+
+### Envelope and successor
+
+Use the signed device credential envelope with HPKE info
+`bota-recording-access-v1`, KEM 0x0010, KDF 1 and AEAD 3. The 52-byte
+authenticated header consists of `BOTARAC1`, the three big-endian u16 suite
+IDs, environment byte (dev 0, production 1, gamma 2), version byte 1,
+first four bytes of SHA-256 of the raw signing public key and the 32-byte
+SHA-256 of the recipient public key. Raw keys are X || Y. A 65-byte
+encapsulation precedes the encrypted payload, low-S 64-byte P1363 signature
+over header and payload, and 16-byte tag. Reject unknown purposes and
+nonzero padding. Offsets below are in the 460-byte payload, big-endian.
+
+| Offset | Field |
+| --- | --- |
+| 0, 8 | u64 current generation and earliest continuous generation |
+| 16, 24 | u64 issuance and expiry in Unix seconds |
+| 32, 48 | challenge (16 bytes) and current credential commitment (32 bytes) |
+| 80 | serial, device ID, project ID, EndUser ID, each u16 byte length followed by UTF-8, zero-pad the combined field to 232 bytes |
+| 312, 313 | u8 credential count, u8 purpose, two reserved bytes |
+| 316 | For purpose 0, up to four most recent u32 generation and 32-byte credential commitment pairs, newest first, then zero padding |
+
+Compute the existing local owner digest over the four length-prefixed fields
+without padding. Require a continuous authorized generation range as well as
+matching ownership. A legacy file with only a credential commitment needs an
+exact authenticated generation and commitment match. Never export the owner
+digest, a provenance file, a catalog of hidden entries or a token.
+
+Purpose 1 is a separate successor decision sent before the ordinary new upload
+authorization. It cannot open a directory. Offset 8 is the source generation,
+offset 32 is the first 16 bytes of the acknowledged access digest, count is 0.
+Offset 316 holds the u32 successor owner revision. Offsets 320, 352 and 384
+hold SHA-256 of the parent authorization, successor authorization and
+acknowledged connection envelope respectively. Remaining bytes are zero.
+Verify the live connection, current binding, local file, parent and exact new
+signed authorization before activating the successor. Accept a missing parent
+only for a provably never-authorized original. Retain ambiguous or torn state.
+An identical decision is idempotent. Never import a prefix from another binding.
+Neither purpose permits deletion or WSS takeover. Existing receipt rules apply.
+
+### Confirmation and marker-only recovery
+
+Only after a successful purpose 0 exchange, the host can ask the authenticated
+backend to resolve one visible file by UUID, generation, exact ciphertext length
+and SHA-256. An ordinary upload uses its existing prepare flow. A pending
+publication requires no device write or audio transfer. For a dedicated action
+relay one more sealed kind 10 document on that same live link. Require explicit
+success for that purpose. An unsupported firmware operation fails closed.
+
+For purposes 2 and 3, use purpose 1's source generation and link digest prefix,
+zero credential count and the original owner revision at offset 316. Byte 314
+is one when markers are required, zero otherwise. Byte 315 and bytes 448–459
+are zero. Each digest below is SHA-256 of the exact bytes, without encoding.
+
+| Offset | Purpose 2, confirm only | Purpose 3, markers only |
+| --- | --- | --- |
+| 320 | Original upload authorization | Original upload authorization |
+| 352 | Accepted manifest | Accepted manifest |
+| 384 | Verified audio receipt | Original marker context |
+| 416 | Verified marker receipt or 32 zero bytes for unmarked audio | Original marker authorization |
+
+For either, verify the signature, recipient, live grant, owner, commitment,
+expiry and exact original file, authorization, revision and manifest. Require
+a unique local match. Purpose 2 attests publication and receipt verification
+by the server. Check the local marker requirement. Persist the confirmation
+and a retryable result before applying normal cleanup policy. Never treat an
+old receipt, purpose 3, an upload ACK or a generic success as confirmation.
+
+Read the challenge characteristic for a 64-byte low-S P1363 signature over
+ASCII `bota-recording-recovery-ack-v1` followed by SHA-256 of this entire
+sealed decision. Use the same device key and signature algorithm as purpose 0.
+Relay this ACK for server verification. An identical retry must be safe.
+
+Purpose 3 requires a local sealed marker original and matching context and
+authorization. After the ACK, read the same characteristic repeatedly.
+Each read returns a little-endian u32 sequence starting at zero followed by
+1–508 bytes of the encrypted document stream. A sequence-only read ends the
+stream. Allow up to 4096 nonempty reads, bounded by the actual ATT payload.
+Concatenate the payloads in order. The stream contains a 200-byte seal followed
+by one or more encrypted pages, each document prefixed with its little-endian
+u32 length. Reject gaps, excess, incomplete or empty streams. Send the framed
+stream and ACK together. An accepted marker submission still leaves the file
+pending until publication and a separate confirmation. Never send audio
+or provenance files in this exchange. No purpose permits a streaming takeover.
+
 ## Encrypted Upload v2
 
 Canonical encrypted storage keeps audio ciphertext and authenticated manifests

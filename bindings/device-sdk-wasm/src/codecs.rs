@@ -316,6 +316,7 @@ pub enum WebSignedBlobKind {
     Receipt,
     ContextChallenge,
     ContextResult,
+    RecordingAccess,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
@@ -1050,6 +1051,7 @@ fn fixed<const N: usize>(bytes: Vec<u8>, label: &str) -> Result<[u8; N], DeviceS
 
 const fn signed_blob_kind(kind: WebSignedBlobKind) -> u8 {
     match kind {
+        WebSignedBlobKind::RecordingAccess => wire::ENCRYPTED_UPLOAD_V2_BLOB_KIND_RECORDING_ACCESS,
         WebSignedBlobKind::Authorization => wire::ENCRYPTED_UPLOAD_V2_BLOB_KIND_AUTHORIZATION,
         WebSignedBlobKind::Receipt => wire::ENCRYPTED_UPLOAD_V2_BLOB_KIND_RECEIPT,
         WebSignedBlobKind::ContextChallenge => {
@@ -1293,6 +1295,11 @@ mod wasm {
     #[wasm_bindgen(js_name = decodeEncryptedUploadV2Status)]
     pub fn decode_encrypted_upload_v2_status_wasm(bytes: &[u8]) -> Result<JsValue, JsValue> {
         to_js(&decode_encrypted_upload_v2_status_dto(bytes).map_err(error_to_js)?)
+    }
+
+    #[wasm_bindgen(js_name = recordingAccessField)]
+    pub fn recording_access_field(command: u32, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+        bota_device_sdk_core::protocol::recording_access_field(command, bytes).map_err(error_to_js)
     }
 
     #[wasm_bindgen(js_name = encodeEncryptedUploadV2SignedBlob)]
