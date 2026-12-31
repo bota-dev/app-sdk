@@ -59,7 +59,9 @@
   },
   "localMode": {
     "manifest": "protocol/manifest/local-mode-v1.json",
+    "interopCandidate": "protocol/manifest/local-mode-v1-interop.json",
     "rustFeature": "local-mode",
+    "retirement": { "status": "experimental", "firmwareQualified": false },
     "enabledByDefault": false,
     "firmwareAdvertised": false,
     "publishedFacades": [],

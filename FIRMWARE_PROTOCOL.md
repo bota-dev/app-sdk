@@ -947,6 +947,17 @@ IDs. Drop partial streams on cancellation, malformed frames, link change or
 Only the device may submit the authenticated completion for the original
 command. Never forward credentials or a completion token as an app request.
 
+### Local devices (opt-in Rust source)
+
+Use the [Local interop profile](protocol/manifest/local-mode-v1-interop.json)
+only on a board qualified for verified retirement. The authenticated capability
+bit `0x0010` gates the one-time owner submission `0x54`. A fresh protected
+link can query the durable outcome with `0x55` after the old key is gone.
+Use the [signed result format](docs/parity/factory-reset-modes.md#local-wire-contract).
+Report erased only after verifying a complete wipe. Preserve the factory identity
+and the operation commitment across power loss. A revocation can leave user data.
+This profile has no default production assignment or shipping mobile facade.
+
 ### Unenrolled devices and legacy receipt recovery
 
 Use the current nonce, exact backend reset command and binding generation to

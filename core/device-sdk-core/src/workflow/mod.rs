@@ -6,6 +6,7 @@ mod factory_reset;
 mod firmware_update;
 mod provisioning;
 mod recording_transfer;
+pub mod reset;
 mod streaming_transfer;
 mod upload_handoff;
 

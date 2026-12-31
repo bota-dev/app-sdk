@@ -5,6 +5,7 @@ use crate::{
 use bota_device_sdk_core::{
     error::DeviceSdkError,
     protocol::{ResetHttps, reset_https_state},
+    workflow::reset::{FactoryReset, Online, OnlineClaim},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -76,7 +77,20 @@ pub(super) fn execute(
             } else {
                 None
             };
-            let (owner, bytes) = ResetHttps::open(&cap, sid, mtu, host, authority)?;
+            let link = Online {
+                capability: &cap,
+                stream_id: sid,
+                mtu,
+                host_limit: host,
+            };
+            let (owner, bytes) = match authority {
+                Some((command_id, session_id)) => link.factory_reset(OnlineClaim {
+                    command_id,
+                    session_id,
+                }),
+                None => link.recover_factory_reset(),
+            }?
+            .into_relay()?;
             let limit = owner.payload_limit();
             *stream = Some(owner);
             json!({"bytes":bytes,"limit":limit})

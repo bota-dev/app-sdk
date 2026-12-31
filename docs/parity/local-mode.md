@@ -27,8 +27,15 @@ Provisioned HTTPS credentials have no role here. The device creates a separate r
 | Secure save or readback fails | Report failure. The SDK withholds confirmation. Preserve any pending record. |
 | Confirmation response, process or promotion is lost | Open a fresh link and use `Intent::Reconnect` with the exact serial. An authenticated owner and state read promotes a pending record. Never repeat the old confirmation. |
 | Previous attempt expired and the device is still clean | After explicit user action, `RetryPendingBind` requires the same identity, a fresh physical offer and an atomic replacement of the exact pending record. |
-| Different leaf, committed slot, conflicting ownership or uncertain reset | Preserve the record and stop. A clean discovery read cannot authorize clearing an active slot. Verified reset reconciliation is separate. |
+| Different leaf, committed slot, conflicting ownership or uncertain reset | Preserve the record and stop. A clean discovery read cannot authorize clearing an active slot. Use [receipt-only recovery](factory-reset-modes.md) for a pending reset. |
 | Session expires, a frame is corrupt or a catalog is incomplete | Discard the session and partial results. Reconnect explicitly. Never switch to Online as a recovery step. |
+
+## Device reset
+
+Retain the verified binding ID with the serial. The opt-in
+[factory reset flow](factory-reset-modes.md) uses the same protected store.
+Support both 82-byte owner slots and 98-byte operation records. A pending
+operation blocks normal use even if discovery later reports a clean device.
 
 ## Factory identity acceptance
 

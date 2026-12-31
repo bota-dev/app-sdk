@@ -310,6 +310,7 @@ for field mapping and lifecycle rules; the getter does not send heartbeats.
 | Explore example applications | [Bota examples](https://github.com/bota-dev/examples) |
 | Migrate an existing integration | [Package migration](docs/migrations/app-sdk-package-names.md) and [standalone SDK retirement](docs/migrations/react-native-sdk-sunset.md) |
 | Integrate device firmware | [Firmware protocol](FIRMWARE_PROTOCOL.md) — BLE naming, GATT, provisioning/settings, status, recording transfer, ordinary generic-target encryption, reset, diagnostics, OTA, markers and find |
+| Integrate factory reset in Rust | [Online and opt-in Local recovery](docs/parity/factory-reset-modes.md) |
 | Understand the SDK's design | [Architecture](ARCHITECTURE.md) |
 | See what changed between versions | [Changelog](CHANGELOG.md) |
 

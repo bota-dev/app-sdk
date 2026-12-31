@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rust integrations can start a confirmed factory reset and recover its receipt
+  through the same interface for Online and opt-in Local devices. Recovery
+  cannot resubmit a reset. Local support requires a qualified board profile and
+  remains disabled in published packages.
 - Android, Apple, Web and React Native recording managers can authorize
   protected catalogs before data access. A separate recovery operation
   confirms published audio or relays sealed markers without uploading audio.
