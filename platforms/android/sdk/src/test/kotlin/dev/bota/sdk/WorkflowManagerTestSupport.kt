@@ -96,6 +96,7 @@ internal class ManagerRuntimeFixture(
     var encryptedV2CapabilityPresent = true
     var encryptedV2AdmissionFailure: Throwable? = null
     var encryptedV2Generation = 1L
+    var recordingChallenge: ByteArray? = null
     var encryptedV2NonceRead: suspend () -> ByteArray = { ByteArray(16) { 9 } }
 
     val runtime = DeviceRuntime(
@@ -110,7 +111,11 @@ internal class ManagerRuntimeFixture(
         stopStatusUpdates = {},
         decodeStatus = { error("unused") },
         closeResources = {},
-        directRead = { _, _, _ -> encryptedV2NonceRead() },
+        directRead = { _, _, characteristic ->
+            if (characteristic.toString().equals(dev.bota.sdk.internal.bluetooth.ProtocolIdentifiers.CHAR_RECORDING_ACCESS_CHALLENGE, true)) {
+                recordingChallenge ?: throw dev.bota.sdk.internal.bluetooth.BluetoothCharacteristicNotFoundException()
+            } else encryptedV2NonceRead()
+        },
         directWrite = { _, service, characteristic, _ ->
             writtenCharacteristics += service to characteristic
             actions += "write"

@@ -471,6 +471,13 @@ pub(crate) unsafe fn encode(
         return activity::process(&fields);
     }
     let bytes = match packet.kind {
+        packet_kind::PROTOCOL_RECORDING_ACCESS => {
+            fields.validate_allowed(&[field_id::COMMAND, field_id::VALUE])?;
+            bota_device_sdk_core::protocol::recording_access_field(
+                to_u32(&fields, field_id::COMMAND)?,
+                &fields.required_bytes(field_id::VALUE)?,
+            )?
+        }
         packet_kind::PROTOCOL_ENCODE_UPLOAD_CONTEXT_BEGIN => {
             fields.validate_allowed(&[field_id::CONTEXT_ATTEMPT_ID])?;
             bota_device_sdk_core::protocol::encode_upload_context_begin(to_u32(

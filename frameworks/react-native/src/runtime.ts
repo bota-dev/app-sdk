@@ -121,6 +121,7 @@ export interface BotaReactNativeJsRuntimeOptions {
 }
 
 export interface BotaReactNativeJsRuntime extends BotaReactNativeRuntime {
+  recoverRecording: import('./jsHost/deviceAdapter').RecoverRecording;
   exportFirmwareLogs: ReturnType<typeof createJsDeviceAdapter>['exportFirmwareLogs'];
   openActiveDiagnostics: ReturnType<typeof createJsDeviceAdapter>['openActiveDiagnostics'];
   readDiagnosticModel(target: {id:string; serialNumber:string}, signal:AbortSignal): Promise<string>;
@@ -244,6 +245,7 @@ export function createBotaReactNativeJsRuntime(
       });
     }
     return { ...runtime,
+      recoverRecording: device.recoverRecording,
       exportFirmwareLogs: device.exportFirmwareLogs,
       openActiveDiagnostics: device.openActiveDiagnostics,
       readDiagnosticModel: device.readDiagnosticModel,

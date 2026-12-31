@@ -321,13 +321,19 @@ impl CodecState {
                 bytes: Vec<u8>,
             }
             let challenge: Challenge = input(value)?;
-            if challenge.bytes.len() != 17
-                || challenge.bytes[0] != 1
-                || challenge.bytes[1..].iter().all(|byte| *byte == 0)
-            {
-                return Err(invalid("invalid recording access challenge"));
+            let nonce = recording_access_field(0, &challenge.bytes)?;
+            return public_output(object!({"nonce":STANDARD.encode(nonce)}));
+        }
+        if name == "recordingAccessReply" {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Reply {
+                bytes: Vec<u8>,
+                command: u32,
             }
-            return public_output(object!({"nonce":STANDARD.encode(&challenge.bytes[1..])}));
+            let reply: Reply = input(value)?;
+            let field = recording_access_field(reply.command, &reply.bytes)?;
+            return public_output(object!({"hex":hex(&field)}));
         }
         if name == "prepareRecordingAccess" {
             #[derive(Deserialize)]
@@ -343,11 +349,8 @@ impl CodecState {
             let bytes = STANDARD
                 .decode(&access.envelope)
                 .map_err(|_| invalid("invalid recording access encoding"))?;
-            if bytes.len() != size
-                || !bytes.starts_with(b"BOTARAC1")
-                || bytes[15] != 1
-                || STANDARD.encode(&bytes) != access.envelope
-            {
+            let bytes = recording_access_field(1, &bytes)?;
+            if STANDARD.encode(&bytes) != access.envelope {
                 return Err(invalid("invalid recording access envelope"));
             }
             return public_output(

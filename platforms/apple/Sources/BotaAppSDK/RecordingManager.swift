@@ -27,7 +27,147 @@ public enum UploadOwnershipEvent: Equatable, Sendable {
     case result(UploadOwnershipResult)
 }
 
+public typealias RecordingAccessProvider = @Sendable (_ serialNumber: String, _ nonce: Data) async throws -> RecordingAccessGrant
+
+public struct RecordingAccessGrant: Sendable {
+    public let envelope: Data
+    public let isCurrent: @Sendable () -> Bool
+    public let acknowledge: @Sendable (Data) async throws -> Bool
+
+    public init(envelope: Data, isCurrent: @escaping @Sendable () -> Bool,
+                acknowledge: @escaping @Sendable (Data) async throws -> Bool) {
+        self.envelope = envelope
+        self.isCurrent = isCurrent
+        self.acknowledge = acknowledge
+    }
+}
+
+public enum RecordingRecoveryResult: Sendable { case upload, waiting, confirmed }
+
+public enum RecordingRecovery: Sendable {
+    case upload, waiting
+    case decision(envelope: Data, markersOnly: Bool, acknowledge: @Sendable (Data, [Data]) async throws -> Bool)
+}
+
 public actor RecordingManager {
+    private var protectedSerials = Set<String>()
+    private var accessProvider: RecordingAccessProvider?
+    private var accessEpoch = UUID()
+
+    public func setRecordingAccessProvider(_ provider: RecordingAccessProvider?) {
+        accessEpoch = UUID()
+        accessProvider = provider
+    }
+
+    public func recoverRecording(_ device: ConnectedDevice,
+                                 resolve: @escaping @Sendable (RecordingAccessGrant) async throws -> RecordingRecovery
+    ) async throws -> RecordingRecoveryResult {
+        let id = UUID()
+        let runtime = try configuredRuntime()
+        try await begin(id, operation: .transferRecording, runtime: runtime)
+        do {
+            let result = try await authorizeAccess(device, id, runtime, resolve: resolve)
+            await finish(id, runtime: runtime)
+            return result
+        } catch {
+            await finish(id, runtime: runtime)
+            throw error
+        }
+    }
+
+    @discardableResult
+    private func authorizeAccess(_ device: ConnectedDevice, _ id: UUID, _ runtime: DeviceRuntime,
+                                 resolve: (@Sendable (RecordingAccessGrant) async throws -> RecordingRecovery)? = nil
+    ) async throws -> RecordingRecoveryResult {
+        let service = BotaBluetoothUUIDs.uploadExtensionsService
+        let characteristic = ProtocolIdentifiers.CHAR_RECORDING_ACCESS_CHALLENGE
+        let epoch = accessEpoch
+        let denied = BotaSDKError(code: .identityMismatch, operation: .transferRecording, retryable: false,
+                                  detail: "Recording access unavailable")
+        let generation = try await runtime.connection.generation(for: device)
+        let transport = await runtime.connectionIdentity(device.id)
+        let start = ProcessInfo.processInfo.systemUptime
+        let challenge: Data?
+        do {
+            challenge = try await runtime.directRead(device.id, service, characteristic)
+            protectedSerials.insert(device.serialNumber)
+        } catch CentralDriverError.characteristicNotFound(characteristic) {
+            challenge = nil
+        } catch CentralDriverError.serviceNotFound(service) {
+            challenge = nil
+        }
+        try await runtime.connection.require(device, generation: generation)
+        guard transport == (await runtime.connectionIdentity(device.id)), epoch == accessEpoch else { throw denied }
+        try requireActive(id)
+        guard let challenge else {
+            guard !protectedSerials.contains(device.serialNumber) else { throw denied }
+            return .upload
+        }
+        guard transport != nil, let provider = accessProvider else { throw denied }
+        let mapper = try localMapper ?? CoreModelMapper()
+        localMapper = mapper
+        let nonce = try mapper.recordingAccessField(0, challenge)
+        let link = try await VerifiedDeviceLink(runtime: runtime, device: device, mapper: mapper, operation: .transferRecording)
+        guard link.generation == generation, link.capacity >= 64, epoch == accessEpoch else { throw denied }
+        try requireActive(id)
+        let grant = try await provider(device.serialNumber, nonce)
+        func check() async throws {
+            try await link.check()
+            try requireActive(id)
+            guard epoch == accessEpoch, ProcessInfo.processInfo.systemUptime - start < 45, grant.isCurrent() else { throw denied }
+        }
+        try await check()
+        func deliver(_ envelope: Data) async throws -> Data {
+            let document = try mapper.recordingAccessField(1, envelope)
+            let writer = EncryptedUploadV2SignedBlobWriter(
+                mapper: link.mapper, maximumWriteLength: { _ in link.capacity },
+                subscribe: { _, commit in
+                    try await link.subscribe(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2,
+                                             afterWrite: commit)
+                },
+                write: { _, frame in try await link.write(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2, frame) },
+                unsubscribe: { _ in try await link.unsubscribe(BotaBluetoothUUIDs.storageService, BotaBluetoothUUIDs.transferSignedBlobV2) }
+            )
+            do {
+                try await writer.send(peripheralID: device.id, kind: 10, writeID: UInt32.random(in: 1...UInt32.max),
+                                      document: document, maximumDocumentBytes: UInt16(document.count))
+            } catch {
+                if await writer.cleanupUncertain { await link.quarantine() }
+                throw error
+            }
+            try await check()
+            let signature = try mapper.recordingAccessField(2, await link.read(service, characteristic))
+            try await check()
+            return signature
+        }
+        let accessSignature = try await deliver(grant.envelope)
+        guard try await grant.acknowledge(accessSignature) else { throw denied }
+        try await check()
+        guard let resolve else { return .upload }
+        let decision = try await resolve(grant)
+        try await check()
+        switch decision {
+        case .upload: return .upload
+        case .waiting: return .waiting
+        case let .decision(envelope, markersOnly, acknowledge):
+            let signature = try await deliver(envelope)
+            var chunks: [Data] = []
+            if markersOnly {
+                for i in 0...4096 {
+                    let chunk = try mapper.recordingAccessField(UInt64(3 + i), await link.read(service, characteristic))
+                    try await check()
+                    if chunk.isEmpty { break }
+                    guard i < 4096 else { throw denied }
+                    chunks.append(chunk)
+                }
+                guard !chunks.isEmpty else { throw denied }
+            }
+            guard try await acknowledge(signature, chunks) else { throw denied }
+            try await check()
+            return markersOnly ? .waiting : .confirmed
+        }
+    }
+
     private var runtime: DeviceRuntime?
     // Retain the core's recent control-grant history across operations and reconnects.
     private var localMapper: CoreModelMapper?
@@ -48,6 +188,7 @@ public actor RecordingManager {
     }
 
     func detach() async {
+        setRecordingAccessProvider(nil)
         if let task = offlineTask {
             task.cancel()
             _ = await task.result
@@ -72,7 +213,7 @@ public actor RecordingManager {
         let runtime = try configuredRuntime()
         try await runtime.connection.require(device)
         let operationID = UUID()
-        try await begin(operationID, operation: .transferRecording, runtime: runtime)
+        try await begin(operationID, operation: .transferRecording, runtime: runtime, device: device)
         do {
             let values = try await readLegacyCatalog(device, operationID: operationID, runtime: runtime)
             await finish(operationID, runtime: runtime)
@@ -87,7 +228,7 @@ public actor RecordingManager {
         let runtime = try configuredRuntime()
         let generation = try await runtime.connection.generation(for: device)
         let operationID = UUID()
-        try await begin(operationID, operation: .transferRecording, runtime: runtime)
+        try await begin(operationID, operation: .transferRecording, runtime: runtime, device: device)
         do {
             let values = try await runtime.listEncryptedUploadV2Recordings(device.id)
             try requireActive(operationID)
@@ -104,7 +245,7 @@ public actor RecordingManager {
         let runtime = try configuredRuntime()
         let generation = try await runtime.connection.generation(for: device)
         let operationID = UUID()
-        try await begin(operationID, operation: .transferRecording, runtime: runtime)
+        try await begin(operationID, operation: .transferRecording, runtime: runtime, device: device)
         do {
             let hasV2: Bool
             do {
@@ -192,7 +333,7 @@ public actor RecordingManager {
             totalUnits: recording.fileSizeBytes,
             confirmOnCompletion: confirmOnCompletion
         )
-        try await begin(command.cancellationID, operation: .transferRecording, runtime: runtime)
+        try await begin(command.cancellationID, operation: .transferRecording, runtime: runtime, device: device)
         let pair = AsyncThrowingStream<RecordingSyncEvent, Error>.makeStream()
         let task = Task {
             await self.consumeTransfer(
@@ -244,7 +385,7 @@ public actor RecordingManager {
         _ device: ConnectedDevice, recording: EncryptedUploadV2Recording, operationID: UUID,
         bindingGeneration: Int64, handover: LocalWiFiHandover, provider: @escaping EncryptedUploadV2ProfileProvider
     ) async throws -> String {
-        try await handoverOperation(operationID, handover) { delivery, runtime, host, devices in
+        try await handoverOperation(operationID, handover, device: device) { delivery, runtime, host, devices in
             try await host.run(device, recording, operationID, bindingGeneration, delivery, runtime, devices, provider,
                                confirming: false)
         }
@@ -266,13 +407,13 @@ public actor RecordingManager {
         }
     }
 
-    private func handoverOperation(_ id: UUID, _ owner: LocalWiFiHandover,
+    private func handoverOperation(_ id: UUID, _ owner: LocalWiFiHandover, device: ConnectedDevice? = nil,
         operation: @escaping @Sendable (LocalWiFiDelivery, DeviceRuntime, LocalWiFiServices, DeviceManager?) async throws -> String
     ) async throws -> String {
         try owner.check()
         let runtime = try configuredRuntime()
         guard let host = runtime.localServices else { throw LocalWiFiTransfer.unavailable }
-        try await begin(id, operation: .transferRecording, runtime: runtime)
+        try await begin(id, operation: .transferRecording, runtime: runtime, device: device)
         do {
             let mapper = try localMapper ?? CoreModelMapper()
             localMapper = mapper
@@ -300,7 +441,7 @@ public actor RecordingManager {
         let runtime = try configuredRuntime()
         let lifecycle = EncryptedUploadV2OperationLifecycle()
         return try await withTaskCancellationHandler {
-            try await begin(cancellationID, operation: .transferRecording, runtime: runtime)
+            try await begin(cancellationID, operation: .transferRecording, runtime: runtime, device: device)
             activeEncryptedUploadV2Lifecycle = lifecycle
             do {
                 try Task.checkCancellation()
@@ -543,7 +684,7 @@ public actor RecordingManager {
             recordingUUID: recordingUUID,
             sinkID: sinkID
         )
-        try await begin(command.cancellationID, operation: .transferRecording, runtime: runtime)
+        try await begin(command.cancellationID, operation: .transferRecording, runtime: runtime, device: device)
         do {
             try await runtime.registerStreamingSink(
                 sinkID,
@@ -575,7 +716,7 @@ public actor RecordingManager {
         let runtime = try configuredRuntime()
         try await runtime.connection.require(device)
         let operationID = UUID()
-        try await begin(operationID, operation: .transferRecording, runtime: runtime)
+        try await begin(operationID, operation: .transferRecording, runtime: runtime, device: device)
         do {
             try await runtime.directWrite(
                 device.id,
@@ -604,7 +745,7 @@ public actor RecordingManager {
             uploadID: uploadID,
             destinationID: destinationID
         )
-        try await begin(command.cancellationID, operation: .upload, runtime: runtime)
+        try await begin(command.cancellationID, operation: .upload, runtime: runtime, device: device)
         let pair = AsyncThrowingStream<UploadOwnershipEvent, Error>.makeStream()
         let task = Task {
             await self.consumeOwnership(command, runtime: runtime, continuation: pair.continuation)
@@ -805,7 +946,7 @@ public actor RecordingManager {
         }
     }
 
-    private func begin(_ id: UUID, operation: BotaOperation, runtime: DeviceRuntime, allowRecordingControl: Bool = false) async throws {
+    private func begin(_ id: UUID, operation: BotaOperation, runtime: DeviceRuntime, device: ConnectedDevice? = nil, allowRecordingControl: Bool = false) async throws {
         guard activeCancellationID == nil else {
             throw BotaSDKError(
                 code: .operationInProgress,
@@ -816,6 +957,13 @@ public actor RecordingManager {
         }
         try await runtime.operations.begin(id, operation: operation, allowRecordingControl: allowRecordingControl)
         activeCancellationID = id
+        if let device {
+            do { try await authorizeAccess(device, id, runtime) }
+            catch {
+                await finish(id, runtime: runtime)
+                throw error
+            }
+        }
     }
 
     private func finish(_ id: UUID, runtime: DeviceRuntime) async {

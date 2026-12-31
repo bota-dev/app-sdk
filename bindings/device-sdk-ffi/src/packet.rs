@@ -191,6 +191,7 @@ pub mod kind {
     pub const PROTOCOL_SAVED_WIFI_CAPABILITIES: u32 = 0x0537;
     pub const PROTOCOL_RECORDING_ACTIVITY: u32 = 0x0538;
     pub const PROTOCOL_LOCAL_WIFI: u32 = 0x0539;
+    pub const PROTOCOL_RECORDING_ACCESS: u32 = 0x053a;
 }
 
 pub mod field_type {

@@ -5,6 +5,20 @@ import XCTest
 @testable import BotaAppSDK
 
 final class RecordingManagerTests: XCTestCase {
+    func testProtectedListRejectsMissingProviderBeforeCatalog() async throws {
+        let manager = RecordingManager()
+        let recorder = TransferFacadeRecorder()
+        await manager.attach(await transferRuntime(runner: TransferWorkflowRunner { _ in [] }, recorder: recorder,
+                                                   recordingChallenge: Data(repeating: 1, count: 17)))
+        do {
+            _ = try await manager.listRecordings(transferDevice())
+            XCTFail("protected recording catalog was exposed")
+        } catch let failure as BotaSDKError {
+            XCTAssertEqual(failure.code, .identityMismatch)
+        }
+        await manager.detach()
+    }
+
     func testListSubscribesBeforeCommandAndUsesSharedEncryptedRecordingDecoder() async throws {
         let data = Self.hex("a1b2c3d401000000000000000000000000f153650c000400")
         let runner = TransferWorkflowRunner { _ in [] }

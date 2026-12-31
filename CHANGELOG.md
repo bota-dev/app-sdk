@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Android, Apple, Web and React Native recording managers can authorize
+  protected catalogs before data access. A separate recovery operation
+  confirms published audio or relays sealed markers without uploading audio.
+  These extensions require compatible firmware and a scoped backend provider.
+
 - Swift and Kotlin now verify the protected BLE link on each connection,
   reconnect and firmware update recovery. Flutter uses the same native checks.
   Devices must support [LINK_SECURITY](FIRMWARE_PROTOCOL.md#ble-link-security).

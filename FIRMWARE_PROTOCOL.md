@@ -496,7 +496,7 @@ the device admitted work, not that cloud verification or cleanup finished.
 
 ## Recording access v1 (source-only proposal)
 
-The generated React Native host can negotiate this extension. Firmware support
+The Android, Apple, Web and generated React Native hosts support this extension. Firmware support
 and hardware qualification are pending. Keep the capability absent until the
 entire storage subsystem enforces it. This is independent of upload transport.
 
@@ -564,6 +564,51 @@ signed authorization before activating the successor. Accept a missing parent
 only for a provably never-authorized original. Retain ambiguous or torn state.
 An identical decision is idempotent. Never import a prefix from another binding.
 Neither purpose permits deletion or WSS takeover. Existing receipt rules apply.
+
+### Confirmation and marker-only recovery
+
+Only after a successful purpose 0 exchange, the host can ask the authenticated
+backend to resolve one visible file by UUID, generation, exact ciphertext length
+and SHA-256. An ordinary upload uses its existing prepare flow. A pending
+publication requires no device write or audio transfer. For a dedicated action
+relay one more sealed kind 10 document on that same live link. Require explicit
+success for that purpose. An unsupported firmware operation fails closed.
+
+For purposes 2 and 3, use purpose 1's source generation and link digest prefix,
+zero credential count and the original owner revision at offset 316. Byte 314
+is one when markers are required, zero otherwise. Byte 315 and bytes 448–459
+are zero. Each digest below is SHA-256 of the exact bytes, without encoding.
+
+| Offset | Purpose 2, confirm only | Purpose 3, markers only |
+| --- | --- | --- |
+| 320 | Original upload authorization | Original upload authorization |
+| 352 | Accepted manifest | Accepted manifest |
+| 384 | Verified audio receipt | Original marker context |
+| 416 | Verified marker receipt or 32 zero bytes for unmarked audio | Original marker authorization |
+
+For either, verify the signature, recipient, live grant, owner, commitment,
+expiry and exact original file, authorization, revision and manifest. Require
+a unique local match. Purpose 2 attests publication and receipt verification
+by the server. Check the local marker requirement. Persist the confirmation
+and a retryable result before applying normal cleanup policy. Never treat an
+old receipt, purpose 3, an upload ACK or a generic success as confirmation.
+
+Read the challenge characteristic for a 64-byte low-S P1363 signature over
+ASCII `bota-recording-recovery-ack-v1` followed by SHA-256 of this entire
+sealed decision. Use the same device key and signature algorithm as purpose 0.
+Relay this ACK for server verification. An identical retry must be safe.
+
+Purpose 3 requires a local sealed marker original and matching context and
+authorization. After the ACK, read the same characteristic repeatedly.
+Each read returns a little-endian u32 sequence starting at zero followed by
+1–508 bytes of the encrypted document stream. A sequence-only read ends the
+stream. Allow up to 4096 nonempty reads, bounded by the actual ATT payload.
+Concatenate the payloads in order. The stream contains a 200-byte seal followed
+by one or more encrypted pages, each document prefixed with its little-endian
+u32 length. Reject gaps, excess, incomplete or empty streams. Send the framed
+stream and ACK together. An accepted marker submission still leaves the file
+pending until publication and a separate confirmation. Never send audio
+or provenance files in this exchange. No purpose permits a streaming takeover.
 
 ## Encrypted Upload v2
 

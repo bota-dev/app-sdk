@@ -34,7 +34,7 @@ function fixture(options = {}) {
       async connect(id) { calls.push(['connect', id]); }, async discoverServices(id) { calls.push(['discover', id]); },
       async disconnect(id) { calls.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) { calls.push(['read', address]); const value = values.get(address.characteristicUuid);
-        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
+        if (!value && [metadata.CHAR_RECORDING_ACCESS_CHALLENGE, metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
           throw Object.assign(new Error('Optional extension is absent'), { code: 'characteristic_not_found', ...address });
         }
         if (!value) throw new Error(`No fixture for ${address.characteristicUuid}`); return Uint8Array.from(value); },
@@ -4638,10 +4638,30 @@ test('protected catalogs require the link challenge and a matching signed acknow
     await assert.rejects(f.adapter.listRecordings(device), error => error === stop);
     assert.deepEqual(events.slice(3), ['list','list']);
     assert.equal(f.adapter.recordingBinding(device.serialNumber, 'dev_1').generation, 5);
+    const recover = fn => f.adapter.recoverRecording(device.serialNumber,'dev_1',new AbortController().signal,fn);
+    const document_id = 'ab'.repeat(32);
+    const envelope_base64 = envelope.toString('base64');
+    assert.deepEqual(await recover(async (access, generation, ack) => {
+      assert.equal(generation,5);
+      assert.equal(access,'aa'.repeat(32));
+      if (!ack) return {action:'confirm',document_id,envelope_base64};
+      assert.deepEqual(ack,{id:document_id,signature:'0b'.repeat(64)});
+      return {action:'confirmed',recording_id:'rec_test'};
+    }),{action:'confirmed',recordingId:'rec_test'});
+    const read = f.ports.ble.read;
+    const stream = [Buffer.alloc(64,11),Buffer.from('00000000aabb','hex'),Buffer.from('01000000','hex')];
+    f.ports.ble.read = async (address,...args) => address.characteristicUuid === challenge ? stream.shift() : read(address,...args);
+    assert.deepEqual(await recover(async (_, __, ack) => {
+      if (!ack) return {action:'markers',document_id,envelope_base64};
+      assert.equal(ack.markerHex,'aabb');
+      return {action:'waiting'};
+    }),{action:'waiting'});
+    assert.equal(stream.length,0);
+    assert.deepEqual(events.slice(5),['delivered','delivered']);
     current = false;
     assert.throws(() => f.adapter.recordingBinding(device.serialNumber, 'dev_1'));
     await assert.rejects(f.adapter.listRecordings(device));
-    assert.equal(events.length, 5);
+    assert.equal(events.length, 7);
     assert.deepEqual(f.saved, before);
   } finally { await f.adapter.destroy(); f.core.dispose(); }
 });

@@ -61,6 +61,11 @@ fn mobile_protocol_allocations_match_the_native_header() {
             0x0538,
         ),
         ("LOCAL_WIFI", packet_kind::PROTOCOL_LOCAL_WIFI, 0x0539),
+        (
+            "RECORDING_ACCESS",
+            packet_kind::PROTOCOL_RECORDING_ACCESS,
+            0x053a,
+        ),
     ] {
         assert_eq!(value, expected);
         assert!(header.contains(&format!(
