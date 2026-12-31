@@ -575,6 +575,16 @@ export class JsDeviceControls {
     await this.transferControlBlob(bytes(prepared.bytes), prepared.blobKind, caps.maximum_signed_blob_bytes, connection, context, 'unsupported_capability');
   }
 
+  async deliverRecordingAccess(envelope: string, connection: JsControlConnection, context: JsHostContext): Promise<void> {
+    this.requireOwner(connection, context);
+    const prepared = record(this.codec('prepareRecordingAccess', { envelope }));
+    if (typeof prepared.blobKind !== 'number' || this.capacity(connection) < 64) {
+      throw controlError('unsupported_capability', context.operation);
+    }
+    const document = bytes(prepared.bytes);
+    await this.transferControlBlob(document, prepared.blobKind, document.length, connection, context, 'unsupported_capability');
+  }
+
   private async transferControlBlob(document: Uint8Array, kind: number, limit: number, connection: JsControlConnection,
     context: JsHostContext, unsupportedCode: string): Promise<void> {
     const exchange = new JsUploadContextExchange({ core: this.options.core, ports: this.options.ports,

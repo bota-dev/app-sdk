@@ -642,3 +642,32 @@ Synchronized publication is complete; app and device acceptance remain separate.
 earlier TypeScript-adapter milestone's 227 RN tests remain historical evidence.
 Hardware, customer proxy/TLS,
 OS background behavior and deployed app OTA require separate acceptance evidence.
+
+## Recording access v1 review
+
+| Requirement | Evidence and status | Remaining work |
+| --- | --- | --- |
+| Authenticate before either catalog | Generated-host adapter tests exercise a challenged link, signed-blob result, device ACK, denial and failed downgrade. Source covered with a host callback. | Verify firmware refusal on every data path, disconnect and reboot. Android and Apple gate manager operations. Web covers the same exchange in a simulated GATT test. Apple XCTest and physical link timing still require platform validation. |
+| Preserve recording identity and replace the upload owner | Managed prepare tests check the acknowledged access ID and delivery of the sealed decision before transfer. | Verify the device's durable parent comparison and retry after power loss. |
+| Never mix file checkpoints across bindings | Rust derives different sink and journal keys. Managed host tests leave both old BLE and Wi-Fi entries untouched. | Check interoperability with two phones and retained data on real devices. |
+| Confirm published audio only | Generated host and Web tests require the dedicated device ACK and verified host result before completion. | Check persistent device confirmation and retry across a power cycle. |
+| Repair markers separately | Generated host and Web tests relay ordered opaque frames and return waiting. Android and Apple expose the same separate operation. | Validate a full original seal and pages from compatible firmware. |
+| Preserve all other paths | No WSS takeover or receipt-based deletion path. | Verify old firmware and unsupported purposes on real hardware. |
+
+Install `setRecordingAccessProvider` on each native or Web recording manager
+before use. The provider exchanges the serial and raw nonce for the scoped
+backend grant. Its `isCurrent` callback must check the active principal,
+workspace, device and binding. Its `acknowledge` callback sends the signature
+to that backend and returns true only for the matching access ID. Replace the
+provider on identity changes. Destroy the old runtime and partition local
+storage by workspace, user, device and generation. A positive capability probe
+requires a provider even when the host did not install one.
+
+Call `recoverRecording` with the visible file's resolver before choosing a
+transport. Capture the exact access ID, file and document ID in the callback.
+Submit only the signed ACK and, for markers, the concatenated framed bytes.
+Return success only for a matching server action. Only `upload` enters normal
+prepare. Keep `waiting` and every failure pending. The generated runtime
+supplies the access ID and generation to its resolver directly.
+
+The source-only wire proposal is in [the firmware protocol](../../FIRMWARE_PROTOCOL.md#recording-access-v1-source-only-proposal). A published SDK and hardware acceptance remain separate gates.

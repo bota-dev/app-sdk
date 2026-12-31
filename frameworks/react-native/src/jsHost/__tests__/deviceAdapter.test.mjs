@@ -34,7 +34,7 @@ function fixture(options = {}) {
       async connect(id) { calls.push(['connect', id]); }, async discoverServices(id) { calls.push(['discover', id]); },
       async disconnect(id) { calls.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) { calls.push(['read', address]); const value = values.get(address.characteristicUuid);
-        if (!value && [metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
+        if (!value && [metadata.CHAR_RECORDING_ACCESS_CHALLENGE, metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT, metadata.CHAR_RECORDING_CAPABILITIES, metadata.CHAR_LOCAL_WIFI_MARKERS].includes(address.characteristicUuid)) {
           throw Object.assign(new Error('Optional extension is absent'), { code: 'characteristic_not_found', ...address });
         }
         if (!value) throw new Error(`No fixture for ${address.characteristicUuid}`); return Uint8Array.from(value); },
@@ -4749,4 +4749,104 @@ test('firmware ZIP admits 4 MiB at MTU 517 with one write per window and bounded
   assert.ok(events.length < 20, `Expected aggregated BLE events, received ${events.length}`);
   assert.equal(events.filter(e => e.stage === 'writes').reduce((n, e) => n + e.count, 0), host.writes.length);
   assert.deepEqual(host.writes.at(-1), host.frames[21]);
+});
+
+test('protected catalogs require the link challenge and a matching signed acknowledgment before LIST', async () => {
+  const events = [], chunks = [];
+  const envelope = Buffer.alloc(657);
+  envelope.write('BOTARAC1'); envelope[15] = 1;
+  let current = true, notify;
+  const f = fixture({ adapterOptions: { async recordingAccess(serial, nonce) {
+    events.push('authorize');
+    assert.equal(serial, 'C8SU2XXWHI');
+    assert.equal(nonce, Buffer.alloc(16, 9).toString('base64'));
+    return { envelope: envelope.toString('base64'), deviceId: 'dev_1', bindingGeneration: 5,
+      isCurrent: () => current, async acknowledge(signature) {
+        assert.equal(signature, '0b'.repeat(64)); events.push('verified'); return 'aa'.repeat(32);
+      } };
+  } } });
+  const challenge = f.metadata.CHAR_RECORDING_ACCESS_CHALLENGE;
+  f.values.set(challenge, Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 9)]));
+  const stop = new Error('stop before catalog data');
+  f.ports.ble.subscribe = async (address, cb) => {
+    if (address.characteristicUuid === f.metadata.CHAR_RECORDING_LIST) { events.push('list'); throw stop; }
+    assert.equal(address.characteristicUuid, f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2);
+    notify = cb;
+    return { async remove() {} };
+  };
+  const write = f.ports.ble.write;
+  f.ports.ble.write = async (address, bytes, ...args) => {
+    if (address.characteristicUuid !== f.metadata.CHAR_TRANSFER_SIGNED_BLOB_V2) return write(address, bytes, ...args);
+    assert.equal(bytes[2], 10);
+    chunks.push(Buffer.from(bytes));
+    if (bytes[0] === 0x62) {
+      const result = Buffer.alloc(10);
+      Buffer.from(bytes).copy(result, 0, 0, 8);
+      result[0] = 0x64;
+      f.values.set(challenge, Buffer.alloc(64, 11));
+      events.push('delivered');
+      notify(result);
+    }
+  };
+  try {
+    await f.adapter.configure();
+    const device = await f.adapter.connectSelected({ id: 'selected', rssi: -50, discoveredAtMs: 0 });
+    const before = structuredClone(f.saved);
+    await assert.rejects(f.adapter.listPendingRecordings(device), error => error === stop);
+    assert.deepEqual(events, ['authorize','delivered','verified','list']);
+    assert.ok(chunks.length > 3);
+    await assert.rejects(f.adapter.listRecordings(device), error => error === stop);
+    assert.deepEqual(events.slice(3), ['list','list']);
+    assert.equal(f.adapter.recordingBinding(device.serialNumber, 'dev_1').generation, 5);
+    const recover = fn => f.adapter.recoverRecording(device.serialNumber,'dev_1',new AbortController().signal,fn);
+    const document_id = 'ab'.repeat(32);
+    const envelope_base64 = envelope.toString('base64');
+    assert.deepEqual(await recover(async (access, generation, ack) => {
+      assert.equal(generation,5);
+      assert.equal(access,'aa'.repeat(32));
+      if (!ack) return {action:'confirm',document_id,envelope_base64};
+      assert.deepEqual(ack,{id:document_id,signature:'0b'.repeat(64)});
+      return {action:'confirmed',recording_id:'rec_test'};
+    }),{action:'confirmed',recordingId:'rec_test'});
+    const read = f.ports.ble.read;
+    const stream = [Buffer.alloc(64,11),Buffer.from('00000000aabb','hex'),Buffer.from('01000000','hex')];
+    f.ports.ble.read = async (address,...args) => address.characteristicUuid === challenge ? stream.shift() : read(address,...args);
+    assert.deepEqual(await recover(async (_, __, ack) => {
+      if (!ack) return {action:'markers',document_id,envelope_base64};
+      assert.equal(ack.markerHex,'aabb');
+      return {action:'waiting'};
+    }),{action:'waiting'});
+    assert.equal(stream.length,0);
+    assert.deepEqual(events.slice(5),['delivered','delivered']);
+    current = false;
+    assert.throws(() => f.adapter.recordingBinding(device.serialNumber, 'dev_1'));
+    await assert.rejects(f.adapter.listRecordings(device));
+    assert.equal(events.length, 7);
+    assert.deepEqual(f.saved, before);
+  } finally { await f.adapter.destroy(); f.core.dispose(); }
+});
+
+test('malformed, denied and missing-after-observation challenges never downgrade to an older catalog', async () => {
+  let grants = 0;
+  const f = fixture({ adapterOptions: { async recordingAccess() { grants++; throw new Error('denied'); } } });
+  try {
+    await f.adapter.configure();
+    const device = await f.adapter.connectSelected({ id:'selected', rssi:-50, discoveredAtMs:0 });
+    let subscriptions = 0;
+    f.ports.ble.subscribe = async () => { subscriptions++; throw new Error('unexpected subscription'); };
+    const endpoint = f.metadata.CHAR_RECORDING_ACCESS_CHALLENGE;
+    for (const bytes of [Buffer.alloc(17),Buffer.alloc(16,1),Buffer.alloc(17,2),Buffer.alloc(17,1)]) {
+      f.values.set(endpoint, bytes);
+      await assert.rejects(f.adapter.listPendingRecordings(device));
+    }
+    const read = f.ports.ble.read;
+    f.ports.ble.read = async (address,...args) => {
+      if (address.characteristicUuid !== endpoint) return read(address,...args);
+      throw Object.assign(new Error('missing'), {code:'characteristic_not_found',...address});
+    };
+    await assert.rejects(f.adapter.listRecordings(device));
+    assert.equal(grants, 1);
+    assert.equal(subscriptions, 0);
+    assert.equal(writesBeyondTimeSync(f).length, 0);
+  } finally { await f.adapter.destroy(); f.core.dispose(); }
 });

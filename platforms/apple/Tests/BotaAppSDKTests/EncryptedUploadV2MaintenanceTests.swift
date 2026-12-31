@@ -132,6 +132,10 @@ final class EncryptedUploadV2MaintenanceTests: XCTestCase {
         let operationID = UUID()
         await manager.attach(DeviceRuntime(engine: runner, capabilities: .all, connection: connection,
             disconnect: { _ in }, directRead: { _, service, characteristic in
+                if characteristic == ProtocolIdentifiers.CHAR_RECORDING_ACCESS_CHALLENGE {
+                    XCTAssertEqual(service, BotaBluetoothUUIDs.uploadExtensionsService)
+                    throw CentralDriverError.characteristicNotFound(characteristic)
+                }
                 XCTAssertEqual(service, BotaBluetoothUUIDs.authService)
                 XCTAssertEqual(characteristic, BotaBluetoothUUIDs.authNonce)
                 await reads.append("nonce")
@@ -179,6 +183,7 @@ final class EncryptedUploadV2MaintenanceTests: XCTestCase {
             await connection.set(transferDevice())
             await manager.attach(DeviceRuntime(engine: TransferWorkflowRunner { _ in [] }, capabilities: .all,
                 connection: connection, disconnect: { _ in },
+                directRead: { _, _, characteristic in throw CentralDriverError.characteristicNotFound(characteristic) },
                 directWrite: { _, _, _, _ in XCTFail("No legacy fallback after capability error") },
                 readEncryptedUploadV2Capabilities: { _ in
                     throw BotaSDKError(code: failure, operation: .decode, retryable: false, detail: "fixture")
@@ -297,6 +302,7 @@ final class EncryptedUploadV2MaintenanceTests: XCTestCase {
         await manager.attach(DeviceRuntime(
             engine: TransferWorkflowRunner { _ in [] }, capabilities: .all, connection: connection,
             disconnect: { _ in },
+            directRead: { _, _, characteristic in throw CentralDriverError.characteristicNotFound(characteristic) },
             directWrite: { _, _, _, _ in await calls.append("legacy") },
             directSubscribe: { _, _, _, _ in AsyncThrowingStream { $0.yield(Data()); $0.finish() } },
             readEncryptedUploadV2Capabilities: { _ in Self.capability },

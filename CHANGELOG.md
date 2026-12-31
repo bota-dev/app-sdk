@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Android, Apple, Web and React Native recording managers can authorize
+  protected catalogs before data access. A separate recovery operation
+  confirms published audio or relays sealed markers without uploading audio.
+  These extensions require compatible firmware and a scoped backend provider.
+
 - React Native OTA confirmation now filters unrelated BLE advertisements,
   interrupts a pending connection at its attempt deadline and verifies iOS
   cancellation receipts before reusing the radio. Optional diagnostics
