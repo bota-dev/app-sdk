@@ -208,8 +208,8 @@
         },
         {
           "path": "ios/Tests/BotaAppleAdapterTests.swift",
-          "byteLength": 82538,
-          "sha256": "cca29c1d3fea9a56d7a810491abec48caeaee0d0583a9baae1cf29745c5ea66d"
+          "byteLength": 82668,
+          "sha256": "eaaeb5a2d78dea2858edc94b9a7198bfa49eabac3478cd09f41c96e81b776430"
         },
         {
           "path": "ios/Tests/NativeLeaseCoordinatorTests.swift",
@@ -243,8 +243,8 @@
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleAdapter.swift",
-          "byteLength": 89823,
-          "sha256": "42d2a73d42e92909b482ed0f4fe743bf13b0a40d87a6377eda1552be7d81aec2"
+          "byteLength": 90278,
+          "sha256": "7637f2ad6c82295c5393f9651d085683bcb1985e711441f4be428e1fe65ad9ee"
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleMapper.swift",

@@ -55,6 +55,22 @@ private final class SetupLease: @unchecked Sendable {
   func retire() { lock.withLock { active = false } }
 }
 
+/// Sends callbacks one at a time, in the order they were added.
+private final class OrderedCallbacks: @unchecked Sendable {
+  private let lock = NSLock()
+  private var last: Task<Void, Never>?
+
+  func add(_ callback: @escaping @MainActor @Sendable () async -> Void) {
+    lock.withLock {
+      let previous = last
+      last = Task { @MainActor in
+        await previous?.value
+        await callback()
+      }
+    }
+  }
+}
+
 protocol BotaAppleClientProtocol: NativeLeaseClientProtocol {
   func readPairingState(_ device: ConnectedDevice) async throws -> PairingState
   func readRecordingActivity(_ device: ConnectedDevice) async throws -> RecordingActivity?
@@ -1170,12 +1186,13 @@ final class BotaAppleAdapter: @preconcurrency BotaHostApi {
         throw self.bridgeError("invalid_request", "Check the original ordinary recording")
       }
       let host = authority.handover
+      let states = OrderedCallbacks()
       let handover = LocalWiFiHandover(
         scope: host.scope, isCurrent: { lease.current && host.isCurrent() }, grant: host.grant, request: host.request
       ) { state in
         guard lease.current, host.isCurrent(), state == "pending" || state == "active" else { return }
         host.onState(state)
-        Task { @MainActor in
+        states.add {
           guard lease.current, host.isCurrent() else { return }
           try? await self.flutterApi.onHandoverState(operationId: id, active: state == "active")
         }
