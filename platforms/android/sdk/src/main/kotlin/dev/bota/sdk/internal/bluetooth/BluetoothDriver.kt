@@ -2,6 +2,7 @@ package dev.bota.sdk.internal.bluetooth
 
 import dev.bota.sdk.internal.host.NativeHostException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 
 internal open class BluetoothTransportException(
@@ -28,6 +29,7 @@ internal interface BluetoothDriver : AutoCloseable {
         characteristicUuid: UUID,
         value: ByteArray,
         withResponse: Boolean,
+        onSubmit: (() -> Unit)? = null,
     )
     suspend fun subscribe(peripheralId: String, serviceUuid: UUID, characteristicUuid: UUID): Flow<BluetoothNotification>
     suspend fun unsubscribe(peripheralId: String, serviceUuid: UUID, characteristicUuid: UUID)
@@ -56,7 +58,13 @@ internal data class GattDiscovery(
 
 internal enum class GattWriteApi { Api33, Legacy }
 
-internal class BluetoothNotification(generation: Long, value: ByteArray) {
-    val generation: Long = generation
+internal class BluetoothNotification(val generation: Long, value: ByteArray) {
+    val order = nextOrder()
     val value: ByteArray = value.copyOf()
+
+    companion object {
+        // Order the platform write and notification callbacks, independent of coroutine scheduling.
+        private val sequence = AtomicLong()
+        fun nextOrder(): Long = sequence.incrementAndGet()
+    }
 }

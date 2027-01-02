@@ -42,7 +42,7 @@
   "devDependencies": {
     "ajv": "8.20.0",
     "binaryen": "132.0.0",
-    "fast-xml-parser": "5.12.1",
+    "fast-xml-parser": "5.12.2",
     "fflate": "0.8.4",
     "tar": "8.2.2",
     "terser": "5.51.4",

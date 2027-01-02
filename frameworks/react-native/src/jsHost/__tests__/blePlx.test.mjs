@@ -270,6 +270,85 @@ test('failed OS removal remains retryable without restarting the original scan o
   assert.equal(scanStops, 2); assert.equal(monitorStops, 2);
 });
 
+for (const scenario of ['confirmed', 'active', 'query-failed', 'missing-query', 'android', 'other-connect-error', 'other-cancel-error']) {
+  test('pending iOS PLX cancellation requires joined OperationCancelled results and confirmed disconnection: ' + scenario, async () => {
+    const { createPlatformBlePlxPort } = loadSource('blePlx.ts');
+    const controller = new AbortController(), connection = deferred(), released = deferred();
+    const failure = code => Object.assign(new Error('OS error'), { errorCode: code });
+    const probes = [];
+    let connects = 0;
+    const manager = {
+      async connectToDevice(id) { return ++connects === 1 ? connection.promise : { id }; },
+      async cancelDeviceConnection() {
+        await released.promise;
+        throw failure(scenario === 'other-cancel-error' ? 201 : 2);
+      },
+      ...(scenario === 'missing-query' ? {} : { async isDeviceConnected(id) {
+        probes.push(id);
+        if (scenario === 'query-failed') throw failure(205);
+        return scenario === 'active';
+      } }),
+    };
+    const port = createPlatformBlePlxPort(manager, scenario === 'android' ? 'android' : 'ios');
+    const attempt = port.connect('peer', { ...context(), signal: controller.signal });
+    controller.abort();
+    connection.reject(failure(scenario === 'other-connect-error' ? 205 : 2));
+    released.resolve();
+    if (scenario === 'confirmed') {
+      await assert.rejects(attempt, { code: 'cancelled', errorCode: 2 });
+      assert.deepEqual(probes, ['peer']);
+      await port.connect('peer', context());
+      assert.equal(connects, 2);
+    } else {
+      await assert.rejects(attempt, { code: 'cleanup_incomplete' });
+      await assert.rejects(port.connect('peer', context()), { code: 'cleanup_incomplete' });
+      assert.equal(connects, 1);
+    }
+  });
+}
+
+test('a late native success cannot become a confirmed pending iOS cancellation', async () => {
+  const { createPlatformBlePlxPort } = loadSource('blePlx.ts');
+  const controller = new AbortController(), connection = deferred(), cancelled = deferred();
+  let cancels = 0, probes = 0;
+  const port = createPlatformBlePlxPort({
+    connectToDevice() { return connection.promise; },
+    async cancelDeviceConnection(id) {
+      if (++cancels > 1) return { id };
+      cancelled.resolve();
+      throw Object.assign(new Error('OperationCancelled'), { errorCode: 2 });
+    },
+    async isDeviceConnected() { probes++; return false; },
+  }, 'ios');
+  const attempt = port.connect('peer', { ...context(), signal: controller.signal });
+  controller.abort();
+  await cancelled.promise;
+  connection.resolve({ id: 'peer' });
+  await assert.rejects(attempt, { code: 'cleanup_incomplete' });
+  assert.equal(cancels, 2, 'the late connection needs its own cancellation');
+  assert.equal(probes, 0);
+  await assert.rejects(port.connect('peer', context()), { code: 'cleanup_incomplete' });
+});
+
+test('a stalled iOS disconnection query fails closed and a late result cannot unlock the ID', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { createPlatformBlePlxPort } = loadSource('blePlx.ts');
+  const controller = new AbortController(), connection = deferred(), entered = deferred(), query = deferred();
+  const failure = Object.assign(new Error('OperationCancelled'), { errorCode: 2 });
+  const port = createPlatformBlePlxPort({
+    connectToDevice() { return connection.promise; },
+    async cancelDeviceConnection() { connection.reject(failure); throw failure; },
+    async isDeviceConnected() { entered.resolve(); return query.promise; },
+  }, 'ios');
+  const attempt = port.connect('peer', { ...context(), signal: controller.signal });
+  controller.abort();
+  await entered.promise;
+  t.mock.timers.tick(1000);
+  await assert.rejects(attempt, { code: 'cleanup_incomplete' });
+  query.resolve(false);
+  await assert.rejects(port.connect('peer', context()), { code: 'cleanup_incomplete' });
+});
+
 test('cancelled connect joins its original cancellation and late connection cleanup in order', async () => {
   const connection = deferred(), originalCancellation = deferred(), lateCancellation = deferred();
   const controller = new AbortController();

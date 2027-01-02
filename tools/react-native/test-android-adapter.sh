@@ -67,7 +67,6 @@ repository_sha="$(shasum -a 256 "$repository_aar" | awk '{print $1}')"
   :adapter:testDebugUnitTest \
   :adapter:lintRelease \
   :adapter:assembleRelease \
-  --refresh-dependencies \
   --no-daemon \
   --no-parallel \
   --no-configuration-cache

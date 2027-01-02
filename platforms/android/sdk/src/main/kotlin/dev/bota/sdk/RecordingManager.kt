@@ -1,5 +1,7 @@
 package dev.bota.sdk
 
+import dev.bota.sdk.internal.DeviceRuntime
+import dev.bota.sdk.internal.bluetooth.BluetoothCharacteristicNotFoundException
 import dev.bota.sdk.internal.StreamingOperationState
 import dev.bota.sdk.internal.AuthorizedLink
 import dev.bota.sdk.internal.host.LocalWiFiRoute
@@ -72,12 +74,126 @@ public sealed interface UploadOwnershipEvent {
     public data class Result(public val result: UploadOwnershipResult) : UploadOwnershipEvent
 }
 
+public fun interface RecordingAccessProvider {
+    public suspend fun request(serialNumber: String, nonce: ByteArray): RecordingAccessGrant
+}
+
+public class RecordingAccessGrant(
+    public val envelope: ByteArray,
+    public val isCurrent: () -> Boolean,
+    public val acknowledge: suspend (signature: ByteArray) -> Boolean,
+)
+
+public enum class RecordingRecoveryResult { Upload, Waiting, Confirmed }
+
+public sealed interface RecordingRecovery {
+    public object Upload : RecordingRecovery
+    public object Waiting : RecordingRecovery
+    public class Decision(
+        public val envelope: ByteArray,
+        public val markersOnly: Boolean,
+        public val acknowledge: suspend (signature: ByteArray, chunks: List<ByteArray>) -> Boolean,
+    ) : RecordingRecovery
+}
+
 public class RecordingManager internal constructor() {
+    private class AccessScope(val provider: RecordingAccessProvider?)
+    @Volatile private var accessScope = AccessScope(null)
+    private val protectedSerials = mutableSetOf<String>()
+
+    public fun setRecordingAccessProvider(provider: RecordingAccessProvider?) {
+        accessScope = AccessScope(provider)
+    }
+
+    public suspend fun recoverRecording(
+        device: ConnectedDevice,
+        resolve: suspend (RecordingAccessGrant) -> RecordingRecovery,
+    ): RecordingRecoveryResult {
+        val runtime = state.configuredRuntime()
+        val id = UUID.randomUUID()
+        state.begin(runtime, id, BotaOperation.TransferRecording, task = currentCoroutineContext()[kotlinx.coroutines.Job])
+        try {
+            runtime.authorize(BotaOperation.TransferRecording)
+            runtime.connection.require(device)
+            return authorizeAccess(runtime, device, resolve)
+        } catch (error: Throwable) {
+            throw error.facadePublicError(BotaOperation.TransferRecording)
+        } finally {
+            withContext(NonCancellable) { state.finish(id) }
+        }
+    }
+
+    private suspend fun authorizeAccess(
+        runtime: DeviceRuntime,
+        device: ConnectedDevice,
+        resolve: (suspend (RecordingAccessGrant) -> RecordingRecovery)? = null,
+    ): RecordingRecoveryResult {
+        val service = UUID.fromString(ProtocolIdentifiers.SERVICE_BOTA_UPLOAD_EXTENSIONS)
+        val characteristic = UUID.fromString(ProtocolIdentifiers.CHAR_RECORDING_ACCESS_CHALLENGE)
+        val generation = runtime.connection.generation(device)
+        val transport = runtime.connectionIdentity(device.id)
+        val scope = accessScope
+        val started = System.nanoTime()
+        fun sameLink() = runtime.connection.ownsGeneration(generation) && transport == runtime.connectionIdentity(device.id)
+        fun deny(): Nothing = throw BotaSDKError.Core(BotaErrorCode.IdentityMismatch,
+            BotaOperation.TransferRecording, false, null, "Recording access unavailable")
+        val challenge = try {
+            runtime.directRead(device.id, service, characteristic)
+        } catch (_: BluetoothCharacteristicNotFoundException) {
+            if (device.serialNumber in protectedSerials || !sameLink() || scope !== accessScope) deny()
+            return RecordingRecoveryResult.Upload
+        }
+        protectedSerials.add(device.serialNumber)
+        val provider = scope.provider ?: deny()
+        if (!sameLink() || scope !== accessScope || transport == null) deny()
+        val link = AuthorizedLink(runtime, device, BotaOperation.TransferRecording)
+        val nonce = link.codec.recordingAccessField(0u, challenge)
+        link.requireSecurity(false)
+        if (!sameLink() || scope !== accessScope || link.capacity < 64) deny()
+        val grant = provider.request(device.serialNumber, nonce)
+        fun current() = sameLink() && scope === accessScope && System.nanoTime() - started in 0 until 45_000_000_000L && grant.isCurrent()
+        if (!current()) deny()
+        suspend fun deliver(envelope: ByteArray): ByteArray {
+            val document = link.codec.recordingAccessField(1u, envelope)
+            runtime.sendBoundDocument(device.id, 10u, document, ::current, ::sameLink)
+            if (!current()) deny()
+            val signature = link.codec.recordingAccessField(2u, link.read(service, characteristic))
+            if (!current()) deny()
+            return signature
+        }
+        if (!grant.acknowledge(deliver(grant.envelope)) || !current()) deny()
+        link.check()
+        val decision = resolve?.invoke(grant) ?: return RecordingRecoveryResult.Upload
+        if (!current()) deny()
+        return when (decision) {
+            RecordingRecovery.Upload -> RecordingRecoveryResult.Upload
+            RecordingRecovery.Waiting -> RecordingRecoveryResult.Waiting
+            is RecordingRecovery.Decision -> {
+                val signature = deliver(decision.envelope)
+                val chunks = mutableListOf<ByteArray>()
+                if (decision.markersOnly) {
+                    for (i in 0..4096) {
+                        val chunk = link.codec.recordingAccessField((3 + i).toULong(), link.read(service, characteristic))
+                        if (!current()) deny()
+                        if (chunk.isEmpty()) break
+                        if (i == 4096) deny()
+                        chunks.add(chunk)
+                    }
+                    if (chunks.isEmpty()) deny()
+                }
+                if (!decision.acknowledge(signature, chunks) || !current()) deny()
+                link.check()
+                if (decision.markersOnly) RecordingRecoveryResult.Waiting else RecordingRecoveryResult.Confirmed
+            }
+        }
+    }
+
     private val state = StreamingOperationState("recording")
     private val transferMetadataBySinkId = ConcurrentHashMap<String, RecordingTransferMetadata>()
 
     internal fun attach(runtime: dev.bota.sdk.internal.DeviceRuntime) = state.attach(runtime)
     internal suspend fun detach() {
+        setRecordingAccessProvider(null)
         transferMetadataBySinkId.clear()
         state.detach()
     }
@@ -120,6 +236,7 @@ public class RecordingManager internal constructor() {
         try {
             runtime.authorize(BotaOperation.TransferRecording)
             runtime.connection.require(device)
+            authorizeAccess(runtime, device)
             return read(runtime)
         } catch (error: Throwable) {
             val mapped = error.facadePublicError(BotaOperation.TransferRecording)
@@ -173,6 +290,7 @@ public class RecordingManager internal constructor() {
         )
         var failure: Throwable? = null
         try {
+            authorizeAccess(runtime, device)
             return coroutineScope {
                 val task = async(start = CoroutineStart.LAZY) {
                     val notifications = runtime.directSubscribe(
@@ -229,6 +347,7 @@ public class RecordingManager internal constructor() {
             cleanup = { runtime.unregisterRecordingSink(sinkId) },
         )
         val path = try {
+            authorizeAccess(runtime, device)
             runtime.registerRecordingSink(sinkId)
         } catch (error: Throwable) {
             val publicError = error.facadePublicError(BotaOperation.TransferRecording)
@@ -369,6 +488,7 @@ public class RecordingManager internal constructor() {
             currentCoroutineContext().ensureActive()
             runtime.authorize(BotaOperation.TransferRecording)
             runtime.connection.require(device)
+            authorizeAccess(runtime, device)
             val local = if (binding == null || controlGrant == null) null else {
                 val port = runtime.localWiFi
                 if ((recording.markersRequired && handover != null) || port == null || binding !in 1..9_007_199_254_740_991L) {
@@ -607,6 +727,7 @@ public class RecordingManager internal constructor() {
             cleanup = { runtime.unregisterStreamingSink(sinkId) },
         )
         try {
+            authorizeAccess(runtime, device)
             runtime.registerStreamingSink(
                 sinkId,
                 chunkSizeBytes,
@@ -689,6 +810,7 @@ public class RecordingManager internal constructor() {
             var failure: Throwable? = null
             var wasCancelled = false
             try {
+                authorizeAccess(runtime, device)
                 runtime.engine.run(command, runtime.capabilities).collect { notification ->
                     when (notification.kind) {
                         CoreNotificationKind.Progress -> send(
@@ -748,6 +870,7 @@ public class RecordingManager internal constructor() {
         state.begin(runtime, operationId, BotaOperation.TransferRecording)
         var failure: Throwable? = null
         try {
+            authorizeAccess(runtime, device)
             runtime.directWrite(
                 device.id,
                 RecordingUUIDs.StorageService,

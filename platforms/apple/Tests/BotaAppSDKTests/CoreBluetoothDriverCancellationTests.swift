@@ -1,9 +1,30 @@
+@preconcurrency import CoreBluetooth
 import Foundation
 import XCTest
 
 @testable import BotaAppSDK
 
 final class CoreBluetoothDriverCancellationTests: XCTestCase {
+  func testOnlyTheCurrentDiscoveryCanCompleteAProtectedReadOrResult() throws {
+    let id = UUID()
+    let other = UUID()
+    let service = CBUUID(string: BotaBluetoothUUIDs.authService)
+    let uuid = CBUUID(string: ProtocolIdentifiers.CHAR_LINK_SECURITY)
+    let old = CBMutableCharacteristic(type: uuid, properties: .read, value: nil, permissions: .readable)
+    let current = CBMutableCharacteristic(type: uuid, properties: .read, value: nil, permissions: .readable)
+    var cache = CoreBluetoothCharacteristics()
+    let key = CoreBluetoothCharacteristics.Key(peripheralID: id, serviceUUID: service, characteristicUUID: uuid)
+    cache[key] = old
+    cache[.init(peripheralID: other, serviceUUID: service, characteristicUUID: uuid)] = old
+    cache.clear(id)
+    XCTAssertNil(cache[key])
+    XCTAssertNotNil(cache.currentKey(old, peripheralID: other, service: service))
+    cache[key] = current
+    XCTAssertNil(cache.currentKey(old, peripheralID: id, service: service))
+    XCTAssertNil(cache.currentKey(current, peripheralID: id, service: CBUUID(string: "180A")))
+    XCTAssertNotNil(cache.currentKey(current, peripheralID: id, service: service))
+  }
+
   func testGateGrantBeforeContinuationRegistrationTransfersOwnership() async throws {
     let waiter = PeripheralOperationWaiter()
     XCTAssertTrue(waiter.grant())

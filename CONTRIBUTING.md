@@ -134,11 +134,20 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The React Native development build scopes minimatch 11.0.15 and its helper 1.1.4
-to the existing Bob 0.43.0 → glob 13.0.6 dependency chain for
-[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
-Keep the override scoped to that exact glob parent, whose sole owner is Bob.
-The source CI uses the Node 22 installation's npm for frozen installs; also
+The React Native development build overrides glob to 15.0.20 only under
+react-native-builder-bob 0.43.0. The lockfile resolves minimatch 11.0.31
+and @isaacs/nonrecursive-glob-match 1.1.14. This addresses
+[GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3)
+and [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr)
+while retaining the [pattern amplification regression](https://github.com/advisories/GHSA-g3hv-75wg-m249).
+Recheck this scoped override when upgrading Bob. Remove it once Bob supports
+a patched glob directly and the locked build passes the same checks.
+Keep ws and both semver lines within the ranges declared by their parents.
+The patched versions are [ws 7.5.16](https://github.com/advisories/GHSA-25qv-j4h4-x525)
+and [semver 6.3.2 and 7.8.6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+Check nested Babel copies as well as the top-level versions.
+
+The source CI uses the Node 22 installation's npm for frozen installs. Also
 check the declared npm 12.0.2 profile without changing either profile's guards.
 The build-glob regressions check pattern-amplification bounds, real glob
 selection and compiler refusals. The normal build, Codegen, generated-core

@@ -47,7 +47,8 @@ async function fixture(t, localWifi, managedConnection = false, lifecycle) {
       async discoverServices() {}, async disconnect(id) { events.push(['disconnect', id]); }, async getMtu() { return 247; },
       async read(address) {
         events.push(['read', address.characteristicUuid]);
-        if (address.characteristicUuid === metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT ||
+        if (address.characteristicUuid === metadata.CHAR_RECORDING_ACCESS_CHALLENGE ||
+            address.characteristicUuid === metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT ||
             (address.characteristicUuid === metadata.CHAR_LOCAL_WIFI_MARKERS && !values.has(address.characteristicUuid))) {
           throw Object.assign(new Error('Optional extension absent'), { code: 'characteristic_not_found', ...address });
         }

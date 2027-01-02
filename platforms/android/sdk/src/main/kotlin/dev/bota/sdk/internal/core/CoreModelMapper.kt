@@ -336,6 +336,12 @@ internal class CoreModelMapper(
             else -> WiFiConfigResult.Unknown(result)
         }
 
+    fun recordingAccessField(command: ULong, value: ByteArray): ByteArray = nativeCall {
+        PacketFields(core.encode(packet(0x053a, listOf(
+            Field.unsigned(Protocol.Field.Command, command), Field.bytes(Protocol.Field.Value, value),
+        )))).requiredBytes(Protocol.Field.Value)
+    }
+
     fun validateLinkSecurity(value: ByteArray): Unit = nativeCall {
         core.encode(packet(0x0536, listOf(Field.bytes(Protocol.Field.Value, value))))
         Unit

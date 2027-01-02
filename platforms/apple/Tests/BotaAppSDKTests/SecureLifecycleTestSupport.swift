@@ -115,7 +115,7 @@ func secureRuntime(
                 data: data
             ))
         },
-        directSubscribe: { _, _, characteristicUUID in
+        directSubscribe: { _, _, characteristicUUID, _ in
             let values = await recorder.subscribe(characteristicUUID)
             return AsyncThrowingStream { continuation in
                 values.forEach { continuation.yield($0) }

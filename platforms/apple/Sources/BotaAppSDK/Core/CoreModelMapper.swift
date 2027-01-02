@@ -240,7 +240,11 @@ final class CoreModelMapper: @unchecked Sendable {
         }
     }
 
-    func validateWiFiLink(_ probe: Data) throws {
+    func recordingAccessField(_ command: UInt64, _ bytes: Data) throws -> Data {
+        try encodePacket(0x053a, [.unsigned(id: 97, value: command), .bytes(id: 30, value: bytes)]).requiredBytes(30)
+    }
+
+    func validateLinkSecurity(_ probe: Data) throws {
         _ = try encodePacket(0x0536, [.bytes(id: 30, value: probe)])
     }
 

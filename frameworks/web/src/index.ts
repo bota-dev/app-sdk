@@ -7,7 +7,7 @@ export type { LogManager } from './logManager.ts'
 export { BotaSDKError } from './errors.ts'
 export type { OTAManager } from './otaManager.ts'
 export type { ProvisioningManager } from './provisioningManager.ts'
-export type { RecordingManager } from './recordingManager.ts'
+export type { RecordingManager, RecordingAccessProvider, RecordingAccessGrant, RecordingRecovery } from './recordingManager.ts'
 export type { WiFiManager } from './wifiManager.ts'
 export type {
   BotaOperation,

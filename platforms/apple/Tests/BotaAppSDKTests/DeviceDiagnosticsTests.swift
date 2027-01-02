@@ -258,7 +258,7 @@ private actor DiagnosticsFixture {
             authorize: authorize,
             disconnect: { _ in },
             directWrite: { _, _, _, data in await self.write(data) },
-            directSubscribe: { _, _, _ in await self.subscribe() },
+            directSubscribe: { _, _, _, _ in await self.subscribe() },
             directUnsubscribe: { _, _, _ in try await self.unsubscribe() },
             decodeDiagnosticEvents: { data in
                 data.isEmpty ? nil : DeviceDiagnosticsBatch(schemaVersion: 1, events: [])

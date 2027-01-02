@@ -73,9 +73,9 @@
       "name": "bota_app_sdk-2.0.0-beta.28.tar.gz",
       "ecosystem": "pub",
       "version": "2.0.0-beta.28",
-      "checksumSha256": "701843ff6c1f2ed374ba25ce89358ab98f0733684ee6cf0cd3f9a14ea4049a68",
+      "checksumSha256": "a19f437c482f4f3f94f737fc94fa74208ee2cb4813bf5582a3a5c3f66fc29b85",
       "sourceRevision": "a158b61fb706ad234128c74424976655ba53a6fb",
-      "normalizedArchiveSha256": "2e141a53d57a73768a4d11298efc7ae40a4f9d6a68c2f49abe6fd8a9facce150",
+      "normalizedArchiveSha256": "3718d98a5b376bef3e4e7dab98609511a7e7bf1dd1ce4cb0752f9fc5d6cd1216",
       "generator": {
         "name": "pigeon",
         "version": "28.0.0"
@@ -208,8 +208,8 @@
         },
         {
           "path": "ios/Tests/BotaAppleAdapterTests.swift",
-          "byteLength": 82538,
-          "sha256": "cca29c1d3fea9a56d7a810491abec48caeaee0d0583a9baae1cf29745c5ea66d"
+          "byteLength": 82668,
+          "sha256": "eaaeb5a2d78dea2858edc94b9a7198bfa49eabac3478cd09f41c96e81b776430"
         },
         {
           "path": "ios/Tests/NativeLeaseCoordinatorTests.swift",
@@ -243,8 +243,8 @@
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleAdapter.swift",
-          "byteLength": 89823,
-          "sha256": "42d2a73d42e92909b482ed0f4fe743bf13b0a40d87a6377eda1552be7d81aec2"
+          "byteLength": 90278,
+          "sha256": "7637f2ad6c82295c5393f9651d085683bcb1985e711441f4be428e1fe65ad9ee"
         },
         {
           "path": "ios/bota_app_sdk/Sources/bota_app_sdk/BotaAppleMapper.swift",
@@ -418,8 +418,8 @@
         },
         {
           "path": "test/client_lifecycle_test.dart",
-          "byteLength": 27620,
-          "sha256": "b0b976856cab448ba91bfcf805111a6b5cc2d3bc5b7d5b35e1e4a7b60f07557a"
+          "byteLength": 31199,
+          "sha256": "6b4a45fb735bd9ec49aed1d92593254f5482dd5adc7f67104c4b335139b3b528"
         },
         {
           "path": "test/example_device_console_test.dart",
@@ -463,8 +463,8 @@
         },
         {
           "path": "test/support/in_memory_bota_host_api.dart",
-          "byteLength": 22463,
-          "sha256": "06541a4bda754b3c81f38d23c8b60a5cd75d503f67f4ee902d3def36695cceef"
+          "byteLength": 22632,
+          "sha256": "b547b5c9d336d667d9f4569d0b901af3f2b66073b21c5b6d63da1cbc8600ce48"
         },
         {
           "path": "test/workflow_conformance_test.dart",

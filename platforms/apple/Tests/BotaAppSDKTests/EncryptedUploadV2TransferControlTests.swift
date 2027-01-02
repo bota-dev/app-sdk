@@ -714,12 +714,13 @@ private actor TransferControlProbe {
 }
 
 private actor TransferControlCentralDriver: CentralDriver {
+    func connectionIdentity(peripheralID: String) async -> String? { peripheralID }
     let probe: TransferControlProbe
     private(set) var characteristicLog: [String] = []
 
     init(notifications: [Data]) { probe = TransferControlProbe(notifications: notifications) }
 
-    func subscribe(peripheralID: String, serviceUUID: String, characteristicUUID: String) async throws -> AsyncThrowingStream<Data, Error> {
+    func subscribe(peripheralID: String, serviceUUID: String, characteristicUUID: String, afterWrite: Data?) async throws -> AsyncThrowingStream<Data, Error> {
         characteristicLog.append("subscribe:\(serviceUUID):\(characteristicUUID)")
         return try await probe.subscribe(peripheralID: peripheralID)
     }
@@ -740,7 +741,7 @@ private actor TransferControlCentralDriver: CentralDriver {
     func connect(peripheralID: String) async throws { throw CentralDriverError.bluetoothUnavailable }
     func discoverServices(peripheralID: String, serviceUUIDs: [String]) async throws -> [String] { throw CentralDriverError.bluetoothUnavailable }
     func discoverCharacteristics(peripheralID: String, serviceUUIDs: [String]) async throws { throw CentralDriverError.bluetoothUnavailable }
-    func disconnect(peripheralID: String) async throws { throw CentralDriverError.bluetoothUnavailable }
+    func disconnect(peripheralID: String, ifCurrent transport: String?) async throws { throw CentralDriverError.bluetoothUnavailable }
     func read(peripheralID: String, serviceUUID: String, characteristicUUID: String) async throws -> Data { throw CentralDriverError.bluetoothUnavailable }
     func maximumWriteValueLength(peripheralID: String, withResponse: Bool) async throws -> Int { throw CentralDriverError.bluetoothUnavailable }
 }

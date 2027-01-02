@@ -126,11 +126,20 @@ destroyed or replaced runtime cannot publish connection state. Multiple status
 collectors share device notification ownership, so one collector stopping does
 not disable notifications for the others.
 
-After serial verification, connect and reconnect read the standard Device
-Information firmware revision (`180A/2A26`) afresh and report the current
-Android negotiated MTU. An advertisement's cached firmware string is not
-authoritative after OTA. Metadata reads remain within connection ownership;
-failure disconnects the incomplete link without publishing a connected device.
+In the unreleased source, both `connect` overloads and `reconnect` first verify
+the serial and then start or join Android system pairing when necessary.
+Allow up to 60 seconds for pairing and the protected `LINK_SECURITY` read.
+Each connection requires fresh proof, including connections with a retained
+bond and the internal OTA reconnect. Missing firmware support, rejected
+pairing, an invalid proof, timeout or link replacement prevents admission.
+The SDK then reads the Device Information firmware revision (`180A/2A26`)
+on that same connection and reports the negotiated MTU. Starting a new
+connection retires the previous verified session.
+
+For country delivery, the SDK subscribes before writing the signed document.
+Only a matching kind and write ID with a successful device `RESULT` from the
+current COMMIT completes delivery. A GATT write acknowledgement alone cannot
+confirm country delivery.
 
 ## Secure device lifecycle
 

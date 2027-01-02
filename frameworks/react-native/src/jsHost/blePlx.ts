@@ -3,6 +3,7 @@ import type { JsBlePort, JsHostCandidate, JsHostContext, JsHostSubscription } fr
 import { createGeneratedJsCore } from './core';
 import { decodeBotaAdvertisement, formatAdvertisedDeviceName } from '../deviceModel';
 
+const CANCEL_STATE_QUERY_MS = 1_000;
 const SCAN_MODE_LOW_LATENCY = 2; // react-native-ble-plx ScanMode.LowLatency
 
 interface Subscription { remove(): void | Promise<void> }
@@ -325,8 +326,15 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
         })();
         return attempt.cancellation;
       };
+      const reportCancellation = (phase: 'started' | 'completed' | 'failed', error?: unknown) => {
+        try { context.onConnectCancel?.(phase, error); }
+        catch { /* A diagnostic observer never owns native cancellation. */ }
+      };
       const abort = () => {
-        if (!attempt.cancellation && pendingConnects.get(peripheralId) === attempt) void cancelNative();
+        if (!attempt.cancellation && pendingConnects.get(peripheralId) === attempt) {
+          void cancelNative();
+          reportCancellation('started');
+        }
       };
       const attempt: PendingConnect = { retired: false, cancellationFailed: false,
         retire() { attempt.retired = true; abort(); } };
@@ -350,6 +358,29 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
           if (device && pendingConnects.get(peripheralId) === attempt && (cancellationBeforeConnection || attempt.cancellationFailed)) {
             await cancelNative();
           }
+          // On iOS PLX disposes a pending connection and rejects BOTH calls
+          // with OperationCancelled (2). Join both before asking the OS for
+          // proof. Never infer disconnection from an error code alone.
+          let confirmedCancellation = false;
+          if (platform === 'ios' && !attempt.retired && context.signal.aborted && !device &&
+              pendingConnects.get(peripheralId) === attempt && attempt.cancellationFailed &&
+              (connectionError as { errorCode?: number } | null)?.errorCode === 2 &&
+              (cancellationError as { errorCode?: number } | null)?.errorCode === 2) {
+            // Only the read-only proof may time out. Native cancellation and
+            // Connect must both settle before we can release the peripheral.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              confirmedCancellation = await Promise.race([
+                manager.isDeviceConnected?.(peripheralId),
+                new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), CANCEL_STATE_QUERY_MS); }),
+              ]) === false;
+            } catch { /* An unavailable or failed query leaves cleanup uncertain. */ }
+            finally { if (timer !== undefined) clearTimeout(timer); }
+            if (confirmedCancellation && !attempt.retired && pendingConnects.get(peripheralId) === attempt) {
+              attempt.cancellationFailed = false;
+            }
+          }
+          reportCancellation(attempt.cancellationFailed ? 'failed' : 'completed', cancellationError);
           if (pendingConnects.get(peripheralId) === attempt) {
             if (attempt.cancellationFailed && (!attempt.retired || device)) {
               uncertainConnections.add(peripheralId);
@@ -357,6 +388,9 @@ export function createPlatformBlePlxPort(manager: BlePlxManager, platform?: stri
             }
             connected.delete(peripheralId);
             connectionGenerations.delete(peripheralId);
+          }
+          if (confirmedCancellation && !attempt.cancellationFailed) {
+            throw Object.assign(new Error('BLE operation cancelled'), { code: 'cancelled', errorCode: 2 });
           }
           check(context);
           throw radioLoss();

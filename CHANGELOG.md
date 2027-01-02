@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- React Native reads a firmware file's metadata once per transfer pass instead
+  of before every chunk. Bluetooth firmware updates no longer slow down in apps
+  whose file port computes checksums for metadata.
+
+- Android, Apple, Web and React Native recording managers can authorize
+  protected catalogs before data access. A separate recovery operation
+  confirms published audio or relays sealed markers without uploading audio.
+  These extensions require compatible firmware and a scoped backend provider.
+
+- React Native OTA confirmation now filters unrelated BLE advertisements,
+  interrupts a pending connection at its attempt deadline and verifies iOS
+  cancellation receipts before reusing the radio. Optional diagnostics
+  correlate candidates without exporting device identifiers.
+
+- Swift and Kotlin now verify the protected BLE link on each connection,
+  reconnect and firmware update recovery. Flutter uses the same native checks.
+  Devices must support [LINK_SECURITY](FIRMWARE_PROTOCOL.md#ble-link-security).
+  Signed writes, including project country delivery, ignore premature replies
+  and require a matching device success from COMMIT submission onward.
+
 - Swift and Kotlin apps can pass a function to `requestStartRecording` and
   `requestStopRecording` instead of a ready grant. The SDK reads the nonce,
   asks the function for the grant and sends the command while it keeps the

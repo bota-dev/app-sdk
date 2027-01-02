@@ -182,11 +182,59 @@ struct CoreBluetoothPendingCallbacks<Key: Hashable, Value: Sendable> {
     }
 }
 
-final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
-    private struct CharacteristicKey: Hashable {
+/// Confined to the CoreBluetooth queue. Filter at receipt, before the stream
+/// can buffer a notification for a consumer that runs after the write.
+struct BluetoothNotificationSubscription {
+    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+    private var pendingWrite: Data?
+
+    init(_ continuation: AsyncThrowingStream<Data, Error>.Continuation, afterWrite: Data?) {
+        self.continuation = continuation
+        self.pendingWrite = afterWrite
+    }
+
+    mutating func willSubmit(_ data: Data) {
+        if pendingWrite == data { pendingWrite = nil }
+    }
+
+    func yield(_ value: Data) {
+        guard pendingWrite == nil else { return }
+        continuation.yield(value)
+    }
+
+    func finish(throwing error: Error? = nil) {
+        continuation.finish(throwing: error)
+    }
+}
+
+/// Peripheral and characteristic UUIDs can repeat after a reconnect. Only
+/// handles returned by the current discovery may satisfy a pending operation.
+struct CoreBluetoothCharacteristics {
+    struct Key: Hashable {
         let peripheralID: UUID
+        let serviceUUID: CBUUID
         let characteristicUUID: CBUUID
     }
+
+    private var handles: [Key: CBCharacteristic] = [:]
+
+    subscript(key: Key) -> CBCharacteristic? {
+        get { handles[key] }
+        set { handles[key] = newValue }
+    }
+
+    mutating func clear(_ peripheralID: UUID) {
+        handles = handles.filter { $0.key.peripheralID != peripheralID }
+    }
+
+    func currentKey(_ value: CBCharacteristic, peripheralID: UUID, service: CBUUID) -> Key? {
+        let key = Key(peripheralID: peripheralID, serviceUUID: service, characteristicUUID: value.uuid)
+        return handles[key] === value ? key : nil
+    }
+}
+
+final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
+    private typealias CharacteristicKey = CoreBluetoothCharacteristics.Key
 
     private struct CharacteristicDiscovery {
         var remainingServices: Set<CBUUID>
@@ -203,7 +251,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
     private var manager: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
     private var connections = CoreBluetoothConnectionOwnership()
-    private var characteristics: [CharacteristicKey: CBCharacteristic] = [:]
+    private var characteristics = CoreBluetoothCharacteristics()
     private var scanContinuation: AsyncThrowingStream<CentralAdvertisement, Error>.Continuation?
     private var serviceContinuations: [UUID: CheckedContinuation<[String], Error>] = [:]
     private var characteristicDiscoveries: [UUID: CharacteristicDiscovery] = [:]
@@ -211,7 +259,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
     private var readCallbacks = CoreBluetoothPendingCallbacks<CharacteristicKey, Data>()
     private var writeCallbacks = CoreBluetoothPendingCallbacks<CharacteristicKey, Void>()
     private var notificationSetups: [CharacteristicKey: NotificationSetup] = [:]
-    private var subscriptions: [CharacteristicKey: AsyncThrowingStream<Data, Error>.Continuation] = [:]
+    private var subscriptions: [CharacteristicKey: BluetoothNotificationSubscription] = [:]
 
     init(queue: DispatchQueue = DispatchQueue(label: "dev.bota.device-sdk.bluetooth")) {
         self.queue = queue
@@ -317,6 +365,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                     return
                 }
                 peripheral.delegate = self
+                self.characteristics.clear(id)
                 self.serviceContinuations[id] = continuation
                 peripheral.discoverServices(serviceUUIDs.map(CBUUID.init(string:)))
             }
@@ -346,10 +395,16 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
         }
     }
 
-    func disconnect(peripheralID: String) async throws {
+    func disconnect(peripheralID: String, ifCurrent transport: String?) async throws {
         let id = try uuid(peripheralID)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
+                // Compare and cancel on the same queue as didConnect. A new
+                // connection may already have reused the peripheral ID.
+                if let transport, self.connections.identity(id) != transport {
+                    continuation.resume(throwing: CentralDriverError.disconnected(peripheralID))
+                    return
+                }
                 guard let peripheral = self.peripheral(id) else {
                     continuation.resume(throwing: CentralDriverError.peripheralNotFound(peripheralID))
                     return
@@ -375,6 +430,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                 do {
                     let (peripheral, characteristic, key) = try self.characteristic(
                         peripheralID: id,
+                        serviceUUID: serviceUUID,
                         characteristicUUID: characteristicUUID
                     )
                     guard request.isPending else { return }
@@ -422,6 +478,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                 do {
                     let (peripheral, characteristic, key) = try self.characteristic(
                         peripheralID: id,
+                        serviceUUID: serviceUUID,
                         characteristicUUID: characteristicUUID
                     )
                     guard request.isPending else { return }
@@ -435,6 +492,8 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                         request.fail(CoreBluetoothRequestError.characteristicQuarantined)
                         return
                     }
+                    // A device can notify before the write acknowledgement arrives.
+                    self.subscriptions[key]?.willSubmit(data)
                     peripheral.writeValue(data, for: characteristic, type: .withResponse)
                 } catch {
                     request.fail(error)
@@ -448,7 +507,8 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
     func subscribe(
         peripheralID: String,
         serviceUUID: String,
-        characteristicUUID: String
+        characteristicUUID: String,
+        afterWrite: Data?
     ) async throws -> AsyncThrowingStream<Data, Error> {
         let id = try uuid(peripheralID)
         let pair = AsyncThrowingStream<Data, Error>.makeStream()
@@ -457,10 +517,11 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                 do {
                     let (peripheral, characteristic, key) = try self.characteristic(
                         peripheralID: id,
+                        serviceUUID: serviceUUID,
                         characteristicUUID: characteristicUUID
                     )
                     self.subscriptions[key]?.finish()
-                    self.subscriptions[key] = pair.continuation
+                    self.subscriptions[key] = BluetoothNotificationSubscription(pair.continuation, afterWrite: afterWrite)
                     self.notificationSetups[key] = NotificationSetup(enabling: true, continuation: continuation)
                     peripheral.setNotifyValue(true, for: characteristic)
                 } catch {
@@ -478,6 +539,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
                 do {
                     let (peripheral, characteristic, key) = try self.characteristic(
                         peripheralID: id,
+                        serviceUUID: serviceUUID,
                         characteristicUUID: characteristicUUID
                     )
                     self.notificationSetups[key] = NotificationSetup(enabling: false, continuation: continuation)
@@ -506,6 +568,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
 
     private func characteristic(
         peripheralID: UUID,
+        serviceUUID: String,
         characteristicUUID: String
     ) throws -> (CBPeripheral, CBCharacteristic, CharacteristicKey) {
         guard let peripheral = peripheral(peripheralID) else {
@@ -513,6 +576,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
         }
         let key = CharacteristicKey(
             peripheralID: peripheralID,
+            serviceUUID: CBUUID(string: serviceUUID),
             characteristicUUID: CBUUID(string: characteristicUUID)
         )
         guard let characteristic = characteristics[key] else {
@@ -522,6 +586,7 @@ final class CoreBluetoothDriver: NSObject, CentralDriver, @unchecked Sendable {
     }
 
     private func failPending(_ id: UUID, error: Error) {
+        characteristics.clear(id)
         connections.failPending(id, error: error)
         serviceContinuations.removeValue(forKey: id)?.resume(throwing: error)
         characteristicDiscoveries.removeValue(forKey: id)?.continuation.resume(throwing: error)
@@ -614,14 +679,17 @@ extension CoreBluetoothDriver: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         let id = peripheral.identifier
-        guard var discovery = characteristicDiscoveries[id] else { return }
+        guard var discovery = characteristicDiscoveries[id],
+              discovery.remainingServices.contains(service.uuid),
+              peripheral.services?.contains(where: { $0 === service }) == true else { return }
         if let error {
             characteristicDiscoveries[id] = nil
             discovery.continuation.resume(throwing: error)
             return
         }
         for characteristic in service.characteristics ?? [] {
-            characteristics[CharacteristicKey(peripheralID: id, characteristicUUID: characteristic.uuid)] = characteristic
+            let key = CharacteristicKey(peripheralID: id, serviceUUID: service.uuid, characteristicUUID: characteristic.uuid)
+            characteristics[key] = characteristic
         }
         discovery.remainingServices.remove(service.uuid)
         if discovery.remainingServices.isEmpty {
@@ -632,8 +700,13 @@ extension CoreBluetoothDriver: CBPeripheralDelegate {
         }
     }
 
+    private func currentKey(_ peripheral: CBPeripheral, _ characteristic: CBCharacteristic) -> CharacteristicKey? {
+        guard let service = characteristic.service else { return nil }
+        return characteristics.currentKey(characteristic, peripheralID: peripheral.identifier, service: service.uuid)
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        let key = CharacteristicKey(peripheralID: peripheral.identifier, characteristicUUID: characteristic.uuid)
+        guard let key = currentKey(peripheral, characteristic) else { return }
         switch readCallbacks.take(for: key, hasActiveSubscription: subscriptions[key] != nil) {
         case .ignored:
             return
@@ -655,13 +728,13 @@ extension CoreBluetoothDriver: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        let key = CharacteristicKey(peripheralID: peripheral.identifier, characteristicUUID: characteristic.uuid)
+        guard let key = currentKey(peripheral, characteristic) else { return }
         guard case .pending(let request) = writeCallbacks.take(for: key) else { return }
         if let error { request.fail(error) } else { request.succeed(()) }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        let key = CharacteristicKey(peripheralID: peripheral.identifier, characteristicUUID: characteristic.uuid)
+        guard let key = currentKey(peripheral, characteristic) else { return }
         guard let setup = notificationSetups.removeValue(forKey: key) else { return }
         if let error {
             subscriptions.removeValue(forKey: key)?.finish(throwing: error)

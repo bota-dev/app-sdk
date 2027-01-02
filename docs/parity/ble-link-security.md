@@ -1,6 +1,6 @@
-# BLE link security in the generated React Native runtime
+# BLE link security across mobile SDKs
 
-The first-party App connection boundary requires system BLE pairing and a fresh
+Mobile SDK connections require system BLE pairing and a fresh
 protected GATT read before exposing a connected device or running initialization
 writes. This implements BLE-SEC-01 / SD-BLE-SEC-01. The wire contract and firmware
 responsibilities are in [FIRMWARE_PROTOCOL.md](../../FIRMWARE_PROTOCOL.md#ble-link-security).
@@ -59,7 +59,23 @@ read-back, business PAIRED and cloud confirm remain unchanged. Pairing does not
 make a phone the business owner. Advertising, service discovery and standard
 public SN verification are outside the protected business-data exchange.
 
-## Runtime and OS ownership
+## Native connections and Flutter
+
+Swift and Kotlin keep the connection private until they verify the public
+serial, complete OS security negotiation, validate a fresh protected
+`LINK_SECURITY` read through Rust and read the firmware revision on the same
+link. A retained Android bond still requires a new proof. On Apple platforms
+CoreBluetooth handles the system prompt when reading the protected value.
+Reconnecting to the same peripheral and the reconnect inside OTA recovery
+both require another check. The security step has a 60-second deadline.
+
+Flutter awaits the native operation and forwards errors. Apps should await
+connection success before starting Wi-Fi setup. They never need to initiate a
+separate pairing flow or manufacture a proof. Existing Wi-Fi operations keep
+their own current-link checks. [Device acceptance](#release-and-device-acceptance)
+is required before rolling these changes out to existing fleets.
+
+## React Native runtime and OS ownership
 
 Use `createSecureBlePlxPort(manager, { platform, bonding })` with the generated
 `/runtime`. Android supplies the optional native `BotaBleSecurity` TurboModule
@@ -70,8 +86,8 @@ React Native imports. Both native distributions must pass their consumer builds
 and strict permission lint. Each declares its Bluetooth permissions rather than
 relying on transitive AAR manifests; check the OS permission immediately before bonding
 operations and handle revocation during the request.
-iOS passes no Android bridge. The generic `createBlePlxPort` and independent
-Android/Apple SDK facades do not automatically opt into this new RN admission.
+iOS passes no Android bridge. The generic `createBlePlxPort` remains a
+low-level transport. Use the secure port for the generated runtime.
 
 The generated adapter awaits `ensureSecure` at its common adoption point for
 initial connect, reconnect and post-OTA reconnect, before identity metadata,

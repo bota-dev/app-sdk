@@ -41,7 +41,13 @@ if [[ "$public_repository" == false ]]; then
   arguments+=("-PbotaSdkRepository=$repository")
 fi
 
-"$GRADLEW" -p "$FIXTURE" --refresh-dependencies "${arguments[@]}" \
+# Gradle always reads a local repository directly. Only the public one needs a refresh, which asks
+# Maven Central about every library again and can hit its rate limit.
+build_arguments=("${arguments[@]}")
+if [[ "$public_repository" == true ]]; then
+  build_arguments+=(--refresh-dependencies)
+fi
+"$GRADLEW" -p "$FIXTURE" "${build_arguments[@]}" \
   :app:assembleDebug :app:assembleDebugAndroidTest >/dev/null
 if [[ "$compile_only" == true ]]; then
   echo "Android consumer compiled against Bota Android SDK $version"

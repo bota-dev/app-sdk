@@ -41,7 +41,8 @@ final class EncryptedUploadV2SignedBlobWriterTests: XCTestCase {
         let probe = SignedBlobTransportProbe(
             maximumFrameBytes: 80,
             resultNotifications: [
-                Self.result(kind: 1, writeID: 9, status: 0),
+                Self.result(kind: 1, writeID: 7, status: 19),
+                Self.result(kind: 2, writeID: 9, status: 19),
                 Self.result(kind: 2, writeID: 7, status: 0),
             ]
         )
@@ -59,6 +60,45 @@ final class EncryptedUploadV2SignedBlobWriterTests: XCTestCase {
         XCTAssertEqual(snapshot.frames.last?.first, 0x62)
         XCTAssertEqual(snapshot.calls.last, .unsubscribe)
         XCTAssertEqual(snapshot.calls.filter { $0 == .unsubscribe }.count, 1)
+    }
+
+    func testOnlyExactCommitOpensBufferedResultStreamBeforeAcknowledgement() async throws {
+        let pair = AsyncThrowingStream<Data, Error>.makeStream()
+        let mapper = try CoreModelMapper()
+        let commit = try mapper.createEncryptedUploadV2SignedBlobCommit(kind: 8, writeID: 7)
+        var subscription = BluetoothNotificationSubscription(pair.continuation, afterWrite: commit)
+        subscription.willSubmit(try mapper.createEncryptedUploadV2SignedBlobCommit(kind: 8, writeID: 9))
+        subscription.yield(Self.result(kind: 8, writeID: 7, status: 19))
+        subscription.willSubmit(commit)
+        let result = Self.result(kind: 8, writeID: 7, status: 0)
+        subscription.yield(result)
+        subscription.finish()
+        // Consume only after both notifications to reproduce a delayed task.
+        var received: [Data] = []
+        for try await frame in pair.stream { received.append(frame) }
+        XCTAssertEqual(received, [result])
+    }
+
+    func testEarlySuccessCannotMaskMatchingCommitRejection() async throws {
+        let probe = SignedBlobTransportProbe(
+            maximumFrameBytes: 80,
+            resultNotifications: [Self.result(kind: 8, writeID: 7, status: 19)],
+            earlyResult: Self.result(kind: 8, writeID: 7, status: 0)
+        )
+        let writer = try Self.writer(probe: probe)
+        do {
+            try await writer.send(
+                peripheralID: "peripheral-1", kind: 8, writeID: 7,
+                document: Data(repeating: 0x5a, count: 264), maximumDocumentBytes: 1_024
+            )
+            XCTFail("An earlier RESULT must not mask the rejection returned during COMMIT")
+        } catch let error as BotaSDKError {
+            XCTAssertEqual(error.code, .protocolRejected)
+            XCTAssertEqual(error.protocolStatus, 19)
+        }
+        let snapshot = await probe.snapshot()
+        XCTAssertEqual(snapshot.frames.last?.first, 0x62)
+        XCTAssertEqual(snapshot.calls.last, .unsubscribe)
     }
 
     func testMatchingDeviceRejectionFailsWithoutSendingAnotherTerminalFrame() async throws {
@@ -137,7 +177,11 @@ final class EncryptedUploadV2SignedBlobWriterTests: XCTestCase {
     }
 
     func testResultTimeoutAbortsOwnerAndUnsubscribes() async throws {
-        let probe = SignedBlobTransportProbe(maximumFrameBytes: 80, resultNotifications: [])
+        let probe = SignedBlobTransportProbe(
+            maximumFrameBytes: 80,
+            resultNotifications: [],
+            earlyResult: Self.result(kind: 2, writeID: 7, status: 0)
+        )
         let writer = try Self.writer(probe: probe)
 
         do {
@@ -332,8 +376,8 @@ final class EncryptedUploadV2SignedBlobWriterTests: XCTestCase {
             maximumWriteLength: { peripheralID in
                 try await probe.maximumWriteLength(peripheralID: peripheralID)
             },
-            subscribe: { peripheralID in
-                try await probe.subscribe(peripheralID: peripheralID)
+            subscribe: { peripheralID, commit in
+                try await probe.subscribe(peripheralID: peripheralID, afterWrite: commit)
             },
             write: { peripheralID, data in
                 try await probe.write(peripheralID: peripheralID, data: data)
@@ -387,6 +431,7 @@ private enum SignedBlobProbeError: Error {
 private actor SignedBlobTransportProbe {
     private let maximumFrameBytes: Int
     private let resultNotifications: [Data]
+    private let earlyResult: Data?
     private let failWriteIndex: Int?
     private let suspendMaximumWriteLength: Bool
     private var suspendWriteCode: UInt8?
@@ -396,13 +441,14 @@ private actor SignedBlobTransportProbe {
     private var maximumWriteLengthContinuation: CheckedContinuation<Int, Never>?
     private var suspendedWriteContinuation: CheckedContinuation<Void, Error>?
     private var suspendedUnsubscribeContinuation: CheckedContinuation<Void, Error>?
-    private var continuation: AsyncThrowingStream<Data, Error>.Continuation?
+    private var continuation: BluetoothNotificationSubscription?
     private var calls: [SignedBlobTransportCall] = []
     private var frames: [Data] = []
 
     init(
         maximumFrameBytes: Int,
         resultNotifications: [Data],
+        earlyResult: Data? = nil,
         failWriteIndex: Int? = nil,
         suspendMaximumWriteLength: Bool = false,
         suspendWriteCode: UInt8? = nil,
@@ -411,6 +457,7 @@ private actor SignedBlobTransportProbe {
     ) {
         self.maximumFrameBytes = maximumFrameBytes
         self.resultNotifications = resultNotifications
+        self.earlyResult = earlyResult
         self.failWriteIndex = failWriteIndex
         self.suspendMaximumWriteLength = suspendMaximumWriteLength
         self.suspendWriteCode = suspendWriteCode
@@ -433,9 +480,11 @@ private actor SignedBlobTransportProbe {
         maximumWriteLengthContinuation = nil
     }
 
-    func subscribe(peripheralID: String) throws -> AsyncThrowingStream<Data, Error> {
+    func subscribe(peripheralID: String, afterWrite: Data) throws -> AsyncThrowingStream<Data, Error> {
         calls.append(.subscribe)
-        return AsyncThrowingStream { continuation in self.continuation = continuation }
+        let pair = AsyncThrowingStream<Data, Error>.makeStream()
+        continuation = BluetoothNotificationSubscription(pair.continuation, afterWrite: afterWrite)
+        return pair.stream
     }
 
     func write(peripheralID: String, data: Data) async throws {
@@ -446,12 +495,14 @@ private actor SignedBlobTransportProbe {
             didFailWrite = true
             throw SignedBlobProbeError.writeFailed
         }
+        continuation?.willSubmit(data)
         if data.first == suspendWriteCode {
             try await withCheckedThrowingContinuation { suspendedWriteContinuation = $0 }
         }
         if writeDelayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: writeDelayNanoseconds)
         }
+        if data.first == 0x61, let earlyResult { continuation?.yield(earlyResult) }
         if data.first == 0x62 {
             resultNotifications.forEach { continuation?.yield($0) }
             if !resultNotifications.isEmpty {

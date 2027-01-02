@@ -66,6 +66,12 @@ extension CoreWorkflowRunning {
 extension CoreEngineActor: CoreWorkflowRunning {}
 
 struct DeviceRuntime: Sendable {
+    func directSubscribe(
+        _ peripheralID: String, _ service: String, _ characteristic: String, afterWrite: Data? = nil
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        try await subscribe(peripheralID, service, characteristic, afterWrite)
+    }
+
     let engine: any CoreWorkflowRunning
     let capabilities: CoreCapabilities
     let authorize: @Sendable (BotaOperation) throws -> Void
@@ -74,12 +80,13 @@ struct DeviceRuntime: Sendable {
     let operations: DeviceOperationCoordinator
     let disconnect: @Sendable (String) async throws -> Void
     let connectionIdentity: @Sendable (String) async -> String?
+    let disconnectIfCurrent: @Sendable (String, String) async throws -> Void
     let readStatus: @Sendable (String) async throws -> DeviceStatus
     let statusUpdates: @Sendable (String) async throws -> AsyncThrowingStream<DeviceStatus, Error>
     let stopStatusUpdates: @Sendable (String) async throws -> Void
     let directRead: @Sendable (String, String, String) async throws -> Data
     let directWrite: @Sendable (String, String, String, Data) async throws -> Void
-    let directSubscribe: @Sendable (String, String, String) async throws -> AsyncThrowingStream<Data, Error>
+    private let subscribe: @Sendable (String, String, String, Data?) async throws -> AsyncThrowingStream<Data, Error>
     let directUnsubscribe: @Sendable (String, String, String) async throws -> Void
     let decodeDiagnosticEvents: @Sendable (Data) throws -> DeviceDiagnosticsBatch?
     let createDiagnosticCommand: @Sendable (String?) throws -> Data
@@ -142,6 +149,7 @@ struct DeviceRuntime: Sendable {
         operations: DeviceOperationCoordinator = DeviceOperationCoordinator(),
         disconnect: @escaping @Sendable (String) async throws -> Void,
         connectionIdentity: @escaping @Sendable (String) async -> String? = { _ in nil },
+        disconnectIfCurrent: (@Sendable (String, String) async throws -> Void)? = nil,
         readStatus: @escaping @Sendable (String) async throws -> DeviceStatus = { _ in
             throw NativeHostError.missingResource("device status")
         },
@@ -155,7 +163,7 @@ struct DeviceRuntime: Sendable {
         directWrite: @escaping @Sendable (String, String, String, Data) async throws -> Void = { _, _, _, _ in
             throw NativeHostError.missingResource("direct device write")
         },
-        directSubscribe: @escaping @Sendable (String, String, String) async throws -> AsyncThrowingStream<Data, Error> = { _, _, _ in
+        directSubscribe: @escaping @Sendable (String, String, String, Data?) async throws -> AsyncThrowingStream<Data, Error> = { _, _, _, _ in
             throw NativeHostError.missingResource("direct device subscription")
         },
         directUnsubscribe: @escaping @Sendable (String, String, String) async throws -> Void = { _, _, _ in },
@@ -279,12 +287,16 @@ struct DeviceRuntime: Sendable {
         self.operations = operations
         self.disconnect = disconnect
         self.connectionIdentity = connectionIdentity
+        self.disconnectIfCurrent = disconnectIfCurrent ?? { id, expected in
+            guard await connectionIdentity(id) == expected else { return }
+            try await disconnect(id)
+        }
         self.readStatus = readStatus
         self.statusUpdates = statusUpdates
         self.stopStatusUpdates = stopStatusUpdates
         self.directRead = directRead
         self.directWrite = directWrite
-        self.directSubscribe = directSubscribe
+        self.subscribe = directSubscribe
         self.directUnsubscribe = directUnsubscribe
         self.decodeDiagnosticEvents = decodeDiagnosticEvents
         self.createDiagnosticCommand = createDiagnosticCommand
@@ -341,7 +353,9 @@ extension CoreCapabilities {
 public actor DeviceManager {
     private struct ActiveOperation {
         let cancellationID: UUID
-        var task: Task<Void, Never>?
+        let operation: BotaOperation
+        var cancelled = false
+        var cancelTask: (@Sendable () -> Void)?
     }
 
     private struct StatusObserver {
@@ -354,7 +368,10 @@ public actor DeviceManager {
     private var presence = ConnectionClientPresence()
     private var presenceGeneration = UUID()
     private var activeOperation: ActiveOperation?
-    private var connectedDevice: ConnectedDevice?
+    // Presence can expire independently. Keep the verified transport for
+    // conditional cleanup until another connection has taken ownership.
+    private var verifiedConnection: (device: ConnectedDevice, transport: String)?
+    private var connectedDevice: ConnectedDevice? { verifiedConnection?.device }
     private var connectionObservers: [UUID: AsyncStream<ConnectedDevice?>.Continuation] = [:]
     private var statusObservers: [UUID: StatusObserver] = [:]
 
@@ -386,7 +403,7 @@ public actor DeviceManager {
     func detach() async {
         stopClientPresence()
         if let activeOperation {
-            activeOperation.task?.cancel()
+            activeOperation.cancelTask?()
             try? await runtime?.engine.cancel(activeOperation.cancellationID)
             await runtime?.operations.end(activeOperation.cancellationID)
         }
@@ -394,7 +411,7 @@ public actor DeviceManager {
         if let connectedDevice { try? await runtime?.disconnect(connectedDevice.id) }
         await runtime?.connection.clear()
         activeOperation = nil
-        connectedDevice = nil
+        verifiedConnection = nil
         runtime = nil
         connectionObservers.values.forEach { $0.finish() }
         connectionObservers.removeAll()
@@ -440,7 +457,7 @@ public actor DeviceManager {
             }
             await finishOperation(cancellationID)
         }
-        activeOperation?.task = task
+        activeOperation?.cancelTask = { task.cancel() }
         pair.continuation.onTermination = { @Sendable _ in
             Task { await self.cancelIfActive(cancellationID) }
         }
@@ -453,7 +470,7 @@ public actor DeviceManager {
             await stopAllStatusObservers()
             try await runtime.disconnect(connectedDevice.id)
             await runtime.connection.clear()
-            self.connectedDevice = nil
+            verifiedConnection = nil
             publishConnection()
         }
         return try await runConnection(
@@ -474,7 +491,7 @@ public actor DeviceManager {
             await stopAllStatusObservers()
             try await runtime.disconnect(connectedDevice.id)
             await runtime.connection.clear()
-            self.connectedDevice = nil
+            verifiedConnection = nil
             publishConnection()
         }
         return try await runConnection(
@@ -513,17 +530,21 @@ public actor DeviceManager {
         await stopAllStatusObservers()
         try await runtime.disconnect(connectedDevice.id)
         await runtime.connection.clear()
-        self.connectedDevice = nil
+        verifiedConnection = nil
         publishConnection()
     }
 
     public func cancelCurrentOperation() async throws {
         guard let activeOperation else { return }
         let runtime = try configuredRuntime()
-        activeOperation.task?.cancel()
+        self.activeOperation?.cancelled = true
+        activeOperation.cancelTask?()
         try await runtime.engine.cancel(activeOperation.cancellationID)
-        self.activeOperation = nil
-        await runtime.operations.end(activeOperation.cancellationID)
+        // A cancelled connection still owns the peripheral until runConnection
+        // has retired the pending protected read and disconnected that link.
+        if activeOperation.operation == .discover {
+            await finishOperation(activeOperation.cancellationID)
+        }
     }
 
     public func connectionUpdates() -> AsyncStream<ConnectedDevice?> {
@@ -585,14 +606,20 @@ public actor DeviceManager {
 
     private func runConnection(_ command: CoreCommand, source: DiscoveredDevice?) async throws -> ConnectedDevice {
         let generation = presenceGeneration
-        let runtime = try await beginOperation(
-            cancellationID: command.cancellationID,
-            operation: command.kind == UInt32(BOTA_DEVICE_SDK_V1_COMMAND_RECONNECT) ? .reconnect : .connect
-        )
+        let operation: BotaOperation = command.kind == UInt32(BOTA_DEVICE_SDK_V1_COMMAND_RECONNECT) ? .reconnect : .connect
+        let runtime = try await beginOperation(cancellationID: command.cancellationID, operation: operation)
+        let previous = verifiedConnection
         presence.disconnected(sessionID: presence.sessionID)
+        if previous != nil {
+            verifiedConnection = nil
+            await runtime.connection.clear()
+            publishConnection()
+            await stopAllStatusObservers()
+        }
         var established: ConnectedDevice?
-        var transportIdentity: String?
+        var admission: BLELinkAdmission?
         do {
+            try requireActiveConnection(command, generation: generation)
             let notifications = await runtime.engine.run(command, capabilities: runtime.capabilities)
             for try await notification in notifications {
                 switch notification.kind {
@@ -600,50 +627,73 @@ public actor DeviceManager {
                     established = try Self.connectedDevice(notification, source: source)
                 case .failed:
                     throw Self.publicError(notification)
+                case .cancelled:
+                    throw CancellationError()
                 case .started, .deviceDiscovered, .progress, .retrying,
                      .deviceUploadPreserved, .bleFallbackReady, .firmwareProgress,
                      .deviceLog, .streamingPaused, .streamingResumed, .streamingCompleted,
-                     .encryptedUploadV2Staged, .completed, .cancelled:
+                     .encryptedUploadV2Staged, .completed:
                     break
                 }
             }
-            if var device = established {
-                let firmware = try await runtime.directRead(
-                    device.id, BotaBluetoothUUIDs.deviceInformationService, BotaBluetoothUUIDs.firmwareRevision
-                )
-                device.firmwareVersion = String(decoding: firmware, as: UTF8.self)
-                    .replacingOccurrences(of: "\0", with: "")
-                device.mtu = try await runtime.connectionMtu(device.id)
-                transportIdentity = await runtime.connectionIdentity(device.id)
-                try Task.checkCancellation()
-                guard generation == presenceGeneration,
-                      activeOperation?.cancellationID == command.cancellationID else {
-                    throw CancellationError()
-                }
-                established = device
+            guard var device = established else {
+                throw BotaSDKError(code: .connectionFailed, operation: operation, retryable: true,
+                                   detail: "connection completed without verified identity")
             }
+            let id = device.id
+            let link = try await BLELinkAdmission(operation: operation) { await runtime.connectionIdentity(id) }
+            admission = link
+            try requireActiveConnection(command, generation: generation)
+
+            // The core has finished serial verification. Cancellation must also
+            // cancel the pending CoreBluetooth read while iOS prompts for pairing.
+            let task = Task {
+                try await link.verify(delay: runtime.delay) { service, characteristic in
+                    try await runtime.directRead(id, service, characteristic)
+                }
+                let firmware = try await runtime.directRead(
+                    id, BotaBluetoothUUIDs.deviceInformationService, BotaBluetoothUUIDs.firmwareRevision
+                )
+                try await link.requireCurrent()
+                let mtu = try await runtime.connectionMtu(id)
+                return (firmware, mtu)
+            }
+            activeOperation?.cancelTask = { task.cancel() }
+            let (firmware, mtu) = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            try await link.requireCurrent()
+            try requireActiveConnection(command, generation: generation)
+            device.firmwareVersion = String(decoding: firmware, as: UTF8.self)
+                .replacingOccurrences(of: "\0", with: "")
+            device.mtu = mtu
+            presence.connected(deviceID: id, transportID: link.transport)
+            verifiedConnection = (device, link.transport)
+            await runtime.connection.set(device)
+            publishConnection()
+            await finishOperation(command.cancellationID)
+            return device
         } catch {
-            if let established { try? await runtime.disconnect(established.id) }
+            if let established, let admission {
+                try? await runtime.disconnectIfCurrent(established.id, admission.transport)
+            } else if let previous {
+                // A cancelled or unsuccessful scan can end before the core
+                // owns a candidate. Retire only our original radio owner.
+                try? await runtime.disconnectIfCurrent(previous.device.id, previous.transport)
+            }
             await finishOperation(command.cancellationID)
             throw Self.publicError(error)
         }
-        guard let established else {
-            await finishOperation(command.cancellationID)
-            throw BotaSDKError(
-                code: .connectionFailed,
-                operation: command.kind == UInt32(BOTA_DEVICE_SDK_V1_COMMAND_RECONNECT) ? .reconnect : .connect,
-                retryable: true,
-                detail: "connection completed without verified identity"
-            )
+    }
+
+    private func requireActiveConnection(_ command: CoreCommand, generation: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == presenceGeneration, activeOperation?.cancellationID == command.cancellationID,
+              activeOperation?.cancelled == false else {
+            throw CancellationError()
         }
-        if generation == presenceGeneration, let transportIdentity {
-            presence.connected(deviceID: established.id, transportID: transportIdentity)
-        }
-        connectedDevice = established
-        await runtime.connection.set(established)
-        publishConnection()
-        await finishOperation(command.cancellationID)
-        return established
     }
 
     private func configuredRuntime() throws -> DeviceRuntime {
@@ -672,7 +722,7 @@ public actor DeviceManager {
             )
         }
         try await runtime.operations.begin(cancellationID, operation: operation)
-        activeOperation = ActiveOperation(cancellationID: cancellationID)
+        activeOperation = ActiveOperation(cancellationID: cancellationID, operation: operation)
         return runtime
     }
 
@@ -685,7 +735,7 @@ public actor DeviceManager {
 
     private func cancelIfActive(_ cancellationID: UUID) async {
         guard activeOperation?.cancellationID == cancellationID else { return }
-        activeOperation?.task?.cancel()
+        activeOperation?.cancelTask?()
         try? await runtime?.engine.cancel(cancellationID)
         activeOperation = nil
         await runtime?.operations.end(cancellationID)

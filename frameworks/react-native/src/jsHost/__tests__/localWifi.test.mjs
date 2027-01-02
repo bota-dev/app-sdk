@@ -624,7 +624,8 @@ async function exerciseUpload(publicEntry, disabledAt, markerCase) {
     Object.assign(ports, { apiVersion:1, platform:'test' });
     Object.assign(ports.ble, { async scan(){return {async remove(){}};},async connect(){},async discoverServices(){},async disconnect(){},async getMtu(){return 185;},
       async read(address,...args){
-        if(address.characteristicUuid===metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT) {
+        if(address.characteristicUuid===metadata.CHAR_RECORDING_ACCESS_CHALLENGE ||
+           address.characteristicUuid===metadata.CHAR_STORAGE_TRANSFER_CAPABILITIES_EXT) {
           throw Object.assign(new Error('Optional extension absent'),{code:'characteristic_not_found',...address});
         }
         return values.get(address.characteristicUuid) ?? priorRead(address,...args);

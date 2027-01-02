@@ -16,6 +16,8 @@ export class JsFileEffects {
   private readonly namespace: string;
   private readonly sinks = new Map<string, SinkState>();
   private readonly firmware = new Map<string, OpaqueHostHandle>();
+  /** Host metadata may hash the whole file, so its size is read once per pass over the blob. */
+  private firmwareSize?: { downloadId: string; cancellationId: string; size: string };
   private readonly acquireWritable?: (handle: OpaqueHostHandle) => () => void;
   private readonly onFirmwareDiagnostic?: (event: Readonly<JsFirmwareDiagnostic>) => void | Promise<void>;
 
@@ -33,12 +35,14 @@ export class JsFileEffects {
     this.validateHandle(handle, 'firmware');
     if (this.firmware.has(downloadId)) throw new BotaJsHostError('duplicate_firmware_blob', 'UpdateFirmware');
     this.firmware.set(downloadId, Object.freeze({ ...handle }));
+    this.firmwareSize = undefined;
   }
 
   /** Drop the operation registration; retained recovery bytes are not deleted. */
   releaseFirmware(downloadId: string): void {
     uint64(downloadId);
     this.firmware.delete(downloadId);
+    this.firmwareSize = undefined;
   }
 
   recordingSink: JsEffectHandler = async (effect, context): Promise<JsValue> => {
@@ -113,8 +117,14 @@ export class JsFileEffects {
     let stage: 'blob_metadata' | 'blob_read' = 'blob_metadata';
     let size: string | undefined;
     try {
-      const metadata = await this.files.metadata(handle, context);
-      size = uint64(metadata.durableUnits);
+      const known = this.firmwareSize;
+      if (offset !== '0' && known?.downloadId === id && known.cancellationId === context.cancellationId) {
+        size = known.size;
+      } else {
+        const metadata = await this.files.metadata(handle, context);
+        size = uint64(metadata.durableUnits);
+        this.firmwareSize = { downloadId: id, cancellationId: context.cancellationId, size };
+      }
       if (offset === '0') reportFirmwareDiagnostic({ onFirmwareDiagnostic: this.onFirmwareDiagnostic }, context,
         { ...evidence, stage, phase: 'completed', fileSize: size });
       if (BigInt(offset) > BigInt(size)) throw new BotaJsHostError('invalid_firmware_read_bound', context.operation);

@@ -84,10 +84,18 @@ internal class DeviceRuntime(
     val connection: DeviceConnectionRegistry = DeviceConnectionRegistry(),
     val connectionIdentity: (String) -> String? = { null },
     val connectionMtu: (String) -> Int = { 23 },
+    val serialConnectionIdentity: (String, UUID) -> String? = { id, _ -> connectionIdentity(id) },
+    val disconnectGeneration: suspend (String, String) -> Unit = { id, identity ->
+        if (connectionIdentity(id) == identity) disconnect(id)
+    },
+    val ensureBond: suspend (String, String, BotaOperation) -> Unit = { _, _, _ -> error("BLE bonding unavailable") },
     val confirmedDisconnects: Flow<ConfirmedBluetoothDisconnect> = kotlinx.coroutines.flow.emptyFlow(),
     val operations: DeviceOperationCoordinator = DeviceOperationCoordinator(),
     val directRead: suspend (String, UUID, UUID) -> ByteArray = { _, _, _ ->
         error("direct read unavailable")
+    },
+    val readOnLink: suspend (String, String, UUID, UUID) -> ByteArray = { id, _, service, uuid ->
+        directRead(id, service, uuid)
     },
     val directWrite: suspend (String, UUID, UUID, ByteArray) -> Unit = { _, _, _, _ ->
         error("direct write unavailable")
@@ -219,7 +227,6 @@ internal class DeviceRuntime(
                 val permissions = BluetoothPermissionChecker(Build.VERSION.SDK_INT) { permission ->
                     context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
                 }
-                val bluetooth = BluetoothGattHost(driver, permissions)
                 val persistenceJournals = AtomicFileJournalStore(File(root, "state"))
                 val persistence = AtomicFilePersistenceHost(persistenceJournals)
                 val secureStorage = AndroidKeystoreSecureStorageHost(context, rootDirectory = File(root, "secrets"))
@@ -228,6 +235,7 @@ internal class DeviceRuntime(
                 val recordingSink = FileRecordingSinkHost(networkClient = networkClient).also { closeActions += it::close }
                 val firmwareBlob = FileFirmwareBlobHost().also { closeActions += it::close }
                 val mapper = CoreModelMapper().also { closeActions += it::close }
+                val bluetooth = BluetoothGattHost(driver, permissions, mapper = mapper)
                 val connection = DeviceConnectionRegistry()
                 val encryptedMaterial = EncryptedUploadV2MaterialRegistry(mapper::encryptedUploadV2ManifestLength)
                 val encryptedCheckpoint = EncryptedUploadV2CheckpointStore(
@@ -381,6 +389,19 @@ internal class DeviceRuntime(
                     },
                     connectionIdentity = { peripheralId ->
                         runCatching { driver.connectionGeneration(peripheralId).toString() }.getOrNull()
+                    },
+                    serialConnectionIdentity = bluetooth::serialConnectionIdentity,
+                    disconnectGeneration = { peripheral, identity ->
+                        val generation = identity.toLong()
+                        driver.disconnectGeneration(peripheral, generation)
+                        resetEncryptedUploadOwnership(ConfirmedBluetoothDisconnect(peripheral, generation))
+                    },
+                    ensureBond = { peripheral, identity, operation ->
+                        permissions.requireConnect(operation)
+                        driver.ensureBond(peripheral, identity.toLong())
+                    },
+                    readOnLink = { peripheral, identity, service, uuid ->
+                        driver.readOnLink(peripheral, identity.toLong(), service, uuid)
                     },
                     confirmedDisconnects = disconnectEvents,
                     readStatus = { peripheralId ->

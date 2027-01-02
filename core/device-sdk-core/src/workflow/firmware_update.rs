@@ -38,6 +38,9 @@ const RECONNECT_RETRY_ID: u64 = 104;
 const RECONNECT_RETRY_MS: u64 = 1_000;
 const RESPONSE_TIMEOUT_ID: u64 = 105;
 const RESPONSE_TIMEOUT_MS: u64 = 30_000;
+// Apple and Android report a rejected protected link check through the
+// existing BLE_FAILED platform code on the version read after reconnect.
+const LINK_SECURITY_REJECTED_PLATFORM_CODE: i64 = -5306;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -886,6 +889,27 @@ impl WorkflowReducer for FirmwareUpdateWorkflow {
                 return Ok(Vec::new());
             }
             return self.handle_status_notification(value, context);
+        }
+
+        // Retrying a rejected link would reopen pairing on every reconnect.
+        if self.phase == Phase::ReadingVersion
+            && Some(event.request_id) == self.write_request_id
+            && matches!(
+                event.kind,
+                HostEventKind::Ble(BleEvent::Failed {
+                    platform_code: Some(LINK_SECURITY_REJECTED_PLATFORM_CODE),
+                })
+            )
+        {
+            return Ok(self.fail(
+                DeviceSdkError::new(
+                    ErrorCode::ProtocolRejected,
+                    Operation::UpdateFirmware,
+                    false,
+                )
+                .with_detail("BLE link security verification failed after firmware reconnect"),
+                context,
+            ));
         }
 
         if matches!(
