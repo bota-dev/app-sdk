@@ -1391,6 +1391,8 @@ private final class AdapterTestFlutterApi: BotaFlutterApiProtocol, @unchecked Se
   private var states: [Bool] = []
   var handoverEvents: [Bool] { lock.withLock { states } }
   func onHandoverState(operationId: String, active: Bool) async throws {
+    // A slow first state must not let the next one overtake it.
+    if !active { try await Task.sleep(nanoseconds: 50_000_000) }
     lock.withLock { states.append(active) }
   }
 
