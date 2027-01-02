@@ -21,6 +21,10 @@ generated artifact. Job selection and build time are in
   CI and license workflows. CI concurrency must preserve every main run and
   cancel only superseded pull-request runs.
 - Run Android unit tests separately from parallel lint and APK assembly.
+- Do not pass `--refresh-dependencies` to an Android consumer build that reads the
+  SDK from a local repository. Gradle reads local files directly, and the flag
+  asks Maven Central about every library again, which can hit its rate limit.
+  Keep the flag for the published SDK (`test-consumer.sh --public`).
 - For the React Native upload recovery tests, set `JAVA_HOME` to JDK 17 and
   `ANDROID_HOME` to an SDK with platform 36. After the Android build has
   populated the Gradle cache, run `node tools/react-native/test-upload-backend-android.mjs`.
