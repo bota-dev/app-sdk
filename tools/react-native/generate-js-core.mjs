@@ -14,7 +14,7 @@ const check = process.argv.includes('--check');
 const provenanceOnly = process.argv.includes('--provenance-only');
 if (check && provenanceOnly) throw new Error('Exact rebuild and compiler-free provenance modes are mutually exclusive.');
 const binaryen = JSON.parse(readFileSync(join(root, 'node_modules/binaryen/package.json'), 'utf8'));
-if (binaryen.version !== '132.0.0') throw new Error('Expected locked Binaryen 132.0.0');
+if (binaryen.version !== '134.0.0') throw new Error('Expected locked Binaryen 134.0.0');
 const walk = directory => readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
   entry.isDirectory() ? walk(join(directory, entry.name)) : [join(directory, entry.name)]);
 const inputs = [
@@ -32,7 +32,7 @@ for (const path of inputs) {
   hash.update(relative(root, path).replaceAll('\\', '/') + '\0');
   hash.update(readFileSync(path, 'utf8').replaceAll('\r\n', '\n') + '\0');
 }
-hash.update('binaryen@132.0.0');
+hash.update('binaryen@134.0.0');
 const sourceHash = hash.digest('hex');
 if (provenanceOnly) {
   if (!readFileSync(output, 'utf8').includes(`export const GENERATED_CORE_SOURCE_SHA256 = '${sourceHash}';`)) {
@@ -110,7 +110,7 @@ const compact = await minify(`${boundedBody}\nfunction instantiateCompiledCore()
 });
 if (!compact.code) throw new Error('Generated JS minification produced no code');
 const result = `// @ts-nocheck\n// Generated from shared Rust by tools/react-native/generate-js-core.mjs. Do not edit.\n` +
-  `// Rust 1.98.0 / Binaryen 132.0.0; runtime uses ordinary JS and typed arrays.\n` +
+  `// Rust 1.98.0 / Binaryen 134.0.0; runtime uses ordinary JS and typed arrays.\n` +
   `export const GENERATED_CORE_SOURCE_SHA256 = '${sourceHash}';\n` +
   `export interface GeneratedCoreExports {\n  memory: { readonly buffer: ArrayBuffer };\n` +
   expected.filter(name => name !== 'memory').map(name => `  ${name}(...args: number[]): number;`).join('\n') +
