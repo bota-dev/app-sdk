@@ -73,9 +73,9 @@
       "name": "bota_app_sdk-2.0.0-beta.28.tar.gz",
       "ecosystem": "pub",
       "version": "2.0.0-beta.28",
-      "checksumSha256": "222884e9bf263f5c29cfa76515cb7055efad68f14aa92d532a3b40541c3eea09",
+      "checksumSha256": "a19f437c482f4f3f94f737fc94fa74208ee2cb4813bf5582a3a5c3f66fc29b85",
       "sourceRevision": "a158b61fb706ad234128c74424976655ba53a6fb",
-      "normalizedArchiveSha256": "924b4163b8fb5669e640ff913540e3c612063be518a203c0aa65d748d77f31d2",
+      "normalizedArchiveSha256": "3718d98a5b376bef3e4e7dab98609511a7e7bf1dd1ce4cb0752f9fc5d6cd1216",
       "generator": {
         "name": "pigeon",
         "version": "28.0.0"
