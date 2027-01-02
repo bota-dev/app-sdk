@@ -39,7 +39,7 @@ test('Apple build tooling is pinned and exposes local and remote gates', () => {
   );
   assert.match(workflow, /DEVELOPER_DIR: \/Applications\/Xcode_26\.3\.app\/Contents\/Developer/);
   assert.match(workflow, /BOTA_EXPECTED_RUBY_VERSION: "3\.3\.13"/);
-  assert.match(workflow, /uses: ruby\/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973/);
+  assert.match(workflow, /uses: ruby\/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e/);
   assert.match(workflow, /ruby-version: \$\{\{ env\.BOTA_EXPECTED_RUBY_VERSION \}\}/);
   assert.match(workflow, /bundler: none/);
   assert.match(workflow, /BOTA_EXPECTED_XCODE_BUILD: 17C529/);
