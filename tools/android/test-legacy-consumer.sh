@@ -39,7 +39,7 @@ if [[ "$mode" == "binary" ]]; then
   arguments+=("-PbotaLegacyConsumerJar=$fixture")
 fi
 
-"$GRADLEW" -p "$FIXTURE" --refresh-dependencies "${arguments[@]}" \
+"$GRADLEW" -p "$FIXTURE" "${arguments[@]}" \
   :app:assembleDebug :app:assembleDebugAndroidTest >/dev/null
 if [[ "$compile_only" == true ]]; then
   echo "Legacy Android $mode consumer compiled against Bota Android SDK $version"
