@@ -44,7 +44,7 @@
     "binaryen": "134.0.0",
     "fast-xml-parser": "5.12.2",
     "fflate": "0.8.4",
-    "tar": "8.2.1",
+    "tar": "8.2.2",
     "terser": "5.51.4",
     "typescript": "6.0.3"
   }
